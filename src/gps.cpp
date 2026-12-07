@@ -216,8 +216,10 @@ void Gps::configureGpsModule() {
   enableSbas();
 
   if (usesValset()) {
-    // Enable Glonass for M10, GPS and Galileo are enabled by default
-    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_SIGNAL_GLO_ENA, 1);
+    // Enable Glonass if supported (not available on F10), GPS and Galileo are enabled by default
+    if (mSupportsGlonass) {
+      sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_SIGNAL_GLO_ENA, 1);
+    }
 
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_SBAS_UART1, 59);
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_POSLLH_UART1, 1);
