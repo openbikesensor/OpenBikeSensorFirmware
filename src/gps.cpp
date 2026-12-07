@@ -451,8 +451,10 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
   return result;
 }
 
-/* Initialize the GPS module to talk 115200.
- * If 115200 is not on by default the module is also configured,
+/* Find the GPS module, identify it and make it talk 115200.
+ * The module is searched at 115200 (already configured by us), 38400
+ * (default of u-blox F10 modules) and 9600 baud (default of most other
+ * modules). If 115200 is not on by default the module is also configured,
  * otherwise it is assumed that we have already configured the module.
  */
 bool Gps::setBaud() {
@@ -462,12 +464,28 @@ bool Gps::setBaud() {
   mSerial.begin(115200, SERIAL_8N1);
   while(mSerial.read() >= 0) ;
 
-  if (checkCommunication()) {
+  const uint32_t baudRates[] = {115200, 38400, 9600};
+  uint32_t foundBaudRate = 0;
+  for (const uint32_t baudRate : baudRates) {
+    mSerial.updateBaudRate(baudRate);
+    if (checkCommunication()) {
+      foundBaudRate = baudRate;
+      break;
+    }
+  }
+  if (foundBaudRate == 0) {
+    log_e("NO GPS????");
+    delay(5000);
+    return false;
+  }
+  log_i("Connected to GPS at %d baud", foundBaudRate);
+
+  identifyModule();
+
+  if (foundBaudRate == 115200) {
     log_i("GPS startup already 115200");
     return true;
   }
-
-  mSerial.updateBaudRate(9600);
 
   // switch to 115200 "blind", switch off NMEA
   const uint8_t UBX_CFG_PRT[] = {
@@ -486,21 +504,11 @@ bool Gps::setBaud() {
   mSerial.updateBaudRate(115200);
 
   // check if connected:
-  bool connected = checkCommunication();
-  if (!connected) {
-    log_e("Switch to 115200 was not possible, back to 9600.");
-    mSerial.updateBaudRate(9600);
-    connected = checkCommunication();
-  }
-  if (!connected) {
-    log_e("NO GPS????");
-    delay(5000);
-  }
-  else
-    log_i("Connected to GPS");
-  if (connected && mSerial.baudRate() / 10 != 115200 / 10) {
-    log_e("Reported rate: %d", mSerial.baudRate());
-    if (!usesValset() && sendAndWaitForAck(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT))) {
+  if (!checkCommunication()) {
+    log_e("Switch to 115200 was not possible, back to %d.", foundBaudRate);
+    mSerial.updateBaudRate(foundBaudRate);
+    if (checkCommunication()
+        && !usesValset() && sendAndWaitForAck(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT))) {
       mSerial.updateBaudRate(115200);
     }
   }
@@ -508,6 +516,33 @@ bool Gps::setBaud() {
     configureGpsModule();
   }
   return checkCommunication();
+}
+
+/* Poll MON-VER and decide how to configure the module: modules with
+ * protocol version 27 or newer (u-blox M9, M10, F10, ...) are configured via
+ * CFG-VALSET keys, older ones via the legacy UBX-CFG messages. If there is
+ * no answer, the default of the hardware variant is kept.
+ */
+void Gps::identifyModule() {
+  mMonVerReceived = false;
+  sendUbx(UBX_MSG::MON_VER);
+  const auto start = millis();
+  while (!mMonVerReceived && millis() - start < 1000) {
+    if (!handle()) {
+      delay(1);
+    }
+  }
+  if (!mMonVerReceived) {
+    mCfgMode = DEFAULT_CFG_MODE;
+    addStatisticsMessage("GPS: no MON-VER response, using default configuration mode.");
+  } else if (mProtocolVersion >= 2700) {
+    mCfgMode = CfgMode::VALSET;
+  } else {
+    mCfgMode = CfgMode::LEGACY;
+  }
+  log_i("GPS configuration mode: %s", usesValset() ? "CFG-VALSET" : "legacy");
+  addStatisticsMessage(String("GPS: ") + hw() + " protocol " + String(mProtocolVersion / 100.0, 2)
+                       + ", configured via " + (usesValset() ? "CFG-VALSET" : "legacy UBX-CFG"));
 }
 
 /* Send a "ping" message to the gps module and check,

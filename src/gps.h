@@ -639,6 +639,8 @@ class Gps {
 
     bool setBaud();
 
+    void identifyModule();
+
     String hw() const;
 
     bool checkCommunication();
