@@ -152,7 +152,6 @@ void Gps::sendUbx(uint16_t ubxMsgId, const uint8_t payload[], uint16_t length) {
   mSerial.write(buffer, length + 8);
 }
 
-#ifdef UBX_M10
 // Send a CFG_VALSET ubx command to write a configuration
 // Only available in M10 devices
 void Gps::sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value)
@@ -170,7 +169,6 @@ void Gps::sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t va
     length = 4;
   sendUbx(UBX_MSG::CFG_VALSET, ubxCfgMsg, length + 8);
 }
-#endif
 
 /* Method sends the message in the receive buffer! */
 void Gps::sendUbxDirect() {
@@ -444,7 +442,6 @@ void Gps::setStatisticsIntervalInSeconds(uint16_t seconds) {
 #endif
 }
 
-#ifdef UBX_M6
 bool Gps::setMessageInterval(UBX_MSG msgId, uint8_t seconds, bool waitForAck) {
   uint8_t ubxCfgMsg[] = {
     0x0A, 0x09, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00
@@ -464,9 +461,7 @@ bool Gps::setMessageInterval(UBX_MSG msgId, uint8_t seconds, bool waitForAck) {
   }
   return result;
 }
-#endif
 
-#ifdef UBX_M10
 bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitForAck) {
   bool result;
   if (waitForAck) {
@@ -480,7 +475,6 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
   }
   return result;
 }
-#endif
 
 /* Initialize the GPS module to talk 115200.
  * If 115200 is not on by default the module is also configured,
@@ -585,7 +579,6 @@ bool Gps::sendAndWaitForAck(UBX_MSG ubxMsgId, const uint8_t *buffer, size_t size
   return result;
 }
 
-#ifdef UBX_M10
 bool Gps::sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value, const uint16_t timeoutMs) {
   const int tries = 2;
   auto start = millis();
@@ -619,7 +612,6 @@ bool Gps::sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, u
   }
   return result;
 }
-#endif
 
 
 /* Will delay for the given number of ms and handle GPS if needed. */
