@@ -919,7 +919,7 @@ bool Gps::encode(uint8_t data) {
         mNmeaChk = 0;
       } else {
         if (data != 0) {
-          log_w("Unexpected GPS char in state null: %02x %c", data, data);
+          log_v("Unexpected GPS char in state null: %02x %c", data, data);
           mUnexpectedCharReceivedCount++;
         }
       }
