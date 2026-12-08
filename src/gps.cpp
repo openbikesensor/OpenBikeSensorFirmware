@@ -520,37 +520,41 @@ bool Gps::setBaud() {
   return checkCommunication();
 }
 
-/* Poll MON-VER and decide how to configure the module: modules with
- * protocol version 27 or newer (u-blox M9, M10, F10, ...) are configured via
- * CFG-VALSET keys, older ones via the legacy UBX-CFG messages. If there is
- * no answer, the default of the hardware variant is kept.
+/* Decide how to configure the module, based on the MON-VER response
+ * received in checkCommunication(): modules with protocol version 27 or
+ * newer (u-blox M9, M10, F10, ...) are configured via CFG-VALSET keys,
+ * older ones via the legacy UBX-CFG messages.
  */
 void Gps::identifyModule() {
-  mMonVerReceived = false;
-  sendUbx(UBX_MSG::MON_VER);
-  const auto start = millis();
-  while (!mMonVerReceived && millis() - start < 1000) {
-    if (!handle()) {
-      delay(1);
-    }
-  }
-  if (!mMonVerReceived) {
-    mCfgMode = DEFAULT_CFG_MODE;
-    addStatisticsMessage("GPS: no MON-VER response, using default configuration mode.");
-  } else if (mProtocolVersion >= 2700) {
-    mCfgMode = CfgMode::VALSET;
-  } else {
-    mCfgMode = CfgMode::LEGACY;
-  }
+  mCfgMode = (mProtocolVersion >= 2700) ? CfgMode::VALSET : CfgMode::LEGACY;
   log_i("GPS configuration mode: %s", usesValset() ? "CFG-VALSET" : "legacy");
   addStatisticsMessage(String("GPS: ") + hw() + " protocol " + String(mProtocolVersion / 100.0, 2)
                        + ", configured via " + (usesValset() ? "CFG-VALSET" : "legacy UBX-CFG"));
 }
 
-/* Send a "ping" message to the gps module and check,
- * if we get a response. */
+/* Poll MON-VER as "ping" and check, if we get a response. MON-VER is
+ * answered by all u-blox generations, while for example F10 modules
+ * silently ignore CFG-RINV. */
 bool Gps::checkCommunication() {
-  return sendAndWaitForAck(UBX_MSG::CFG_RINV) || mAckReceived || mNakReceived;
+  const int tries = 2;
+  for (int i = 0; i < tries; i++) {
+    handle();
+    mMonVerReceived = false;
+    sendUbx(UBX_MSG::MON_VER);
+    mSerial.flush();
+    const auto start = millis();
+    // MON-VER of newer modules has ~230 bytes, ~250ms at 9600 baud
+    while (!mMonVerReceived && millis() - start < 400) {
+      if (!handle()) {
+        delay(1);
+      }
+    }
+    if (mMonVerReceived) {
+      return true;
+    }
+  }
+  log_w("No MON-VER response at %d baud.", mSerial.baudRate());
+  return false;
 }
 
 bool Gps::sendAndWaitForAck(UBX_MSG ubxMsgId, const uint8_t *buffer, size_t size, const uint16_t timeoutMs) {
