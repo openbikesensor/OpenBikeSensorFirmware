@@ -533,8 +533,8 @@ void Gps::identifyModule() {
 }
 
 /* Poll MON-VER as "ping" and check, if we get a response. MON-VER is
- * answered by all u-blox generations, while for example F10 modules
- * silently ignore CFG-RINV. */
+ * answered by all u-blox generations and its response is needed to
+ * identify the module anyway. */
 bool Gps::checkCommunication() {
   const int tries = 2;
   for (int i = 0; i < tries; i++) {
