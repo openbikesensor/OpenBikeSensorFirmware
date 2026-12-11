@@ -366,14 +366,12 @@ void Gps::enableSbas() {// Enable SBAS subsystem!
   sendAndWaitForAck(UBX_MSG::CFG_SBAS); // get setting once
 }
 
+/* ALP (AssistNow Offline via AID) is only available on NEO-6 modules,
+ * the caller makes sure to call this only for them. */
 void Gps::enableAlpIfDataIsAvailable() {
-  if (usesValset()) {
-    return; // ALP (AssistNow Offline via AID) is only available on legacy modules
-  }
   if (AlpData::available()) {
     log_i("Enable ALP");
-    // don't wait for ack - newer modules do not support this old ALPSRV
-    setMessageInterval(UBX_MSG::AID_ALPSRV, 1, false);
+    setMessageInterval(UBX_MSG::AID_ALPSRV, 1); // logs an error if not acknowledged
     handle(100);
   } else {
     log_w("Disable ALP - no data!");
