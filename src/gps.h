@@ -645,6 +645,8 @@ class Gps {
 
     bool checkCommunication();
 
+    bool waitForRestart(const uint16_t timeoutMs);
+
     void addStatisticsMessage(String message);
 
     void sendUbx(uint16_t ubxMsgId, const uint8_t *payload = {}, uint16_t length = 0);

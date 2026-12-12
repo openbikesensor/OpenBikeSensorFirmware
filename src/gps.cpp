@@ -26,6 +26,10 @@
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
 
+// Typical bicycle speed and acceleration fit the u-blox pedestrian model;
+// use it consistently across GPS generations.
+constexpr uint8_t GPS_DYNAMIC_MODEL_PEDESTRIAN = 3;
+
 const String Gps::INF_SEVERITY_STRING[] = {
   String("ERR"), String("WRN"), String("NTC"),
   String("TST"), String("DBG")
@@ -73,14 +77,17 @@ void Gps::begin() {
   }
   pollStatistics();
   if (!usesValset()) {
-    if((!is_neo6()) || (!SD.exists(AID_INI_DATA_FILE_NAME))) {
-      // we're on a non-6 neo and avoid AID_INI because is deprecated
-      // or we're on a neo6 but last boot we didn't get far enough to receive fresh
-      // ALP_INI data after initializing
-      // so restart GPS for good measure.
-      if (is_neo6()) log_i("We found no AID_INI on with neo6 on boot - coldstart gps in case  its in a state where it doesn't get fixes");
-      if (!is_neo6()) log_i("Coldstart because we found that newer neos profit from that.");
-
+    // Coldstart the GPS module on boot if:
+    // - it is not a Neo6 (e.g. M7/M8): we avoid AID_INI there because it is
+    //   deprecated, and newer modules profit from a coldstart, or
+    // - it is a Neo6, but no AID_INI was saved on the previous boot, so the module
+    //   might be stuck in a state where it doesn't get fixes.
+    if (!is_neo6() || !SD.exists(AID_INI_DATA_FILE_NAME)) {
+      if (is_neo6()) {
+        log_i("We found no AID_INI on Neo6 boot - coldstarting GPS in case it is in a state where it doesn't get fixes");
+      } else {
+        log_i("Coldstarting GPS because newer modules profit from that.");
+      }
       coldStartGps();
     }
     pollStatistics();
@@ -229,7 +236,7 @@ void Gps::configureGpsModule() {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_PVT_UART1, 1);
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 1);
 
-    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, 4);  // Set dynamic model to 4 (automotive)
+    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, GPS_DYNAMIC_MODEL_PEDESTRIAN);
     // Timepulse (GPS LED) is not configured, as OBSPro does not have a GPS LED
   } else {
     setMessageInterval(UBX_MSG::NAV_SBAS, 59);
@@ -243,7 +250,7 @@ void Gps::configureGpsModule() {
     // "static hold" - 80cm/s == 2.88 km/h
     // "staticHoldMaxDist" - 20m (not supported by our GPS receivers)
     const uint8_t UBX_CFG_NAV5[] = {
-      0xff, 0xff, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00,
+      0xff, 0xff, GPS_DYNAMIC_MODEL_PEDESTRIAN, 0x03, 0x00, 0x00, 0x00, 0x00,
       0x10, 0x27, 0x00, 0x00, 0x05, 0x00, 0xfa, 0x00,
       0xfa, 0x00, 0x64, 0x00, 0x2c, 0x01, 0x50, 0x00,
       0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
@@ -324,8 +331,7 @@ void Gps::softResetGps() {
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForData(1000);
-  handle();
+  waitForRestart(2000);
   log_i("Soft-RESET GPS! Done");
 }
 
@@ -338,29 +344,55 @@ void Gps::coldStartGps() {
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForData(3000);
-  handle();
+  waitForRestart(3000);
   log_i("Cold Start GPS! Done");
 }
 
-/* There had been changes for the satellites used for SBAS
- * in europe since the firmware of our GPS module was built
- * we configure the module to use the 2 satellites that are
- * in productive use as of 2021. This needs to be changed
- * if used outside europa or might be in the future.
- * We use EGNOS sats 123, 136 as of 2021 see
- * https://de.wikipedia.org/wiki/European_Geostationary_Navigation_Overlay_Service
+bool Gps::waitForRestart(const uint16_t timeoutMs) {
+  mSerial.flush();
+  delay(100);
+
+  while (mSerial.available() > 0) {
+    mSerial.read();
+  }
+  mReceiverState = GPS_NULL;
+  mGpsBufferBytePos = 0;
+  mMonVerReceived = false;
+
+  const uint32_t start = millis();
+  while (millis() - start < timeoutMs) {
+    mMonVerReceived = false;
+    sendUbx(UBX_MSG::MON_VER);
+    mSerial.flush();
+
+    const uint32_t pollStart = millis();
+    while (!mMonVerReceived && millis() - pollStart < 400
+           && millis() - start < timeoutMs) {
+      if (!handle()) {
+        delay(1);
+      }
+    }
+    if (mMonVerReceived) {
+      log_i("GPS restarted after %dms", millis() - start);
+      return true;
+    }
+  }
+
+  log_w("No MON-VER response after GPS reset within %dms", timeoutMs);
+  return false;
+}
+
+/* Configure the operational EGNOS satellites for Europe. PRN 123 is currently
+ * in test mode; PRN 121 and 136 are operational. Update the mask if this changes.
+ * https://egnos-user-support.essp-sas.eu/egnos-system/realtime
  */
 void Gps::enableSbas() {// Enable SBAS subsystem!
   const uint8_t UBX_CFG_SBAS[] = {
     0x01, // ON
     0x03, // Ranging | Correction | !integrity (like default)
     0x02, // max 2 sats, default is 3
-    // NEO8-default:  120, 123, 127-129, 133, 135-138
-    // NEO8-egnos: 120, 123-124, 126, 131
-    // NEO6-egnos: 120, 123-124, 126, 131
-    // Wikipedia-egnos: 123, 136 (Test: 120) aus: 124 & 126
-    0x00, 0x08, 0x00, 0x01, 0x00 //
+    // scanmode2, then scanmode1: PRN 121 and 136
+    0x00, 0x02, 0x00, 0x01, 0x00
   };
   sendAndWaitForAck(UBX_MSG::CFG_SBAS, UBX_CFG_SBAS, sizeof(UBX_CFG_SBAS));
   sendAndWaitForAck(UBX_MSG::CFG_SBAS); // get setting once
@@ -1459,14 +1491,16 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
                            + "ms. tAcc:" + String(message.tAcc) + "ns");
     }
     if (mLastTimeTimeSet == 0) {
+      int timeMessageInterval = 5;
       if (delayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delayMs
         mLastTimeTimeSet = receivedMs;
+        timeMessageInterval = 4 * 60; // every 4 minutes
       }
       // This triggers another NAV-TIMEGPS message! more often until good time is received
       if (usesValset()) {
-        setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, (delayMs>100) ? 5 : 240, false); // every 4 minutes
+        setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeMessageInterval, false);
       } else {
-        setMessageInterval(UBX_MSG::NAV_TIMEGPS, (delayMs>100) ? 5 : 240, false); // every 4 minutes
+        setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeMessageInterval, false);
       }
     } else {
       mLastTimeTimeSet = receivedMs;
