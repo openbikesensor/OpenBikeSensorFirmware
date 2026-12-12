@@ -43,14 +43,8 @@
 #define SENSOR2_SCK_PIN  14
 #define SENSOR2_MOSI_PIN  15
 #define SENSOR2_MISO_PIN  26
-#define UBX_M10
 
 #define POWER_KEEP_ALIVE_INTERVAL_MS  5000UL
-#endif
-
-// Settings specific to OBSClassic
-#if OBSCLASSIC
-#define UBX_M6
 #endif
 
 

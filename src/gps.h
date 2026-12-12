@@ -118,6 +118,29 @@ class Gps {
     bool is_neo10() const;
 
   private:
+    /* How the module has to be configured: legacy UBX-CFG-* messages
+     * (u-blox 6 to 8) or UBX-CFG-VALSET configuration keys (u-blox 9 and newer,
+     * protocol version 27+). */
+    enum class CfgMode {
+      LEGACY,
+      VALSET,
+    };
+    /* Used if the module could not be identified via MON-VER. */
+#ifdef OBSPRO
+    static const CfgMode DEFAULT_CFG_MODE = CfgMode::VALSET;
+#else
+    static const CfgMode DEFAULT_CFG_MODE = CfgMode::LEGACY;
+#endif
+    CfgMode mCfgMode = DEFAULT_CFG_MODE;
+    /* Set when a MON-VER response was received. */
+    bool mMonVerReceived = false;
+    /* PROTVER from MON-VER times 100 (e.g. 4000 for 40.00), 0 if not reported. */
+    uint16_t mProtocolVersion = 0;
+    /* GLONASS listed in the supported GNSS of MON-VER (or unknown). */
+    bool mSupportsGlonass = true;
+
+    bool usesValset() const { return mCfgMode == CfgMode::VALSET; }
+
     /* ALP msgs up to 0x16A seen might be more? */
     static const int MAX_MESSAGE_LENGTH = 128 * 3;
     HardwareSerial mSerial = HardwareSerial(2);
@@ -203,8 +226,7 @@ class Gps {
 
         // UBX, special 0xf1
     };
-#ifdef UBX_M10
-    // Key-ID pairs are only available in M10, they are used for the configuration
+    // Key-ID pairs are used for the configuration of modules with protocol version 27+ (M9 and newer)
     enum class UBX_CFG_KEY_ID {
       CFG_UART1_BAUDRATE = 0x40520001,  // Type: U4
       CFG_UART1OUTPROT_NMEA = 0x10740002, // Type: L
@@ -219,7 +241,6 @@ class Gps {
       CFG_SIGNAL_GLO_ENA = 0x10310025,  // Type: L, GLONASS enable
       CFG_NAVSPG_DYNMODEL = 0x20110021,  // Type: E1, Dynamic platform model, 0=portable, 2=stationary, 3=pedestrian, 4=automotive, 5=sea, 6..8=airborne, ...
     };
-#endif
     // CFG Layers are only available in M10, they are used for selecting wehere to store a configuration
     enum UBX_CFG_LAYER : uint8_t {
       RAM = 1,
@@ -287,9 +308,9 @@ class Gps {
         UBX_HEADER ubxHeader;
         char swVersion[30];
         char hwVersion[10];
-        char romVersion[30];
-        char extension0[30]; // could be multiple...
-        char extension1[30]; // could be multiple...
+        // u-blox 6: romVersion followed by extensions, newer modules:
+        // extensions only (FWVER=, PROTVER=, MOD=, supported GNSS, ...)
+        char extension[10][30];
       } monVer;
       struct __attribute__((__packed__)) {
         UBX_HEADER ubxHeader;
@@ -618,6 +639,8 @@ class Gps {
 
     bool setBaud();
 
+    void identifyModule();
+
     String hw() const;
 
     bool checkCommunication();
@@ -627,14 +650,10 @@ class Gps {
     void sendUbx(uint16_t ubxMsgId, const uint8_t *payload = {}, uint16_t length = 0);
 
     void sendUbx(UBX_MSG ubxMsgId, const uint8_t *payload = {}, uint16_t length = 0);
-#ifdef UBX_M10
-    void sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value);  // Only available in M10
-#endif
+    void sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value);  // Only for VALSET capable modules (M9 and newer)
 
     bool sendAndWaitForAck(UBX_MSG ubxMsgId, const uint8_t *buffer = {}, size_t size = 0, const uint16_t timeoutMs = 200);
-#ifdef UBX_M10
-    bool sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value, const uint16_t timeoutMs = 200);  // Only available in M10
-#endif
+    bool sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value, const uint16_t timeoutMs = 200);  // Only for VALSET capable modules (M9 and newer)
     bool waitForData(const uint16_t timeoutMs);
 
     void parseUbxMessage();
@@ -657,12 +676,8 @@ class Gps {
 
     static bool validNmeaMessageChar(uint8_t chr);
 
-#ifdef UBX_M6
     bool setMessageInterval(UBX_MSG msgId, uint8_t seconds, bool waitForAck = true);
-#endif
-#ifdef UBX_M10
     bool setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitForAck = true);
-#endif
 
     /* Make sure fresh GPS data can be added to the current internal record.
      * Add TOW and millis ticks to the record if not already set,

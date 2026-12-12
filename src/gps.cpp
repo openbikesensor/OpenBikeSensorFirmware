@@ -72,38 +72,29 @@ void Gps::begin() {
     configureGpsModule();
   }
   pollStatistics();
-#ifndef UBX_M10
-  if((!is_neo6()) || (!SD.exists(AID_INI_DATA_FILE_NAME))) {
-    // we're on a non-6 neo and avoid AID_INI because is deprecated
-    // or we're on a neo6 but last boot we didn't get far enough to receive fresh
-    // ALP_INI data after initializing
-    // so restart GPS for good measure.
-    if (is_neo6()) log_i("We found no AID_INI on with neo6 on boot - coldstart gps in case  its in a state where it doesn't get fixes");
-    if (!is_neo6()) log_i("Coldstart because we found that newer neos profit from that.");
+  if (!usesValset()) {
+    if((!is_neo6()) || (!SD.exists(AID_INI_DATA_FILE_NAME))) {
+      // we're on a non-6 neo and avoid AID_INI because is deprecated
+      // or we're on a neo6 but last boot we didn't get far enough to receive fresh
+      // ALP_INI data after initializing
+      // so restart GPS for good measure.
+      if (is_neo6()) log_i("We found no AID_INI on with neo6 on boot - coldstart gps in case  its in a state where it doesn't get fixes");
+      if (!is_neo6()) log_i("Coldstart because we found that newer neos profit from that.");
 
-    coldStartGps();
-  }  
-  pollStatistics();
-#endif
+      coldStartGps();
+    }
+    pollStatistics();
+  }
 
   if (is_neo6()) {
     enableAlpIfDataIsAvailable();
   }
-  
-  if (mLastTimeTimeSet == 0) {
-#ifdef UBX_M10
-    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 1);
-#endif
-#ifdef UBX_M6
-    setMessageInterval(UBX_MSG::NAV_TIMEGPS, 1);
-#endif
+
+  const uint8_t timeGpsInterval = (mLastTimeTimeSet == 0) ? 1 : 240;
+  if (usesValset()) {
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeGpsInterval);
   } else {
-#ifdef UBX_M10
-    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 240);
-#endif
-#ifdef UBX_M6
-    setMessageInterval(UBX_MSG::NAV_TIMEGPS, 240);
-#endif
+    setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeGpsInterval);
   }
 
   //Serial.updateBaudRate(9600);
@@ -152,9 +143,8 @@ void Gps::sendUbx(uint16_t ubxMsgId, const uint8_t payload[], uint16_t length) {
   mSerial.write(buffer, length + 8);
 }
 
-#ifdef UBX_M10
 // Send a CFG_VALSET ubx command to write a configuration
-// Only available in M10 devices
+// Only available on modules with protocol version 27+ (M9 and newer)
 void Gps::sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value)
 {
   uint8_t ubxCfgMsg[] = {0x00, layer, 0x00, 0x00,
@@ -170,7 +160,6 @@ void Gps::sendUbxCfg(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t va
     length = 4;
   sendUbx(UBX_MSG::CFG_VALSET, ubxCfgMsg, length + 8);
 }
-#endif
 
 /* Method sends the message in the receive buffer! */
 void Gps::sendUbxDirect() {
@@ -198,140 +187,126 @@ void Gps::configureGpsModule() {
   //   0xFE, 0xFF, 0x00, 0x00, 0x03
   // };
   log_i("Start GPS CFG");
-#ifdef UBX_M6
-  // INF messages via UBX only
-  const uint8_t UBX_CFG_INF_UBX[] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0x00, 0x00, 0x00, 0x00,
-  };
-  sendAndWaitForAck(UBX_MSG::CFG_INF, UBX_CFG_INF_UBX, sizeof(UBX_CFG_INF_UBX));
+  if (!usesValset()) {
+    // INF messages via UBX only
+    const uint8_t UBX_CFG_INF_UBX[] = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0x00, 0x00, 0x00, 0x00,
+    };
+    sendAndWaitForAck(UBX_MSG::CFG_INF, UBX_CFG_INF_UBX, sizeof(UBX_CFG_INF_UBX));
 
-  // INF messages via UBX only
-  const uint8_t UBX_CFG_INF_NMEA[] = {
-    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  };
-  sendAndWaitForAck(UBX_MSG::CFG_INF, UBX_CFG_INF_NMEA, sizeof(UBX_CFG_INF_NMEA));
-#endif
+    // INF messages via UBX only
+    const uint8_t UBX_CFG_INF_NMEA[] = {
+      0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    sendAndWaitForAck(UBX_MSG::CFG_INF, UBX_CFG_INF_NMEA, sizeof(UBX_CFG_INF_NMEA));
 
-#ifdef UBX_M6
-  // Only required for M6 modules, NMEA is globally deactivated for M10 during begin()
-  setMessageInterval(UBX_MSG::NMEA_GGA, 0);
-  setMessageInterval(UBX_MSG::NMEA_RMC, 0);
-  setMessageInterval(UBX_MSG::NMEA_GLL, 0);
-  setMessageInterval(UBX_MSG::NMEA_GSA, 0);
-  setMessageInterval(UBX_MSG::NMEA_GSV, 0);
-  setMessageInterval(UBX_MSG::NMEA_VTG, 0);
-#endif
+    // Only required for legacy modules, NMEA is globally deactivated for VALSET modules in setBaud()
+    setMessageInterval(UBX_MSG::NMEA_GGA, 0);
+    setMessageInterval(UBX_MSG::NMEA_RMC, 0);
+    setMessageInterval(UBX_MSG::NMEA_GLL, 0);
+    setMessageInterval(UBX_MSG::NMEA_GSA, 0);
+    setMessageInterval(UBX_MSG::NMEA_GSV, 0);
+    setMessageInterval(UBX_MSG::NMEA_VTG, 0);
+  }
   setStatisticsIntervalInSeconds(0);
-#ifdef UBX_M6
-  // AID is not available on M10 modules? At least I could not find it
-  setMessageInterval(UBX_MSG::AID_ALPSRV, 0);
-#endif
+  if (!usesValset()) {
+    // AID is not available on M10 modules? At least I could not find it
+    setMessageInterval(UBX_MSG::AID_ALPSRV, 0);
+  }
   enableSbas();
 
-#ifdef UBX_M10
-  // Enable Glonass for M10, GPS and Galileo are enabled by default
-  sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_SIGNAL_GLO_ENA, 1);
-#endif
-
-#ifdef UBX_M6
-  setMessageInterval(UBX_MSG::NAV_SBAS, 59);
-  setMessageInterval(UBX_MSG::NAV_POSLLH, 1);
-  setMessageInterval(UBX_MSG::NAV_DOP, 1);
-  setMessageInterval(UBX_MSG::NAV_SOL, 1);
-  setMessageInterval(UBX_MSG::NAV_VELNED, 1);
-  setMessageInterval(UBX_MSG::NAV_TIMEGPS, 1);
-#endif
-#ifdef UBX_M10
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_SBAS_UART1, 59);
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_POSLLH_UART1, 1);
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_DOP_UART1, 1);
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_VELNED_UART1, 1);
-  // SOL not available in M10, the message NAV-PVT is used instead
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_PVT_UART1, 1);
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 1);
-#endif
-
-#ifdef UBX_M6
-  // "dynModel" - "3: pedestrian"
-  // "static hold" - 80cm/s == 2.88 km/h
-  // "staticHoldMaxDist" - 20m (not supported by our GPS receivers)
-  const uint8_t UBX_CFG_NAV5[] = {
-    0xff, 0xff, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00,
-    0x10, 0x27, 0x00, 0x00, 0x05, 0x00, 0xfa, 0x00,
-    0xfa, 0x00, 0x64, 0x00, 0x2c, 0x01, 0x50, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00
-  };
-  sendAndWaitForAck(UBX_MSG::CFG_NAV5, UBX_CFG_NAV5, sizeof(UBX_CFG_NAV5));
-  // on m8n enable all nav systems but baidou - baidou fails when used together with galileo
-  const uint8_t UBX_CFG_GNSS[] = {
-      0x00, 0x20, 0x20, 0x07, 0x00, 0x08, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x03,
-      0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x04, 0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x03, 0x08,
-      0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05,
-      0x00, 0x03, 0x00, 0x01, 0x00, 0x01, 0x00, 0x06, 0x08, 0x0e, 0x00, 0x01, 0x00, 0x01, 0x00
-  } ;
-  bool success = sendAndWaitForAck(UBX_MSG::CFG_GNSS, UBX_CFG_GNSS, sizeof(UBX_CFG_GNSS));
-  if (success) {
-    addStatisticsMessage("Successfully set GNSS");
-  } 
-  else {
-    addStatisticsMessage("GNSS not configured, likely older GPS");
-  }
-#endif
-#ifdef UBX_M10
-  sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, 4);  // Set dynamic model to 4 (automotive)
-#endif
-
-#ifdef UBX_M6
-  // Not used for M10, as OBSPro does not have a GPS LED
-  // "timepulse" - affecting the led, switching to 10ms pulse every 10sec,
-  //   to be clearly differentiable from the default (100ms each second)
-  const uint8_t UBX_CFG_TP[] = {
-    0x80, 0x96, 0x98, 0x00, 0x10, 0x27, 0x00, 0x00,
-    0x01, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00
-  };
-  success = sendAndWaitForAck(UBX_MSG::CFG_TP, UBX_CFG_TP, sizeof(UBX_CFG_TP));
-  // newer gps (m8n) use tp5 for timepulse config
-  if (!success) {
-    const uint8_t UBX_CFG_TP5[] = { 0x00, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x77, 0x00, 0x00, 0x00};
-    if (!sendAndWaitForAck(UBX_MSG::CFG_TP5, UBX_CFG_TP5, sizeof(UBX_CFG_TP5))) {
-      addStatisticsMessage("Successfully set timepulse for newer gps");
-    } else {
-      addStatisticsMessage("No ack for setting timepulse in either new or old format");
+  if (usesValset()) {
+    // Enable Glonass if supported (not available on F10), GPS and Galileo are enabled by default
+    if (mSupportsGlonass) {
+      sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_SIGNAL_GLO_ENA, 1);
     }
+
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_SBAS_UART1, 59);
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_POSLLH_UART1, 1);
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_DOP_UART1, 1);
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_VELNED_UART1, 1);
+    // SOL not available in M10, the message NAV-PVT is used instead
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_PVT_UART1, 1);
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 1);
+
+    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, 4);  // Set dynamic model to 4 (automotive)
+    // Timepulse (GPS LED) is not configured, as OBSPro does not have a GPS LED
+  } else {
+    setMessageInterval(UBX_MSG::NAV_SBAS, 59);
+    setMessageInterval(UBX_MSG::NAV_POSLLH, 1);
+    setMessageInterval(UBX_MSG::NAV_DOP, 1);
+    setMessageInterval(UBX_MSG::NAV_SOL, 1);
+    setMessageInterval(UBX_MSG::NAV_VELNED, 1);
+    setMessageInterval(UBX_MSG::NAV_TIMEGPS, 1);
+
+    // "dynModel" - "3: pedestrian"
+    // "static hold" - 80cm/s == 2.88 km/h
+    // "staticHoldMaxDist" - 20m (not supported by our GPS receivers)
+    const uint8_t UBX_CFG_NAV5[] = {
+      0xff, 0xff, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00,
+      0x10, 0x27, 0x00, 0x00, 0x05, 0x00, 0xfa, 0x00,
+      0xfa, 0x00, 0x64, 0x00, 0x2c, 0x01, 0x50, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00
+    };
+    sendAndWaitForAck(UBX_MSG::CFG_NAV5, UBX_CFG_NAV5, sizeof(UBX_CFG_NAV5));
+    // on m8n enable all nav systems but baidou - baidou fails when used together with galileo
+    const uint8_t UBX_CFG_GNSS[] = {
+        0x00, 0x20, 0x20, 0x07, 0x00, 0x08, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x03,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x04, 0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x03, 0x08,
+        0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05,
+        0x00, 0x03, 0x00, 0x01, 0x00, 0x01, 0x00, 0x06, 0x08, 0x0e, 0x00, 0x01, 0x00, 0x01, 0x00
+    } ;
+    bool success = sendAndWaitForAck(UBX_MSG::CFG_GNSS, UBX_CFG_GNSS, sizeof(UBX_CFG_GNSS));
+    if (success) {
+      addStatisticsMessage("Successfully set GNSS");
+    } 
+    else {
+      addStatisticsMessage("GNSS not configured, likely older GPS");
+    }
+
+    // "timepulse" - affecting the led, switching to 10ms pulse every 10sec,
+    //   to be clearly differentiable from the default (100ms each second)
+    const uint8_t UBX_CFG_TP[] = {
+      0x80, 0x96, 0x98, 0x00, 0x10, 0x27, 0x00, 0x00,
+      0x01, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00
+    };
+    success = sendAndWaitForAck(UBX_MSG::CFG_TP, UBX_CFG_TP, sizeof(UBX_CFG_TP));
+    // newer gps (m8n) use tp5 for timepulse config
+    if (!success) {
+      const uint8_t UBX_CFG_TP5[] = { 0x00, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x77, 0x00, 0x00, 0x00};
+      if (!sendAndWaitForAck(UBX_MSG::CFG_TP5, UBX_CFG_TP5, sizeof(UBX_CFG_TP5))) {
+        addStatisticsMessage("Successfully set timepulse for newer gps");
+      } else {
+        addStatisticsMessage("No ack for setting timepulse in either new or old format");
+      }
+    }
+
+    // What is this good for? Not bothering implementing that for OBSPro
+    // Leave some info in the GPS module
+    String inv = String("\x01openbikesensor.org/") + OBSVersion;
+    sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
+                      inv.length());
+
+    // AID only available in M6 modules
+    // Used to store GPS AID data every 3 minutes+
+    setMessageInterval(UBX_MSG::AID_INI, 185);
   }
-#endif
-
-#ifdef UBX_M6
-  // What is this good for? Not bothering implementing that for OBSPro
-  // Leave some info in the GPS module
-  String inv = String("\x01openbikesensor.org/") + OBSVersion;
-  sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
-                    inv.length());
-#endif
-
-#ifdef UBX_M6
-  // AID only available in M6 modules
-  // Used to store GPS AID data every 3 minutes+
-  setMessageInterval(UBX_MSG::AID_INI, 185);
-#endif
 
   // Persist configuration
-#ifdef UBX_M6
-  const uint8_t UBX_CFG_CFG_SAVE[] = {
+  const uint8_t UBX_CFG_CFG_SAVE_LEGACY[] = {
     0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x17
   };
-#endif
-#ifdef UBX_M10
-  const uint8_t UBX_CFG_CFG_SAVE[] = {
+  const uint8_t UBX_CFG_CFG_SAVE_VALSET[] = {
     0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
     0x00, 0x00, 0x00, 0x00, 0x03
   };
-#endif
+  static_assert(sizeof(UBX_CFG_CFG_SAVE_LEGACY) == sizeof(UBX_CFG_CFG_SAVE_VALSET), "CFG-CFG payloads differ in size");
+  const uint8_t *UBX_CFG_CFG_SAVE = usesValset() ? UBX_CFG_CFG_SAVE_VALSET : UBX_CFG_CFG_SAVE_LEGACY;
   // write cfg takes longer.
-  if (sendAndWaitForAck(UBX_MSG::CFG_CFG, UBX_CFG_CFG_SAVE, sizeof(UBX_CFG_CFG_SAVE), 3000)) {
+  if (sendAndWaitForAck(UBX_MSG::CFG_CFG, UBX_CFG_CFG_SAVE, sizeof(UBX_CFG_CFG_SAVE_LEGACY), 3000)) {
     addStatisticsMessage("OBS: Did update GPS settings.");
   } else {
     addStatisticsMessage("OBS: Failed to save updated GPS settings.");
@@ -391,18 +366,17 @@ void Gps::enableSbas() {// Enable SBAS subsystem!
   sendAndWaitForAck(UBX_MSG::CFG_SBAS); // get setting once
 }
 
+/* ALP (AssistNow Offline via AID) is only available on NEO-6 modules,
+ * the caller makes sure to call this only for them. */
 void Gps::enableAlpIfDataIsAvailable() {
-#ifdef UBX_M6
   if (AlpData::available()) {
     log_i("Enable ALP");
-    // don't wait for ack - newer modules do not support this old ALPSRV
-    setMessageInterval(UBX_MSG::AID_ALPSRV, 1, false);
+    setMessageInterval(UBX_MSG::AID_ALPSRV, 1); // logs an error if not acknowledged
     handle(100);
   } else {
     log_w("Disable ALP - no data!");
     setMessageInterval(UBX_MSG::AID_ALPSRV, 0);
   }
-#endif
 }
 
 /* Poll or refresh one time statistics, also spends some time
@@ -434,17 +408,15 @@ void Gps::pollStatistics() {
  * Zero seconds means never.
  */
 void Gps::setStatisticsIntervalInSeconds(uint16_t seconds) {
-#ifdef UBX_M6
-  setMessageInterval(UBX_MSG::NAV_STATUS, seconds);
-  setMessageInterval(UBX_MSG::MON_HW, seconds);
-#endif
-#ifdef UBX_M10
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_STATUS_UART1, seconds);
-  setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_MON_HW_UART1, seconds);
-#endif
+  if (usesValset()) {
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_STATUS_UART1, seconds);
+    setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_MON_HW_UART1, seconds);
+  } else {
+    setMessageInterval(UBX_MSG::NAV_STATUS, seconds);
+    setMessageInterval(UBX_MSG::MON_HW, seconds);
+  }
 }
 
-#ifdef UBX_M6
 bool Gps::setMessageInterval(UBX_MSG msgId, uint8_t seconds, bool waitForAck) {
   uint8_t ubxCfgMsg[] = {
     0x0A, 0x09, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00
@@ -464,9 +436,7 @@ bool Gps::setMessageInterval(UBX_MSG msgId, uint8_t seconds, bool waitForAck) {
   }
   return result;
 }
-#endif
 
-#ifdef UBX_M10
 bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitForAck) {
   bool result;
   if (waitForAck) {
@@ -480,10 +450,11 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
   }
   return result;
 }
-#endif
 
-/* Initialize the GPS module to talk 115200.
- * If 115200 is not on by default the module is also configured,
+/* Find the GPS module, identify it and make it talk 115200.
+ * The module is searched at 115200 (already configured by us), 38400
+ * (default of u-blox F10 modules) and 9600 baud (default of most other
+ * modules). If 115200 is not on by default the module is also configured,
  * otherwise it is assumed that we have already configured the module.
  */
 bool Gps::setBaud() {
@@ -493,50 +464,53 @@ bool Gps::setBaud() {
   mSerial.begin(115200, SERIAL_8N1);
   while(mSerial.read() >= 0) ;
 
-  if (checkCommunication()) {
+  const uint32_t baudRates[] = {115200, 38400, 9600};
+  uint32_t foundBaudRate = 0;
+  for (const uint32_t baudRate : baudRates) {
+    mSerial.updateBaudRate(baudRate);
+    if (checkCommunication()) {
+      foundBaudRate = baudRate;
+      break;
+    }
+  }
+  if (foundBaudRate == 0) {
+    log_e("NO GPS????");
+    delay(5000);
+    return false;
+  }
+  log_i("Connected to GPS at %d baud", foundBaudRate);
+
+  identifyModule();
+
+  if (foundBaudRate == 115200) {
     log_i("GPS startup already 115200");
     return true;
   }
 
-  mSerial.updateBaudRate(9600);
-
   // switch to 115200 "blind", switch off NMEA
-#ifdef UBX_M6
   const uint8_t UBX_CFG_PRT[] = {
     0x01, 0x00, 0x00, 0x00, 0xd0, 0x08, 0x00, 0x00,
     0x00, 0xc2, 0x01, 0x00, 0x03, 0x00, 0x01, 0x00,
     0x00, 0x00, 0x00, 0x00
   };
-  sendUbx(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT));
-#endif
-#ifdef UBX_M10
-  sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_UART1OUTPROT_NMEA, 0);  // Disable NMEA
-  sendUbxCfg(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_UART1_BAUDRATE, 115200);  // Blindly set baudrate
-  log_i("Blindly switched to 115200 baud rate");
-#endif
+  if (usesValset()) {
+    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_UART1OUTPROT_NMEA, 0);  // Disable NMEA
+    sendUbxCfg(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_UART1_BAUDRATE, 115200);  // Blindly set baudrate
+    log_i("Blindly switched to 115200 baud rate");
+  } else {
+    sendUbx(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT));
+  }
   mSerial.flush();
   mSerial.updateBaudRate(115200);
 
   // check if connected:
-  bool connected = checkCommunication();
-  if (!connected) {
-    log_e("Switch to 115200 was not possible, back to 9600.");
-    mSerial.updateBaudRate(9600);
-    connected = checkCommunication();
-  }
-  if (!connected) {
-    log_e("NO GPS????");
-    delay(5000);
-  }
-  else
-    log_i("Connected to GPS");
-  if (connected && mSerial.baudRate() / 10 != 115200 / 10) {
-    log_e("Reported rate: %d", mSerial.baudRate());
-#ifdef UBX_M6
-    if (sendAndWaitForAck(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT))) {
+  if (!checkCommunication()) {
+    log_e("Switch to 115200 was not possible, back to %d.", foundBaudRate);
+    mSerial.updateBaudRate(foundBaudRate);
+    if (checkCommunication()
+        && !usesValset() && sendAndWaitForAck(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT))) {
       mSerial.updateBaudRate(115200);
     }
-#endif
   }
   if (checkCommunication()) {
     configureGpsModule();
@@ -544,10 +518,41 @@ bool Gps::setBaud() {
   return checkCommunication();
 }
 
-/* Send a "ping" message to the gps module and check,
- * if we get a response. */
+/* Decide how to configure the module, based on the MON-VER response
+ * received in checkCommunication(): modules with protocol version 27 or
+ * newer (u-blox M9, M10, F10, ...) are configured via CFG-VALSET keys,
+ * older ones via the legacy UBX-CFG messages.
+ */
+void Gps::identifyModule() {
+  mCfgMode = (mProtocolVersion >= 2700) ? CfgMode::VALSET : CfgMode::LEGACY;
+  log_i("GPS configuration mode: %s", usesValset() ? "CFG-VALSET" : "legacy");
+  addStatisticsMessage(String("GPS: ") + hw() + " protocol " + String(mProtocolVersion / 100.0, 2)
+                       + ", configured via " + (usesValset() ? "CFG-VALSET" : "legacy UBX-CFG"));
+}
+
+/* Poll MON-VER as "ping" and check, if we get a response. MON-VER is
+ * answered by all u-blox generations and its response is needed to
+ * identify the module anyway. */
 bool Gps::checkCommunication() {
-  return sendAndWaitForAck(UBX_MSG::CFG_RINV) || mAckReceived || mNakReceived;
+  const int tries = 2;
+  for (int i = 0; i < tries; i++) {
+    handle();
+    mMonVerReceived = false;
+    sendUbx(UBX_MSG::MON_VER);
+    mSerial.flush();
+    const auto start = millis();
+    // MON-VER of newer modules has ~230 bytes, ~250ms at 9600 baud
+    while (!mMonVerReceived && millis() - start < 400) {
+      if (!handle()) {
+        delay(1);
+      }
+    }
+    if (mMonVerReceived) {
+      return true;
+    }
+  }
+  log_w("No MON-VER response at %d baud.", mSerial.baudRate());
+  return false;
 }
 
 bool Gps::sendAndWaitForAck(UBX_MSG ubxMsgId, const uint8_t *buffer, size_t size, const uint16_t timeoutMs) {
@@ -585,7 +590,6 @@ bool Gps::sendAndWaitForAck(UBX_MSG ubxMsgId, const uint8_t *buffer, size_t size
   return result;
 }
 
-#ifdef UBX_M10
 bool Gps::sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, uint32_t value, const uint16_t timeoutMs) {
   const int tries = 2;
   auto start = millis();
@@ -619,7 +623,6 @@ bool Gps::sendCfgAndWaitForAck(enum UBX_CFG_LAYER layer, UBX_CFG_KEY_ID keyId, u
   }
   return result;
 }
-#endif
 
 
 /* Will delay for the given number of ms and handle GPS if needed. */
@@ -955,7 +958,7 @@ bool Gps::encode(uint8_t data) {
         mNmeaChk = 0;
       } else {
         if (data != 0) {
-          log_w("Unexpected GPS char in state null: %02x %c", data, data);
+          log_v("Unexpected GPS char in state null: %02x %c", data, data);
           mUnexpectedCharReceivedCount++;
         }
       }
@@ -1161,21 +1164,39 @@ void Gps::parseUbxMessage() {
 // a bit a hack - but do not let the strings none zero terminated.
       mGpsBuffer.monVer.swVersion[sizeof(mGpsBuffer.monVer.swVersion) - 1] = 0;
       mGpsBuffer.monVer.hwVersion[sizeof(mGpsBuffer.monVer.hwVersion) - 1] = 0;
-      mGpsBuffer.monVer.romVersion[sizeof(mGpsBuffer.monVer.romVersion) - 1] = 0;
-      mGpsBuffer.monVer.extension0[sizeof(mGpsBuffer.monVer.extension0) - 1] = 0;
-      mGpsBuffer.monVer.extension1[sizeof(mGpsBuffer.monVer.extension1) - 1] = 0;
 
       addStatisticsMessage("swVersion: " + String(mGpsBuffer.monVer.swVersion));
       addStatisticsMessage("hwVersion: " + String(mGpsBuffer.monVer.hwVersion));
-      if (mGpsPayloadLength > 40) {
-        addStatisticsMessage("romVersion: " + String(mGpsBuffer.monVer.romVersion));
+
+      // 30 byte blocks after swVersion and hwVersion, e.g. "PROTVER=40.00" or "GPS;GAL;BDS"
+      const size_t maxExtensions = sizeof(mGpsBuffer.monVer.extension) / sizeof(mGpsBuffer.monVer.extension[0]);
+      size_t extensions = mGpsPayloadLength > 40 ? (mGpsPayloadLength - 40) / 30 : 0;
+      if (extensions > maxExtensions) {
+        extensions = maxExtensions;
       }
-      if (mGpsPayloadLength > 70) {
-        addStatisticsMessage("extension: " + String(mGpsBuffer.monVer.extension0));
+      mProtocolVersion = 0;
+      mSupportsGlonass = true; // unless we find a list of supported GNSS without GLONASS
+      for (size_t i = 0; i < extensions; i++) {
+        char *extension = mGpsBuffer.monVer.extension[i];
+        extension[sizeof(mGpsBuffer.monVer.extension[i]) - 1] = 0;
+        addStatisticsMessage("extension: " + String(extension));
+        if (strncmp(extension, "PROTVER", 7) == 0) {
+          // "PROTVER=18.00" (M8 and newer), "PROTVER 14.00" (M7)
+          const char *version = extension + 7;
+          while (*version && !isdigit(*version)) {
+            version++;
+          }
+          char *end;
+          const long major = strtol(version, &end, 10);
+          const long minor = (*end == '.') ? strtol(end + 1, nullptr, 10) : 0;
+          mProtocolVersion = major * 100 + minor;
+        } else if (strstr(extension, "GPS") != nullptr) {
+          mSupportsGlonass = strstr(extension, "GLO") != nullptr;
+        }
       }
-      if (mGpsPayloadLength > 100) {
-        addStatisticsMessage("extension: " + String(mGpsBuffer.monVer.extension1));
-      }
+      mMonVerReceived = true;
+      log_i("MON-VER protocol version %d.%02d, GLONASS %s",
+            mProtocolVersion / 100, mProtocolVersion % 100, mSupportsGlonass ? "yes" : "no");
       log_d("MON-VER SW Version: %s, HW Version %s, len %d",
             String(mGpsBuffer.monVer.swVersion).c_str(),
             String(mGpsBuffer.monVer.hwVersion).c_str(),
@@ -1442,12 +1463,11 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
         mLastTimeTimeSet = receivedMs;
       }
       // This triggers another NAV-TIMEGPS message! more often until good time is received
-#ifdef UBX_M6
-      setMessageInterval(UBX_MSG::NAV_TIMEGPS, (delayMs>100) ? 5 : 240, false); // every 4 minutes
-#endif
-#ifdef UBX_M10
-      setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 240, false); // every 4 minutes
-#endif
+      if (usesValset()) {
+        setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, (delayMs>100) ? 5 : 240, false); // every 4 minutes
+      } else {
+        setMessageInterval(UBX_MSG::NAV_TIMEGPS, (delayMs>100) ? 5 : 240, false); // every 4 minutes
+      }
     } else {
       mLastTimeTimeSet = receivedMs;
     }
