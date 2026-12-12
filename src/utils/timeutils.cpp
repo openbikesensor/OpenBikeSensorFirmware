@@ -152,9 +152,20 @@ void TimeUtils::setClockByGps(uint32_t iTow, int32_t fTow, int16_t week, int8_t 
           dateTimeToString().c_str());
     return;
   }
-  const int32_t gpsTimeUsec = ((iTow % 1000) * 1000) + (fTow / 1000);
+  // fTow is a signed fraction (ns) and might be negative, normalize so that
+  // tv_usec is always in the range 0..999999.
+  time_t gpsTimeSec = gpsTime;
+  int32_t gpsTimeUsec = ((int32_t) (iTow % 1000) * 1000) + (fTow / 1000);
+  while (gpsTimeUsec < 0) {
+    gpsTimeUsec += 1000000;
+    gpsTimeSec--;
+  }
+  while (gpsTimeUsec >= 1000000) {
+    gpsTimeUsec -= 1000000;
+    gpsTimeSec++;
+  }
   const struct timeval now = {
-    .tv_sec = gpsTime,
+    .tv_sec = gpsTimeSec,
     .tv_usec = gpsTimeUsec
   };
   settimeofday(&now, nullptr);
