@@ -70,19 +70,24 @@ String Gps::hw() const {
 }
 
 void Gps::begin() {
+  // Check before the first pollStatistics(): NAV-STATUS triggers aidIni(),
+  // which consumes (deletes) the saved AID_INI file.
+  const bool aidIniFileAvailable = SD.exists(AID_INI_DATA_FILE_NAME);
   setBaud();
   softResetGps();
+  // Polls CFG-RINV and waits for its ACK, which follows the response, so
+  // mGpsNeedsConfigUpdate is up to date afterwards.
+  pollStatistics();
   if (mGpsNeedsConfigUpdate) {
     configureGpsModule();
   }
-  pollStatistics();
   if (!usesValset()) {
     // Coldstart the GPS module on boot if:
     // - it is not a Neo6 (e.g. M7/M8): we avoid AID_INI there because it is
     //   deprecated, and newer modules profit from a coldstart, or
     // - it is a Neo6, but no AID_INI was saved on the previous boot, so the module
     //   might be stuck in a state where it doesn't get fixes.
-    if (!is_neo6() || !SD.exists(AID_INI_DATA_FILE_NAME)) {
+    if (!is_neo6() || !aidIniFileAvailable) {
       if (is_neo6()) {
         log_i("We found no AID_INI on Neo6 boot - coldstarting GPS in case it is in a state where it doesn't get fixes");
       } else {
