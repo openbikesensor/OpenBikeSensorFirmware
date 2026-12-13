@@ -24,6 +24,7 @@
 #include "gps.h"
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
+#include <cstring>
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
 
@@ -40,24 +41,15 @@ const String Gps::INF_SEVERITY_STRING[] = {
 };
 
 bool Gps::is_neo6() const {
-  if (String(hwString).substring(0,4) == String("0004")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "0004", 4) == 0;
 }
 
 bool Gps::is_neo8() const {
-  if (String(hwString).substring(0,4) == String("0008")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "0008", 4) == 0;
 }
 
 bool Gps::is_neo10() const {
-  if (String(hwString).substring(0,4) == String("000A")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "000A", 4) == 0;
 }
 
 String Gps::hw() const {
@@ -70,7 +62,11 @@ String Gps::hw() const {
   if (is_neo10()) {
     return "NeoA";
   }
-  return "Neo" + String(hwString).substring(3,4);
+  String name = "Neo";
+  if (std::memchr(hwString.data(), '\0', 4) == nullptr) {
+    name += hwString[3];
+  }
+  return name;
 }
 
 void Gps::begin() {
@@ -1481,7 +1477,7 @@ void Gps::parseUbxMessage() {
             String(mGpsBuffer.monVer.swVersion).c_str(),
             String(mGpsBuffer.monVer.hwVersion).c_str(),
             mGpsBuffer.ubxHeader.length);
-      for (int i = 0; i < sizeof(hwString) && i < sizeof(mGpsBuffer.monVer.hwVersion) ; i++) {
+      for (size_t i = 0; i < hwString.size() && i < sizeof(mGpsBuffer.monVer.hwVersion) ; i++) {
         hwString[i]=mGpsBuffer.monVer.hwVersion[i];
       }
     }
@@ -1542,10 +1538,8 @@ void Gps::parseUbxMessage() {
         if (channelsToParse > channelsInMessage) {
           channelsToParse = channelsInMessage;
         }
-        if (channelsToParse > sizeof(mGpsBuffer.navSvInfo.channels)
-                              / sizeof(mGpsBuffer.navSvInfo.channels[0])) {
-          channelsToParse = sizeof(mGpsBuffer.navSvInfo.channels)
-                            / sizeof(mGpsBuffer.navSvInfo.channels[0]);
+        if (channelsToParse > mGpsBuffer.navSvInfo.channels.size()) {
+          channelsToParse = mGpsBuffer.navSvInfo.channels.size();
         }
         for (size_t i = 0; i < channelsToParse; i++) {
           const auto &channel = mGpsBuffer.navSvInfo.channels[i];

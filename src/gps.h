@@ -26,6 +26,8 @@
 
 #include <Arduino.h>
 #include <HardwareSerial.h>
+#include <array>
+#include <cstddef>
 #include "utils/alpdata.h"
 #include "config.h" // PrivacyArea
 #include "displays.h"
@@ -320,23 +322,28 @@ class Gps {
         uint8_t reserved;
         uint8_t lpMode;
       } cfgRxm;
+      struct __attribute__((__packed__)) NavSvInfoChannel {
+        uint8_t channel;
+        uint8_t svId;
+        uint8_t flags;
+        uint8_t quality;
+        uint8_t cno;
+        int8_t elevation;
+        int16_t azimuth;
+        int32_t pseudorangeResidual;
+      };
       struct __attribute__((__packed__)) {
         UBX_HEADER ubxHeader;
         uint32_t iTow;
         uint8_t numCh;
         uint8_t globalFlags;
         uint16_t reserved;
-        struct __attribute__((__packed__)) {
-          uint8_t channel;
-          uint8_t svId;
-          uint8_t flags;
-          uint8_t quality;
-          uint8_t cno;
-          int8_t elevation;
-          int16_t azimuth;
-          int32_t pseudorangeResidual;
-        } channels[30];
+        std::array<NavSvInfoChannel, 30> channels;
       } navSvInfo;
+      static_assert(sizeof(NavSvInfoChannel) == 12
+                    && offsetof(decltype(navSvInfo), channels) == sizeof(UBX_HEADER) + 8
+                    && sizeof(navSvInfo) == sizeof(UBX_HEADER) + 8 + 30 * 12,
+                    "Unexpected UBX NAV-SVINFO layout");
       struct __attribute__((__packed__)) {
         UBX_HEADER ubxHeader;
         char swVersion[30];
@@ -689,7 +696,7 @@ class Gps {
     uint8_t mCfgRxmLpMode = 0;
     static const String INF_SEVERITY_STRING[];
 
-    char hwString[10] = {};
+    std::array<char, 10> hwString = {};
 
     void configureGpsModule();
 
