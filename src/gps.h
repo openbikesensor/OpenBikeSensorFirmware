@@ -699,6 +699,8 @@ class Gps {
     std::array<char, 10> hwString = {};
 
     void configureGpsModule();
+    void configureLegacyNavigation();
+    void showNeo6WaitStatus() const;
 
     void checkBackupData();
 
@@ -762,6 +764,7 @@ class Gps {
 
     void softResetGps();
 
+    void handleUbxNavSvInfo();
     void handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps & message, const uint32_t receivedMs, const uint32_t delayMs);
     void handleUbxAidIni(const GpsBuffer::AidIni &message);
     void handleUbxAidHui(const GpsBuffer::AidHui &massage) const;
