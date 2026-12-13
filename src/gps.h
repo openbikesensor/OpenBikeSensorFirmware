@@ -145,6 +145,8 @@ class Gps {
     bool mSupportsGlonass = true;
 
     bool usesValset() const { return mCfgMode == CfgMode::VALSET; }
+    /* Staged no-fix recovery: identified legacy modules (u-blox 5/6, M7, M8). */
+    bool usesRecoveryLadder() const { return moduleIdentified() && !usesValset(); }
 
     /* ALP msgs up to 0x16A seen might be more? */
     static const int MAX_MESSAGE_LENGTH = 128 * 3;

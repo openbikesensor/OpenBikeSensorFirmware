@@ -89,10 +89,11 @@ void Gps::begin() {
     disableSbas();
   }
   if (!usesValset()) {
-    // Keep the existing M7/M8 boot behavior. Neo6 starts hot and is
-    // supervised by the staged acquisition recovery while the wait screen is shown.
-    if (!is_neo6()) {
-      log_i("Coldstarting GPS because newer modules profit from that.");
+    // Legacy modules (Neo6, M7, M8) start hot. A stuck module is handled by
+    // the staged recovery (nav reset, then cold start) while the wait screen
+    // is shown. Unidentified modules keep the old boot cold start.
+    if (!usesRecoveryLadder()) {
+      log_i("Coldstarting GPS because the module is not identified.");
       coldStartGps();
     }
     pollStatistics();
@@ -109,7 +110,7 @@ void Gps::begin() {
     setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeGpsInterval);
   }
 
-  if (is_neo6()) {
+  if (usesRecoveryLadder()) {
     loadRecoveryState();
   }
 
@@ -580,7 +581,7 @@ void Gps::resetNavData() {
 }
 
 void Gps::clearRecoveryStateIfFixed() {
-  if (!is_neo6() || !mCurrentGpsRecord.hasValidFix()
+  if (!usesRecoveryLadder() || !mCurrentGpsRecord.hasValidFix()
       || (mNoFixBaseS == 0 && mRecoveryStage == 0 && mRecoveryLastPersistS == 0)) {
     return;
   }
@@ -596,7 +597,7 @@ void Gps::clearRecoveryStateIfFixed() {
 }
 
 void Gps::superviseAcquisition() {
-  if (!is_neo6()) {
+  if (!usesRecoveryLadder()) {
     return;
   }
   if (mCurrentGpsRecord.hasValidFix()) {
@@ -616,14 +617,18 @@ void Gps::superviseAcquisition() {
     mRecoveryLastColdS = accumulatedS;
     persistRecoveryState(accumulatedS);
     coldStartGps();
-    disableSbas();
+    if (is_neo6()) {
+      disableSbas();
+    }
     addStatisticsMessage(String("GPS recovery: cold start at ")
                          + String(accumulatedS) + "s accumulated");
   } else if (mRecoveryStage == 2 && accumulatedS - mRecoveryLastColdS >= RECOVERY_REPEAT_S) {
     mRecoveryLastColdS = accumulatedS;
     persistRecoveryState(accumulatedS);
     coldStartGps();
-    disableSbas();
+    if (is_neo6()) {
+      disableSbas();
+    }
     addStatisticsMessage(String("GPS recovery: repeated cold start at ")
                          + String(accumulatedS) + "s accumulated");
   } else if (accumulatedS - mRecoveryLastPersistS >= 30) {
