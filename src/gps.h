@@ -657,6 +657,8 @@ class Gps {
     /* last time, when the ESP clock was adjusted to the GPR UTC time,
      * in millis ticker. */
     uint32_t mLastTimeTimeSet = 0;
+    /* NAV-TIMEGPS interval last requested from the module, in seconds. */
+    uint8_t mTimeGpsInterval = 0;
     /* GPS week as received with time. */
     uint32_t mLastGpsWeek = 0;
     /* Number of bytes sent for alp request. */

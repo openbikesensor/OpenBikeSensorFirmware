@@ -104,6 +104,7 @@ void Gps::begin() {
   }
 
   const uint8_t timeGpsInterval = (mLastTimeTimeSet == 0) ? 1 : 240;
+  mTimeGpsInterval = timeGpsInterval;
   if (usesValset()) {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeGpsInterval);
   } else {
@@ -650,7 +651,10 @@ void Gps::setStatisticsIntervalInSeconds(uint16_t seconds) {
     setMessageInterval(UBX_MSG::NAV_STATUS, seconds);
     setMessageInterval(UBX_MSG::MON_HW, seconds);
     if (is_neo6()) {
-      setMessageInterval(UBX_MSG::NAV_SVINFO, seconds);
+      // NAV-SVINFO is the largest periodic message (up to ~200 bytes), it is
+      // only shown on the wait screen, so half the rate is enough.
+      const uint16_t svInfoSeconds = seconds * 2;
+      setMessageInterval(UBX_MSG::NAV_SVINFO, svInfoSeconds > 255 ? 255 : svInfoSeconds);
     }
   }
 }
@@ -697,7 +701,10 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
  */
 bool Gps::setBaud() {
   mSerial.end();
-  mSerial.setRxBufferSize(512);
+  // RX ring buffer of the UART driver, lives in heap. The burst at the start
+  // of each second is ~300 bytes (M8) to ~500 bytes (Neo6 incl. NAV-SVINFO),
+  // 1024 holds two bursts. More is useless, handle() drops data > 600ms old.
+  mSerial.setRxBufferSize(1024);
 
   mSerial.begin(115200, SERIAL_8N1);
   while(mSerial.read() >= 0) ;
@@ -1797,11 +1804,15 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
         mLastTimeTimeSet = receivedMs;
         timeMessageInterval = 4 * 60; // every 4 minutes
       }
-      // This triggers another NAV-TIMEGPS message! more often until good time is received
-      if (usesValset()) {
-        setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeMessageInterval, false);
-      } else {
-        setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeMessageInterval, false);
+      // Only send if the interval changes, otherwise every TIMEGPS with a
+      // too high delay re-sent CFG-MSG (unwaited ACK -> "ACK overrun").
+      if (timeMessageInterval != mTimeGpsInterval) {
+        mTimeGpsInterval = timeMessageInterval;
+        if (usesValset()) {
+          setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeMessageInterval, false);
+        } else {
+          setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeMessageInterval, false);
+        }
       }
     } else {
       mLastTimeTimeSet = receivedMs;
