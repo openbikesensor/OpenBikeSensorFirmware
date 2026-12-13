@@ -306,17 +306,18 @@ void Gps::configureGpsModule() {
       }
     }
 
-    // What is this good for? Not bothering implementing that for OBSPro
-    // Leave some info in the GPS module
-    String inv = String("\x01openbikesensor.org/") + OBSVersion;
-    sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
-                      inv.length());
-
     if (is_neo6()) {
       // Store GPS AID data every 3 minutes+
       setMessageInterval(UBX_MSG::AID_INI, 185);
     }
   }
+
+  // Leave our version in the GPS module, pollStatistics() compares it to
+  // decide if the config must be re-sent. Also on VALSET modules (M10),
+  // otherwise they get reconfigured on every boot. A NAK is harmless.
+  String inv = String("\x01openbikesensor.org/") + OBSVersion;
+  sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
+                    inv.length());
 
   // Persist configuration
   const uint8_t UBX_CFG_CFG_SAVE_LEGACY[] = {
