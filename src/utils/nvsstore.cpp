@@ -30,24 +30,12 @@ uint8_t NvsStore::getU8(const char *key, uint8_t defaultValue) const {
   return value;
 }
 
-size_t NvsStore::getBlob(const char *key, void *data, size_t maxSize) const {
-  size_t size = maxSize;
-  if (!mOpen || nvs_get_blob(mHandle, key, data, &size) != ESP_OK) {
-    return 0;
-  }
-  return size;
-}
-
 bool NvsStore::setU32(const char *key, uint32_t value) {
   return mOpen && nvs_set_u32(mHandle, key, value) == ESP_OK;
 }
 
 bool NvsStore::setU8(const char *key, uint8_t value) {
   return mOpen && nvs_set_u8(mHandle, key, value) == ESP_OK;
-}
-
-bool NvsStore::setBlob(const char *key, const void *data, size_t size) {
-  return mOpen && nvs_set_blob(mHandle, key, data, size) == ESP_OK;
 }
 
 bool NvsStore::eraseAll() {

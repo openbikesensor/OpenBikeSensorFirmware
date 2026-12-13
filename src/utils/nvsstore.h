@@ -19,11 +19,9 @@ class NvsStore {
 
     uint32_t getU32(const char *key, uint32_t defaultValue = 0) const;
     uint8_t getU8(const char *key, uint8_t defaultValue = 0) const;
-    size_t getBlob(const char *key, void *data, size_t maxSize) const;
 
     bool setU32(const char *key, uint32_t value);
     bool setU8(const char *key, uint8_t value);
-    bool setBlob(const char *key, const void *data, size_t size);
 
     bool eraseAll();
     bool commit();
