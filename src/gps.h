@@ -93,12 +93,14 @@ class Gps {
     uint32_t getBaudRate();
 
     void pollStatistics();
+    void superviseAcquisition();
 
     void handle(uint32_t milliSeconds);
 
     static PrivacyArea newPrivacyArea(double latitude, double longitude, int radius);
 
     void enableSbas();
+    void disableSbas();
 
     GpsRecord getCurrentGpsRecord() const;
     GpsRecord getIncomingGpsRecord() const;
@@ -116,6 +118,7 @@ class Gps {
     bool is_neo6() const;
     bool is_neo8() const;
     bool is_neo10() const;
+    bool moduleIdentified() const { return hwString[0] != 0; }
 
   private:
     /* How the module has to be configured: legacy UBX-CFG-* messages
@@ -170,6 +173,7 @@ class Gps {
         NAV_VELNED = 0x1201,
         NAV_TIMEGPS = 0x2001,
         NAV_TIMEUTC = 0x2101,
+        NAV_SVINFO = 0x3001,
         NAV_SBAS = 0x3201,
         NAV_AOPSTATUS = 0x6001,
 
@@ -190,6 +194,7 @@ class Gps {
         CFG_PRT = 0x0006,  // Only available in M6
         CFG_MSG = 0x0106,  // Only available in M6, replaced with CFG-MSGOUT-UBX*
         CFG_INF = 0x0206,  // Only available in M6
+        CFG_RXM = 0x1106,
         CFG_VALSET = 0x8a06,  // Only available in M10
         CFG_RST = 0x0406,
         CFG_TP = 0x0706,
@@ -209,6 +214,8 @@ class Gps {
         // AID 0x0B
         AID_INI = 0x010B,  // Only available in M6
         AID_HUI = 0x020B,  // Only available in M6
+        AID_ALM = 0x300B,  // Only available in M6
+        AID_EPH = 0x310B,  // Only available in M6
         AID_ALPSRV = 0x320B,  // Only available in M6
         AID_ALP = 0x500B,  // Only available in M6
 
@@ -304,6 +311,28 @@ class Gps {
         uint8_t flags;
         char data[30];
       } cfgRinv;
+      struct __attribute__((__packed__)) {
+        UBX_HEADER ubxHeader;
+        uint8_t reserved;
+        uint8_t lpMode;
+      } cfgRxm;
+      struct __attribute__((__packed__)) {
+        UBX_HEADER ubxHeader;
+        uint32_t iTow;
+        uint8_t numCh;
+        uint8_t globalFlags;
+        uint16_t reserved;
+        struct __attribute__((__packed__)) {
+          uint8_t channel;
+          uint8_t svId;
+          uint8_t flags;
+          uint8_t quality;
+          uint8_t cno;
+          int8_t elevation;
+          int16_t azimuth;
+          int32_t pseudorangeResidual;
+        } channels[30];
+      } navSvInfo;
       struct __attribute__((__packed__)) {
         UBX_HEADER ubxHeader;
         char swVersion[30];
@@ -599,6 +628,7 @@ class Gps {
     GpsReceiverState mReceiverState = GPS_NULL;
     uint32_t mMessageStarted = 0;
     uint32_t mGpsUptime = 0;
+    uint32_t mFoundBaudRate = 0;
     uint8_t mUbxChA = 0;
     uint8_t mUbxChB = 0;
     std::vector<String> mMessages;
@@ -627,13 +657,42 @@ class Gps {
     uint32_t mLastGpsWeek = 0;
     /* Number of bytes sent for alp request. */
     uint32_t mAlpBytesSent = 0;
+    uint32_t mLastAidIniSaveMs = 0;
+    uint32_t mRecoveryStartMs = 0;
+    uint32_t mNoFixBaseS = 0;
+    uint32_t mRecoveryLastColdS = 0;
+    uint32_t mRecoveryLastPersistS = 0;
+    uint8_t mRecoveryStage = 0;
+    uint16_t mBbrAlmCount = 0;
+    uint16_t mBbrEphCount = 0;
+    uint8_t mSvSeen = 0;
+    uint8_t mSvStrong = 0;
+    uint8_t mSvUsed = 0;
+    uint8_t mSvBestCno = 0;
+    uint8_t mBbrAlmReplies = 0;
+    uint8_t mBbrEphReplies = 0;
+    bool mBbrTimeReplied = false;
+    bool mBbrRtcValid = false;
+    bool mCheckingBackupData = false;
+    bool mConfigWasResent = false;
+    String mSwVersionShort;
     /* If true a outdated gps cfg was detected. */
     bool mGpsNeedsConfigUpdate = false;
+    bool mCfgRxmPollSent = false;
+    bool mCfgRxmPollReceived = false;
+    uint8_t mCfgRxmLpMode = 0;
     static const String INF_SEVERITY_STRING[];
 
-    char hwString[10];
+    char hwString[10] = {};
 
     void configureGpsModule();
+
+    void checkBackupData();
+
+    void loadRecoveryState();
+    void persistRecoveryState(uint32_t accumulatedS);
+    void resetNavData();
+    void clearRecoveryStateIfFixed();
 
     bool encode(uint8_t data);
 
@@ -691,7 +750,7 @@ class Gps {
     void softResetGps();
 
     void handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps & message, const uint32_t receivedMs, const uint32_t delayMs);
-    void handleUbxAidIni(const GpsBuffer::AidIni &message) const;
+    void handleUbxAidIni(const GpsBuffer::AidIni &message);
     void handleUbxAidHui(const GpsBuffer::AidHui &massage) const;
 };
 
