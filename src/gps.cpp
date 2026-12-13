@@ -364,6 +364,44 @@ void Gps::coldStartGps() {
   log_i("Cold Start GPS! Done");
 }
 
+/* Reset the module to its factory defaults (all variants): clear the saved
+ * config without loading it (the connection stays at our baud rate until the
+ * restart), then cold start with a hardware reset so the defaults get loaded.
+ * The module talks its default baud rate afterwards, the next boot finds it
+ * there and configures it again. Also clears our stored recovery state.
+ */
+bool Gps::factoryReset() {
+  log_w("Factory reset GPS!");
+  handle();
+  const uint8_t UBX_CFG_CFG_CLR_LEGACY[] = {
+    0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x17
+  };
+  const uint8_t UBX_CFG_CFG_CLR_VALSET[] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x03
+  };
+  static_assert(sizeof(UBX_CFG_CFG_CLR_LEGACY) == sizeof(UBX_CFG_CFG_CLR_VALSET), "CFG-CFG payloads differ in size");
+  const uint8_t *UBX_CFG_CFG_CLR = usesValset() ? UBX_CFG_CFG_CLR_VALSET : UBX_CFG_CFG_CLR_LEGACY;
+  const bool cleared = sendAndWaitForAck(UBX_MSG::CFG_CFG, UBX_CFG_CFG_CLR, sizeof(UBX_CFG_CFG_CLR_LEGACY), 3000);
+  if (!cleared) {
+    log_e("GPS did not ack clearing the saved config");
+  }
+  coldStartGps();
+  if (!GpsRecoveryState::clear()) {
+    log_e("Could not clear GPS recovery state");
+  }
+  mNoFixBaseS = 0;
+  mRecoveryStage = 0;
+  mRecoveryLastColdS = 0;
+  mRecoveryLastPersistS = 0;
+  mRecoveryStartMs = millis();
+  addStatisticsMessage(cleared ? "OBS: GPS factory reset, power cycle the OBS."
+                               : "OBS: GPS factory reset, clear not acked.");
+  log_w("Factory reset GPS done, saved config %s", cleared ? "cleared" : "NOT cleared");
+  return cleared;
+}
+
 bool Gps::waitForRestart(const uint16_t timeoutMs) {
   mSerial.flush();
   delay(100);

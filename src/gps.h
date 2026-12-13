@@ -115,6 +115,8 @@ class Gps {
 
     void coldStartGps();
 
+    bool factoryReset();
+
     bool is_neo6() const;
     bool is_neo8() const;
     bool is_neo10() const;
