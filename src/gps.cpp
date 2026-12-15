@@ -1883,21 +1883,17 @@ void Gps::aidIni() {
       flags |= GpsBuffer::AidIni::CLOCK_D;
     }
 
-    const time_t t = time(nullptr);
-    if (t > TimeUtils::PAST_TIME) {
+    uint16_t week = 0;
+    uint32_t towMs = 0;
+    const bool validTime = TimeUtils::systemTimeToGpsWeek(week, towMs);
+    if (validTime) {
       flags |= GpsBuffer::AidIni::TIME;
-      mGpsBuffer.aidIni.tAccMs = 1000; // 1 sec
-      mGpsBuffer.aidIni.tAccNs = 0;
-      mGpsBuffer.aidIni.towNs = 0;
-      mGpsBuffer.aidIni.tow = TimeUtils::utcTimeToTimeOfWeek(t);
-      mGpsBuffer.aidIni.wn = TimeUtils::utcTimeToWeekNumber(t);
-    } else {
-      mGpsBuffer.aidIni.tAccMs = 0;
-      mGpsBuffer.aidIni.tAccNs = 0;
-      mGpsBuffer.aidIni.tow = 0;
-      mGpsBuffer.aidIni.towNs = 0;
-      mGpsBuffer.aidIni.wn = 0;
     }
+    mGpsBuffer.aidIni.wn = week;
+    mGpsBuffer.aidIni.tow = towMs;
+    mGpsBuffer.aidIni.towNs = 0;
+    mGpsBuffer.aidIni.tAccMs = validTime ? 1000 : 0;
+    mGpsBuffer.aidIni.tAccNs = 0;
     mGpsBuffer.aidIni.flags = static_cast<GpsBuffer::AidIni::FLAGS>(flags);
     sendUbxDirect();
     handle(5);
