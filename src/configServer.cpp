@@ -1258,8 +1258,7 @@ static void handleWifi(HTTPRequest *, HTTPResponse * res) {
 
 static void handleWifiDeleteAction(HTTPRequest *req, HTTPResponse *res) {
   String erase = getParameter(req, "erase");
-  if (erase != "") {
-    theObsConfig->removeWifiConfig(atoi(erase.c_str()));
+  if (erase != "" && theObsConfig->removeWifiConfig(atoi(erase.c_str()))) {
     theObsConfig->saveConfig();
   }
   sendRedirect(res, "/settings/wifi");
