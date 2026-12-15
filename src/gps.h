@@ -120,6 +120,7 @@ class Gps {
     bool factoryReset();
 
     bool is_neo6() const;
+    String getStartupBackupSummary() const;
     bool is_neo8() const;
     bool is_neo10() const;
     bool moduleIdentified() const { return hwString[0] != 0; }

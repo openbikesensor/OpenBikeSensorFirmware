@@ -549,6 +549,22 @@ void Gps::checkBackupData() {
                        + " rtc " + (mBbrRtcValid ? "ok" : "no"));
 }
 
+String Gps::getStartupBackupSummary() const {
+  const bool detected = mBbrAlmCount > 0 || mBbrEphCount > 0 || mBbrRtcValid;
+  const bool complete = mBbrAlmReplies >= 32 && mBbrEphReplies >= 32 && mBbrTimeReplied;
+  String summary = detected ? "Detected" : complete ? "None detected" : "Inconclusive";
+  if (detected && !complete) {
+    summary += " (partial)";
+  }
+  summary += "<br>Almanac ";
+  summary += String(mBbrAlmCount);
+  summary += " / Ephemeris ";
+  summary += String(mBbrEphCount);
+  summary += " / Time ";
+  summary += mBbrTimeReplied ? (mBbrRtcValid ? "valid" : "invalid") : "unknown";
+  return summary;
+}
+
 void Gps::loadRecoveryState() {
   uint32_t noFixS = 0;
   uint8_t stage = 0;
