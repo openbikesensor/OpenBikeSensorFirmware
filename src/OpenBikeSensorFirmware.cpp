@@ -29,6 +29,7 @@
 
 #include "SPIFFS.h"
 #include <rom/rtc.h>
+#include <memory>
 
 #ifndef BUILD_NUMBER
 #define BUILD_NUMBER "local"
@@ -446,7 +447,7 @@ void writeDataset(const uint8_t confirmationSensorID, DataSet *dataset) {
 void loop() {
   //specify which sensors value can be confirmed by pressing the button, should be configurable
   const uint8_t confirmationSensorID = LEFT_SENSOR_ID;
-  auto* currentSet = new DataSet;
+  std::unique_ptr<DataSet> currentSet(new DataSet);
   uint32_t thisLoopTow;
 
   if(shutdownState != 0) {
@@ -506,7 +507,7 @@ void loop() {
                && sensorManager->m_sensors[confirmationSensorID].echoDurationMicroseconds[minDistanceToConfirmIndex] <= 0) {
             minDistanceToConfirmIndex--;
         }
-        datasetToConfirm = currentSet;
+        datasetToConfirm = currentSet.get();
         timeOfMinimum = currentTimeMillis;
       }
     }
@@ -543,7 +544,7 @@ void loop() {
         currentSet->confirmedDistances.push_back(MAX_SENSOR_VALUE);
         currentSet->confirmedDistancesIndex.push_back(
           sensorManager->getCurrentMeasureIndex());
-        buttonBluetooth(currentSet, sensorManager->getCurrentMeasureIndex());
+        buttonBluetooth(currentSet.get(), sensorManager->getCurrentMeasureIndex());
       }
       minDistanceToConfirm = MAX_SENSOR_VALUE; // ready for next confirmation
     }
@@ -555,9 +556,10 @@ void loop() {
   } // end measureInterval while
 
   currentSet->gpsRecord = gps.getCurrentGpsRecord();
-  currentSet->isInsidePrivacyArea = gps.isInsidePrivacyArea();
+  const bool isInsidePrivacyArea = gps.isInsidePrivacyArea();
+  currentSet->isInsidePrivacyArea = isInsidePrivacyArea;
   if (currentSet->gpsRecord.getTow() == thisLoopTow) {
-    copyCollectedSensorData(currentSet);
+    copyCollectedSensorData(currentSet.get());
     log_d("NEW SET: TOW: %u GPSms: %u, SETms: %u, GPS Time: %s, SET Time: %s, innerLoops: %d, buffer: %d, write time %3ums, loop time: %4ums, measurements: %2d",
           currentSet->gpsRecord.getTow(), currentSet->gpsRecord.getCreatedAtMillisTicks(),
           currentSet->millis,
@@ -565,12 +567,12 @@ void loop() {
           TimeUtils::dateTimeToString(currentSet->time).c_str(),
           loops, dataBuffer.size(), writer->getWriteTimeMillis(),
           currentTimeMillis - startTimeMillis, lastMeasurements);
-    dataBuffer.push(currentSet);
+    dataBuffer.push(currentSet.release());
   } else {
     // If we lost time somewhere so GPS data is wrong!
     log_e("There is something wrong expected TOW: %d != gps tow: %d",
           thisLoopTow, currentSet->gpsRecord.getTow());
-    if (datasetToConfirm == currentSet) {
+    if (datasetToConfirm == currentSet.get()) {
       datasetToConfirm = nullptr;
       minDistanceToConfirm = MAX_SENSOR_VALUE;
     }
@@ -591,7 +593,7 @@ void loop() {
   // After confirmation make sure it will be written to SD card directly
   if (transmitConfirmedData ||
     // also write if we are inside a privacy area ...
-    (currentSet->isInsidePrivacyArea
+    (isInsidePrivacyArea
     // ... and privacy mode does not require to write all sets
       && (config.privacyConfig & AbsolutePrivacy) || (config.privacyConfig & OverridePrivacy))) {
     // so no confirmed sets might be lost
