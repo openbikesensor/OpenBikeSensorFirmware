@@ -461,6 +461,7 @@ static void handleIndex(HTTPRequest * req, HTTPResponse * res);
 static void handleAbout(HTTPRequest * req, HTTPResponse * res);
 static void handleReboot(HTTPRequest * req, HTTPResponse * res);
 static void handleColdStartGPS(HTTPRequest * req, HTTPResponse * res);
+static void handleFactoryResetGPS(HTTPRequest * req, HTTPResponse * res);
 static void handleBackup(HTTPRequest * req, HTTPResponse * res);
 static void handleBackupDownload(HTTPRequest * req, HTTPResponse * res);
 static void handleBackupRestore(HTTPRequest * req, HTTPResponse * res);
@@ -556,6 +557,7 @@ void registerPages(HTTPServer * httpServer) {
   httpServer->registerNode(new ResourceNode("/about", HTTP_GET, handleAbout));
   httpServer->registerNode(new ResourceNode("/reboot", HTTP_GET, handleReboot));
   httpServer->registerNode(new ResourceNode("/cold", HTTP_GET, handleColdStartGPS));
+  httpServer->registerNode(new ResourceNode("/gps/factory", HTTP_POST, handleFactoryResetGPS));
   httpServer->registerNode(new ResourceNode("/settings/backup", HTTP_GET, handleBackup));
   httpServer->registerNode(new ResourceNode("/settings/backup.json", HTTP_GET, handleBackupDownload));
   httpServer->registerNode(new ResourceNode("/settings/restore", HTTP_POST, handleBackupRestore));
@@ -1098,6 +1100,9 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   page += keyValue("GPS Jamming Level", gps.getLastJamInd());
   page += keyValue("GPS baud rate", gps.getBaudRate());
   page += keyValue("GPS ALP bytes", gps.getNumberOfAlpBytesSent());
+  if (gps.is_neo6()) {
+    page += keyValue("Backup at startup", gps.getStartupBackupSummary());
+  }
   page += keyValue("GPS messages", gps.getMessagesHtml());
 
   page += "<h3>Display / Button</h3>";
@@ -1160,6 +1165,15 @@ static void handleColdStartGPS(HTTPRequest *, HTTPResponse * res) {
   sendHtml(res, html);
   gps.coldStartGps();
   res->finalize();
+}
+
+/* No UI link on purpose, used by tools/gps_module_test.py. */
+static void handleFactoryResetGPS(HTTPRequest * req, HTTPResponse * res) {
+  req->discardRequestBody();
+  const bool cleared = gps.factoryReset();
+  res->setStatusCode(cleared ? 200 : 500);
+  sendPlainText(res, cleared ? "GPS reset to factory defaults - switch the OBS off and on again.\n"
+                             : "GPS did not confirm clearing its saved config.\n");
 }
 
 

@@ -40,8 +40,7 @@ class TimeUtils {
     static int16_t getLeapSecondsUtc(time_t gps);
     static time_t gpsDayToTime(uint16_t week, uint16_t dayOfWeek);
     static time_t toTime(uint16_t week, uint32_t weekTime);
-    static uint32_t utcTimeToTimeOfWeek(time_t t);
-    static uint16_t utcTimeToWeekNumber(time_t t);
+    static bool systemTimeToGpsWeek(uint16_t &week, uint32_t &towMs);
 
   private:
     static const char *WEEK_DAYS[7];
