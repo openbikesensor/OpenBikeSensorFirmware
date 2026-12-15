@@ -444,6 +444,11 @@ bool Gps::waitForRestart(const uint16_t timeoutMs) {
  * https://egnos-user-support.essp-sas.eu/egnos-system/realtime
  */
 void Gps::enableSbas() {// Enable SBAS subsystem!
+  if (usesValset()) {
+    // UBX-CFG-SBAS is not supported (NAK) here. SBAS is enabled by default
+    // (CFG-SIGNAL-SBAS_ENA) and searches all PRNs (CFG-SBAS-PRNSCANMASK).
+    return;
+  }
   const uint8_t UBX_CFG_SBAS[] = {
     0x01, // ON
     0x03, // Ranging | Correction | !integrity (like default)
@@ -495,8 +500,11 @@ void Gps::pollStatistics() {
   handle();
   sendUbx(UBX_MSG::NAV_STATUS);
   handle();
-  sendAndWaitForAck(UBX_MSG::CFG_NAV5);
-  handle();
+  if (!usesValset()) {
+    // not supported by CFG-VALSET modules (NAK)
+    sendAndWaitForAck(UBX_MSG::CFG_NAV5);
+    handle();
+  }
   sendAndWaitForAck(UBX_MSG::CFG_RINV);
   handle(40);
   if (is_neo6() && !mCfgRxmPollSent) {
