@@ -191,6 +191,15 @@ void Gps::sendUbxDirect() {
   }
 }
 
+/* Marker we leave in the module (CFG-RINV) to detect if the config was
+ * written by this firmware version. CFG-RINV holds at most 30 bytes, longer
+ * markers (e.g. "openbikesensor.org/v0.23-RC1234") never matched before and
+ * the module got reconfigured on every boot.
+ */
+String Gps::configMarker() {
+  return (String("openbikesensor.org/") + OBSVersion).substring(0, RINV_MAX_DATA_LENGTH);
+}
+
 /* Resets the stored GPS config and stores our config! */
 void Gps::configureGpsModule() {
   // The CFG_CFG_CLR caused trouble on newer modules - connection settings get reset.
@@ -252,7 +261,7 @@ void Gps::configureGpsModule() {
   // Leave our version in the GPS module, pollStatistics() compares it to
   // decide if the config must be re-sent. Also on VALSET modules (M10),
   // otherwise they get reconfigured on every boot. A NAK is harmless.
-  String inv = String("\x01openbikesensor.org/") + OBSVersion;
+  String inv = String("\x01") + configMarker();
   sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
                     inv.length());
 
@@ -1454,7 +1463,7 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.cfgRinv.flags, &mGpsBuffer.cfgRinv.data);
       String rinv = String(mGpsBuffer.cfgRinv.data);
       addStatisticsMessage(String("RINV: ") + rinv);
-      if (!rinv.equals(String("openbikesensor.org/") + OBSVersion)) {
+      if (!rinv.equals(configMarker())) {
         log_i("GPS config from %s outdated - will trigger update.", rinv.c_str());
         mGpsNeedsConfigUpdate = true;
       } else {
