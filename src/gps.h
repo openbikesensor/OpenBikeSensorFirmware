@@ -694,6 +694,8 @@ class Gps {
 
     std::array<char, 10> hwString = {};
 
+    static const unsigned int RINV_MAX_DATA_LENGTH = 30;
+    static String configMarker();
     void configureGpsModule();
     void configureLegacyNavigation();
     void showNeo6WaitStatus() const;
