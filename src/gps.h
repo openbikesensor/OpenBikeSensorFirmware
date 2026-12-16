@@ -112,6 +112,9 @@ class Gps {
 
     int32_t getMessagesWithFailedCrcCount() const;
 
+    /* Number of times the UART receive buffer overflowed and data was lost. */
+    uint32_t getRxOverflowCount() const;
+
     uint32_t getNumberOfAlpBytesSent() const;
     uint32_t getUnexpectedCharReceivedCount() const;
 
@@ -652,6 +655,8 @@ class Gps {
     uint32_t mGpsPayloadLength;
     uint16_t mValidMessagesReceived = 0;
     uint16_t mMessagesWithFailedCrcReceived = 0;
+    // Incremented from the UART event task.
+    volatile uint32_t mRxOverflowCount = 0;
     uint32_t mUnexpectedCharReceivedCount = 0;
     uint8_t mNmeaChk;
     uint16_t mLastNoiseLevel;

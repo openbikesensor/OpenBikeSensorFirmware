@@ -1268,6 +1268,7 @@ static void handleAbout(Request *req, Response *res) {
   page += "<h3>GPS</h3>";
   page += keyValue("GPS valid checksum", gps.getValidMessageCount());
   page += keyValue("GPS failed checksum", gps.getMessagesWithFailedCrcCount());
+  page += keyValue("GPS receive buffer overflows", gps.getRxOverflowCount());
   page += keyValue("GPS unexpected chars", gps.getUnexpectedCharReceivedCount());
   page += keyValue("GPS hdop", gps.getCurrentGpsRecord().getHdopString());
   page += keyValue("GPS fix", String(gps.getCurrentGpsRecord().getFixStatus(), 16));
