@@ -248,6 +248,37 @@ python3 tools/generate_legacy_https_fixture.py "$fixture_parent/legacy"
 
 The generator writes a fresh RSA-2048 PKCS#1 `key.der` and matching self-signed `cert.der` with the observed legacy profile. It uses a synthetic device ID and fixes the validity window to the dates observed on revision 1. Use a test clock within that window for time-validated handshakes. For upgrade tests, provision the files as `/key.der` and `/cert.der` in disposable SPIFFS storage and compare the stored bytes before and after the upgrade. Keep the generated private key out of the repository and CI artifacts.
 
+## Run the native HTTPS handshake probe
+
+Build `pio run -d tests/https -e https-idf` and follow the [application-only acceptance procedure](#application-only-hardware-acceptance). Use an isolated test board and a disposable [legacy fixture](#generate-a-legacy-upgrade-fixture). The native app keeps the Wi-Fi configuration, PHY calibration results and both identities in RAM.
+
+After serial reports `P-256 ready on port 443`, connect the client to the test AP `OBS-native-HTTPS-test` with passphrase `OBS-disposable-test`. Run the following from the repository root with Python and `cryptography` installed.
+
+```sh
+python3 tools/check_native_https.py "$fixture_parent/legacy"
+```
+
+The client validates the certificate key type, self-signature, SHA-256 signature algorithm and validity dates. It pins the P-256 leaf from the initial connection and compares the served certificate with `/cert`. It uploads the disposable DER pair through that pinned HTTPS connection. The app parses and checks the pair, stops the EC listener and serves the RSA fixture on the same port. The client trusts the supplied RSA fixture and requires the downloaded certificate and TLS peer leaf to match it byte for byte. It measures five fresh TCP plus TLS 1.2 connections for each identity. Capture the serial log alongside the JSON report for generation time, minimum internal heap and HTTPS task stack headroom.
+
+Restore the original app and confirm its settings, public TLS fingerprint and updater before closing the test.
+
+### Revision 1 native handshake results
+
+On 2026-12-17, the 861,616-byte PlatformIO image booted on an ESP32-D0WDQ6 v1.0 with PSRAM disabled. Esptool confirmed 4 MiB flash, the full backup digest and the known OBS bootloader and updater. An authenticated `/about` and the CRC-checked OTA record confirmed `ota_0` with sequence 5 and state `0xffffffff`. Esptool wrote and verified the test image at `0x10000`. The app reported both running and configured slots as `app` at that address.
+
+The first attempt generated an EC key but rejected the reloaded key because the capability check required the randomized ECDSA signing policy. The retry checked the PSA key type and public/private match and passed. PSA key generation took 1.686 ms. Key serialization, certificate signing, parsing and verification completed about 1.11 seconds later.
+
+| Identity | TLS 1.2 cipher | Median TCP + TLS over five connections | Lowest observed internal heap | Lowest observed HTTPS task stack headroom |
+| --- | --- | ---: | ---: | ---: |
+| P-256 | `ECDHE-ECDSA-AES128-GCM-SHA256` | 1,642 ms | 164,512 bytes | 6,956 bytes |
+| Legacy RSA-2048 | `ECDHE-RSA-AES128-GCM-SHA256` | 1,688 ms | 158,240 bytes | 7,284 bytes |
+
+Both TLS leaves matched `/cert`. The RSA handshake also matched the original fixture byte for byte. Main task stack headroom after the EC round-trip was 3,676 bytes. The RSA import handler had 6,732 bytes of stack headroom. The [JSON report](tests/https/baseline/native-rev1.json) retains the samples and public certificate fingerprints.
+
+After the native test stopped, reads at `0x0` for `0x10000` bytes and at `0x390000` for `0x70000` bytes matched the original flash backup. This covered the bootloader, table, NVS, OTA metadata, `flashApp` and SPIFFS. Esptool restored and verified the original `0x380000`-byte application slot at `0x10000`. OBS reported `app`, retained its settings JSON and returned its original RSA leaf from both TLS and `/cert` with SHA-256 `1eb256f3d07532705d3c96429b6a06f938dcbb8a2719ed4707cbe1d179afbf57`.
+
+The updater check sent the same 2,494,992-byte OBS image through authenticated `POST /updateSdUrl`. The existing SD staging file had already matched that image byte for byte. Serial showed `flashApp` v0.3.111 validating the staged file and reporting `Flash from SD card done.` before a normal OBS boot. The client was still reading the `/reboot` response when the board restarted, so the HTTP wait was interrupted after serial confirmed completion. A fresh authenticated check verified the settings and original TLS leaf again. Esptool matched the OBS image at `0x10000` and the updater at `0x390000` against their original bytes and reset the board into normal boot.
+
 ## Legacy build baseline
 
 `pio run -e obs -e obspro` passed at firmware commit `6b2494a1f328ca6cb5b4d7f0814839a2c46b75e4` using cached dependencies. Both variants resolved Espressif32 6.9.0, Arduino ESP32 2.0.17 (PlatformIO package `3.20017.241212+sha.dcc1105b`), Xtensa GCC `8.4.0+2021r2-patch5` and HTTPS fork commit `f5595bf8190a98b4340aa3b24e7522ef58635a15`. The generated application image metadata reports ESP-IDF `v4.4.7-dirty`.
@@ -343,12 +374,12 @@ python -m esptool --chip esp32 image-info build/obs_https_test.bin
 
 | Build path | Bootloader bytes | Application bytes | Minimum revision in both image headers |
 | --- | ---: | ---: | --- |
-| `idf.py` | 26,128 | 134,864 | v1.0 |
-| PlatformIO | 26,128 | 135,360 | v1.0 |
+| `idf.py` | 26,128 | 861,424 | v1.0 |
+| PlatformIO | 26,128 | 861,616 | v1.0 |
 
 Both local builds used Xtensa GCC 15.2.0 and produced ESP32 images for 4 MB flash. The [versioned defaults](tests/https/sdkconfig.defaults) set the compiled minimum to v1.0 and disable PSRAM in both builds. The [PlatformIO script](tests/https/image_revision.py) passes the generated SDK revision limits to esptool for both images, including the legacy minimum field used by older bootloaders. Esptool 5.3.0 reported v1.0 and valid image hashes for both regenerated PlatformIO binaries. CI requires v1.0 in both headers.
 
-The defaults enable the native HTTPS server, X.509 parsing and writing, key parsing and serialization, ECDSA P-256, SHA-256 and RSA. The app checks these settings at compile time and logs the running and configured boot partitions. Credential operations and a TLS handshake remain to be verified.
+The defaults enable the native HTTPS server, X.509 parsing and writing, key parsing and serialization, ECDSA P-256, SHA-256 and RSA. The app checks these settings at compile time and logs the running and configured boot partitions. Both identity paths passed the [revision 1 handshake test](#revision-1-native-handshake-results).
 
 ### Production Arduino SDK probe
 
@@ -360,7 +391,7 @@ pio run -d tests/https/arduino -e https-arduino
 
 The build resolved Espressif32 6.9.0, Arduino ESP32 2.0.17 (PlatformIO package `3.20017.241212+sha.dcc1105b`), ESP-IDF 4.4.7, Mbed TLS 2.28.7 and Xtensa GCC `8.4.0+2021r2-patch5`. It linked a 520,928-byte app using the released OBS partition layout. Both `obs` and `obspro` rebuilt with the same production toolchain.
 
-The shipped SDK enables `CONFIG_ESP_HTTPS_SERVER_ENABLE`, `CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED` and `CONFIG_MBEDTLS_ECDSA_C`. Its Mbed TLS headers also enable SHA-256, RSA, X.509 read and write, and key read and write. The probe links native HTTPS start and stop, P-256 generation, DER serialization and parsing, SHA-256 certificate signing, certificate parsing and key-pair verification. On ESP-IDF 4.4 the listener's leaf certificate goes in `cacert_pem` and `cacert_len`. ESP-IDF 6.0 exposes `servercert` and `servercert_len` and uses the newer PSA Crypto APIs. The probe establishes build compatibility. Legacy RSA import, TLS connections, timing and memory headroom still require a device run.
+The shipped SDK enables `CONFIG_ESP_HTTPS_SERVER_ENABLE`, `CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED` and `CONFIG_MBEDTLS_ECDSA_C`. Its Mbed TLS headers also enable SHA-256, RSA, X.509 read and write, and key read and write. The probe links native HTTPS start and stop, P-256 generation, DER serialization and parsing, SHA-256 certificate signing, certificate parsing and key-pair verification. On ESP-IDF 4.4 the listener's leaf certificate goes in `cacert_pem` and `cacert_len`. ESP-IDF 6.0 exposes `servercert` and `servercert_len` and uses the newer PSA Crypto APIs. Runtime results above apply to the ESP-IDF 6.0 test app. Legacy RSA import, TLS connections, timing and memory headroom still require a device run with the Arduino SDK.
 
 ### Revision 1 serial smoke test
 

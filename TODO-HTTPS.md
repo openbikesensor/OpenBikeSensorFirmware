@@ -4,13 +4,13 @@ Keep PlatformIO for builds, uploads, tests and releases. Use native ESP-IDF APIs
 
 The minimum supported chip is **ESP32-D0WDQ6 (revision 1)**. Require a working configuration server on this chip without PSRAM. Keep both OBS Classic and OBS Pro builds working. Preserve the existing HTML through the server migration.
 
-Section 0 passed on Classic revision 1. The PlatformIO integration probe linked against the production Arduino SDK. Continue with the on-device identity checks in sections 2 and 4 and collect the missing Pro baseline. Add the corresponding [automated tests](TESTING-HTTPS.md) with each change.
+Section 0 passed on Classic revision 1. The PlatformIO integration probe linked against the production Arduino SDK, and the ESP-IDF 6.0 test app completed both handshakes on revision 1. Continue with credential persistence, connection tests and the missing Pro baseline. Add the corresponding [automated tests](TESTING-HTTPS.md) with each change.
 
 ## Next team handoff
 
 1. **Run CI on the current checkpoint.** Open a draft pull request from `feature/https-refresh` targeting `main`. The [workflow](.github/workflows/ci.yml) runs on PR creation and subsequent pushes to the open PR. A feature-branch push alone does not trigger it. Check both `native-https` and `build`. Hardware acceptance remains a separate test.
-2. **Confirm the production build path on hardware.** The [Arduino link probe](TESTING-HTTPS.md#production-arduino-sdk-probe) passed with Espressif32 6.9.0, and both production variants rebuilt. Verify the ESP-IDF 4.4 and 6.0 credential paths on revision 1 before selecting the firmware integration target.
-3. **Prove both identities on revision 1.** With Wi-Fi running, generate a P-256 identity in RAM, serialize and reload it, then load the disposable legacy RSA fixture. Verify both with real HTTPS handshakes and independent client checks. Record key generation time, handshake samples, minimum internal heap and stack headroom before changing persistent credentials or page handlers.
+2. **Confirm the production build path on hardware.** The [Arduino link probe](TESTING-HTTPS.md#production-arduino-sdk-probe) passed with Espressif32 6.9.0, and both production variants rebuilt. Verify the ESP-IDF 4.4 credential path on revision 1 before selecting the firmware integration target.
+3. **Test persistence and connections on revision 1.** Both in-memory identities passed independent [native HTTPS handshakes](TESTING-HTTPS.md#revision-1-native-handshake-results). Use those measurements when testing concurrent connections, repeated restarts and credential persistence.
 
 ## 0. Fix flash partition compatibility first
 
@@ -55,7 +55,7 @@ Section 0 passed on Classic revision 1. The PlatformIO integration probe linked 
 - [x] Create and build the [isolated ESP-IDF test app](TESTING-HTTPS.md#standalone-esp-idf-build) under `tests/https/` using both `pio run -d tests/https -e https-idf` and `idf.py`.
 - [x] Pin Espressif32 7.0.1 and ESP-IDF v6.0.1. Select the [minimum chip revision](https://docs.espressif.com/projects/esp-idf/en/v6.0.1/esp32/api-reference/kconfig-reference.html#config-esp32-rev-min) in versioned sdkconfig defaults and inspect the bootloader and application headers from both build paths.
 - [x] Boot the standalone app on an ESP32-D0WDQ6 revision 1 with PSRAM disabled and record the [serial smoke-test log](TESTING-HTTPS.md#revision-1-serial-smoke-test).
-- [ ] Verify the chosen release's HTTPS server, X.509 writer, EC P-256, SHA-256, key serialization and legacy RSA support. Record the required configuration in the repository.
+- [x] Verify ESP-IDF 6.0.1's HTTPS server, X.509 writer, EC P-256, SHA-256, key serialization and legacy RSA support. Record the required configuration in the repository.
 - [ ] Check whether the existing PlatformIO Arduino build exposes all required native APIs and configuration. If needed, test a PlatformIO-compatible [Arduino as an ESP-IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html) version for the full firmware. Verify the chosen crypto API in both PlatformIO projects. Prefer one IDF version across both builds.
   - The [production Arduino SDK probe](TESTING-HTTPS.md#production-arduino-sdk-probe) compiled and linked the HTTPS server and Mbed TLS credential operations. Runtime RSA import and HTTPS verification remain open.
 - [x] Add the native test build to CI alongside the existing PlatformIO jobs. Keep the current release process intact.
@@ -73,8 +73,9 @@ Section 0 passed on Classic revision 1. The PlatformIO integration probe linked 
 
 ## 4. Prove native HTTPS on the device
 
-- [ ] Start [esp_https_server](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/protocols/esp_https_server.html) in the test application with the generated identity, a small GET handler and `/cert`. Keep credential buffers alive until shutdown.
-- [ ] Verify a real client handshake with both generated EC and imported RSA credentials. Check that the served leaf matches the download and survives reboot.
+- [x] Start [esp_https_server](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/protocols/esp_https_server.html) in the test application with the generated identity, a small GET handler and `/cert`. Keep credential buffers alive until shutdown.
+- [x] Verify a real client handshake with both generated EC and imported RSA credentials. Check that each served leaf matches the download.
+- [ ] Confirm the same leaf is served after reboot once persistent credentials are integrated.
 - [ ] Exercise two clients, idle connections, reconnects and repeated start/stop. Tune stack, sockets, timeouts and heap use on revision 1 before porting handlers.
 
 ## 5. Integrate with the existing firmware
