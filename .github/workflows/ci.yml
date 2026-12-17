@@ -29,6 +29,34 @@ on:
     types: [opened, synchronize, reopened]
 
 jobs:
+  native-https:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install ESP32 build tools
+      run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
+
+    - name: Build and verify the ESP32 revision 1 images
+      run: |
+        pio run -d tests/https -e https-idf
+        image_dir=tests/https/.pio/build/https-idf
+        for image in "$image_dir/bootloader.bin" "$image_dir/firmware.bin"; do
+          info=$(python -m esptool --chip esp32 image-info "$image")
+          printf '%s\n' "$info"
+          grep -Fx 'Chip ID: 0 (ESP32)' <<< "$info"
+          grep -Fx 'Flash size: 4MB' <<< "$info"
+          grep -E '^Minimal chip revision: v[01]\.0([,[:space:]]|$)' <<< "$info"
+        done
+        partition_tools="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table"
+        python tools/check_obs_partitions.py "$partition_tools/gen_esp32part.py" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin" \
+          --sdkconfig tests/https/sdkconfig.https-idf \
+          --factory-csv "$partition_tools/partitions_singleapp.csv"
+
   build:
     runs-on: ubuntu-latest
     container:
@@ -106,6 +134,16 @@ jobs:
         mkdir sonarqube-out
         ./sonarqube/build-wrapper-linux-x86/build-wrapper-linux-x86-64 --out-dir sonarqube-out \
           platformio ci --environment obspro --environment obs --build-dir ./bin --keep-build-dir --project-conf platformio.ini ./src/
+
+    - name: Verify the production partition tables and images
+      run: |
+        set -eu
+        generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-arduinoespressif32/tools/gen_esp32part.py"
+        for variant in obs obspro; do
+          image_dir="bin/.pio/build/$variant"
+          python3 tools/check_obs_partitions.py "$generator" \
+            "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
+        done
 
     - name: Package firmware OBS classic
       run: |

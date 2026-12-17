@@ -11,6 +11,8 @@
 .vscode/extensions.json
 .idea/sonarIssues.xml
 CMakeLists.txt
+!/tests/https/CMakeLists.txt
+!/tests/https/main/CMakeLists.txt
 CMakeListsPrivate.txt
 cmake-build-*/
 custom_config.ini
