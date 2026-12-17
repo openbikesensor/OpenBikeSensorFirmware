@@ -49,13 +49,16 @@ jobs:
           printf '%s\n' "$info"
           grep -Fx 'Chip ID: 0 (ESP32)' <<< "$info"
           grep -Fx 'Flash size: 4MB' <<< "$info"
-          grep -E '^Minimal chip revision: v[01]\.0([,[:space:]]|$)' <<< "$info"
+          grep -E '^Minimal chip revision: v1\.0([,[:space:]]|$)' <<< "$info"
         done
         partition_tools="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table"
         python tools/check_obs_partitions.py "$partition_tools/gen_esp32part.py" \
           "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin" \
           --sdkconfig tests/https/sdkconfig.https-idf \
-          --factory-csv "$partition_tools/partitions_singleapp.csv"
+          --factory-csv "$partition_tools/partitions_singleapp.csv" --negative-tests
+
+    - name: Link native HTTPS against the production Arduino SDK
+      run: pio run -d tests/https/arduino -e https-arduino
 
   build:
     runs-on: ubuntu-latest

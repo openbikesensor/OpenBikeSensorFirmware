@@ -18,7 +18,8 @@ pio_image=tests/https/.pio/build/https-idf
 idf_image=tests/https/build
 python3 tools/check_obs_partitions.py "$partition_tools/gen_esp32part.py" \
   "$pio_image/partitions.bin" "$pio_image/bootloader.bin" "$pio_image/firmware.bin" \
-  --sdkconfig tests/https/sdkconfig.https-idf --factory-csv "$partition_tools/partitions_singleapp.csv"
+  --sdkconfig tests/https/sdkconfig.https-idf --factory-csv "$partition_tools/partitions_singleapp.csv" \
+  --negative-tests
 python3 tools/check_obs_partitions.py "$partition_tools/gen_esp32part.py" \
   "$idf_image/partition_table/partition-table.bin" "$idf_image/bootloader/bootloader.bin" \
   "$idf_image/obs_https_test.bin" --sdkconfig tests/https/sdkconfig
@@ -30,6 +31,8 @@ done
 ```
 
 Clean native builds produced byte-identical 3,072-byte partition tables matching the CSV and both rebuilt production variants. Both generated ESP-IDF configurations select a custom table at `0x8000` and 4 MiB flash. The table SHA-256 is `de21d7594719a129d527a16d37e4747f63d48b24590e265a6c4f1d758b243ac9`. The check decoded every entry, validated flash bounds, and rejected the ESP-IDF factory layout. The [CI checks](.github/workflows/ci.yml) repeat the checks on the PlatformIO artifacts.
+
+The checker also compares each decoded entry with the released layout independently of the CSV. The negative tests generate matching CSV and binary pairs with `flashApp` removed, NVS or OTA metadata moved, SPIFFS resized, or the NVS encryption flag set. They also check that the application and bootloader each fail at one byte beyond their reserved space.
 
 | Label | Type | Subtype | Offset | Size | Flags |
 | --- | --- | --- | ---: | ---: | --- |
@@ -256,13 +259,13 @@ The generator writes a fresh RSA-2048 PKCS#1 `key.der` and matching self-signed 
 
 Both bootloader and application images specify ESP32 minimum revision v0.0. Both partition images match and use the [firmware partition CSV](src/sd-partition-table.csv).
 
-| Partition | Offset | Size |
-| --- | ---: | ---: |
-| nvs | `0x009000` | `0x005000` |
-| otadata | `0x00e000` | `0x002000` |
-| app (ota_0) | `0x010000` | `0x380000` |
-| flashApp (ota_1) | `0x390000` | `0x040000` |
-| spiffs | `0x3D0000` | `0x030000` |
+| Partition | Type | Subtype | Offset | Size | Flags |
+| --- | --- | --- | ---: | ---: | --- |
+| nvs | data | nvs | `0x009000` | `0x005000` | None |
+| otadata | data | ota | `0x00e000` | `0x002000` | None |
+| app | app | ota_0 | `0x010000` | `0x380000` | None |
+| flashApp | app | ota_1 | `0x390000` | `0x040000` | None |
+| spiffs | data | spiffs | `0x3D0000` | `0x030000` | None |
 
 The two PlatformIO environments generate the main application. A separately built flashApp image is needed to verify the ota_1 size.
 
@@ -341,11 +344,23 @@ python -m esptool --chip esp32 image-info build/obs_https_test.bin
 | Build path | Bootloader bytes | Application bytes | Minimum revision in both image headers |
 | --- | ---: | ---: | --- |
 | `idf.py` | 26,128 | 134,864 | v1.0 |
-| PlatformIO | 26,128 | 135,360 | v0.0 |
+| PlatformIO | 26,128 | 135,360 | v1.0 |
 
-Both local builds used Xtensa GCC 15.2.0 and produced ESP32 images for 4 MB flash. The [versioned defaults](tests/https/sdkconfig.defaults) set the compiled minimum to v1.0 and disable PSRAM in both builds. PlatformIO 7.0.1's image conversion uses the esptool default revision header. Use the `idf.py` images when testing enforcement of the v1.0 minimum from image metadata.
+Both local builds used Xtensa GCC 15.2.0 and produced ESP32 images for 4 MB flash. The [versioned defaults](tests/https/sdkconfig.defaults) set the compiled minimum to v1.0 and disable PSRAM in both builds. The [PlatformIO script](tests/https/image_revision.py) passes the generated SDK revision limits to esptool for both images, including the legacy minimum field used by older bootloaders. Esptool 5.3.0 reported v1.0 and valid image hashes for both regenerated PlatformIO binaries. CI requires v1.0 in both headers.
 
 The defaults enable the native HTTPS server, X.509 parsing and writing, key parsing and serialization, ECDSA P-256, SHA-256 and RSA. The app checks these settings at compile time and logs the running and configured boot partitions. Credential operations and a TLS handshake remain to be verified.
+
+### Production Arduino SDK probe
+
+Run the isolated project from the repository root.
+
+```sh
+pio run -d tests/https/arduino -e https-arduino
+```
+
+The build resolved Espressif32 6.9.0, Arduino ESP32 2.0.17 (PlatformIO package `3.20017.241212+sha.dcc1105b`), ESP-IDF 4.4.7, Mbed TLS 2.28.7 and Xtensa GCC `8.4.0+2021r2-patch5`. It linked a 520,928-byte app using the released OBS partition layout. Both `obs` and `obspro` rebuilt with the same production toolchain.
+
+The shipped SDK enables `CONFIG_ESP_HTTPS_SERVER_ENABLE`, `CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED` and `CONFIG_MBEDTLS_ECDSA_C`. Its Mbed TLS headers also enable SHA-256, RSA, X.509 read and write, and key read and write. The probe links native HTTPS start and stop, P-256 generation, DER serialization and parsing, SHA-256 certificate signing, certificate parsing and key-pair verification. On ESP-IDF 4.4 the listener's leaf certificate goes in `cacert_pem` and `cacert_len`. ESP-IDF 6.0 exposes `servercert` and `servercert_len` and uses the newer PSA Crypto APIs. The probe establishes build compatibility. Legacy RSA import, TLS connections, timing and memory headroom still require a device run.
 
 ### Revision 1 serial smoke test
 

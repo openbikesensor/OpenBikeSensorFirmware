@@ -4,12 +4,12 @@ Keep PlatformIO for builds, uploads, tests and releases. Use native ESP-IDF APIs
 
 The minimum supported chip is **ESP32-D0WDQ6 (revision 1)**. Require a working configuration server on this chip without PSRAM. Keep both OBS Classic and OBS Pro builds working. Preserve the existing HTML through the server migration.
 
-Section 0 passed on Classic revision 1. Start the PlatformIO integration check in section 2 now. Collect the missing Pro baseline and harden the partition tests in parallel. Add the corresponding [automated tests](TESTING-HTTPS.md) with each change.
+Section 0 passed on Classic revision 1. The PlatformIO integration probe linked against the production Arduino SDK. Continue with the on-device identity checks in sections 2 and 4 and collect the missing Pro baseline. Add the corresponding [automated tests](TESTING-HTTPS.md) with each change.
 
 ## Next team handoff
 
 1. **Run CI on the current checkpoint.** Open a draft pull request from `feature/https-refresh` targeting `main`. The [workflow](.github/workflows/ci.yml) runs on PR creation and subsequent pushes to the open PR. A feature-branch push alone does not trigger it. Check both `native-https` and `build`. Hardware acceptance remains a separate test.
-2. **Prove the production build path.** In an isolated PlatformIO environment, compile and link a minimal Arduino caller with the native HTTPS, key generation and X.509 APIs. Try the production framework first. If necessary, pin a compatible mixed build. Record the resolved versions, required configuration and build command in [TESTING-HTTPS.md](TESTING-HTTPS.md). Keep `obs` and `obspro` working throughout.
+2. **Confirm the production build path on hardware.** The [Arduino link probe](TESTING-HTTPS.md#production-arduino-sdk-probe) passed with Espressif32 6.9.0, and both production variants rebuilt. Verify the ESP-IDF 4.4 and 6.0 credential paths on revision 1 before selecting the firmware integration target.
 3. **Prove both identities on revision 1.** With Wi-Fi running, generate a P-256 identity in RAM, serialize and reload it, then load the disposable legacy RSA fixture. Verify both with real HTTPS handshakes and independent client checks. Record key generation time, handshake samples, minimum internal heap and stack headroom before changing persistent credentials or page handlers.
 
 ## 0. Fix flash partition compatibility first
@@ -32,10 +32,10 @@ Section 0 passed on Classic revision 1. Start the PlatformIO integration check i
 
 ### Follow-up checks
 
-- [ ] Add a compatibility test independent of the current production CSV in [the partition checker](tools/check_obs_partitions.py). Compare all five decoded entries against the [released OBS layout](TESTING-HTTPS.md#legacy-build-baseline), including names, types, subtypes, offsets, sizes and flags. Keep the CSV as the only build input. The current checker accepted a temporary CSV and matching binary with `flashApp` removed.
-- [ ] Run negative cases in CI with both the input CSV and generated binary changed together. Reject a missing `flashApp`, moved NVS or OTA metadata, resized SPIFFS and an oversized app or bootloader. Keep the factory-layout rejection test.
+- [x] Add a compatibility test independent of the current production CSV in [the partition checker](tools/check_obs_partitions.py). Compare all five decoded entries against the [released OBS layout](TESTING-HTTPS.md#legacy-build-baseline), including names, types, subtypes, offsets, sizes and flags. Keep the CSV as the only build input.
+- [x] Add CI cases with both the input CSV and generated binary changed together. Local runs rejected a missing `flashApp`, moved NVS or OTA metadata, resized SPIFFS, a changed encryption flag, an oversized app or bootloader and the factory layout.
 - [ ] Add an explicit PlatformIO application-only upload target with the documented preflight checks. Verify that only `ota_0` is written and that an incompatible table or slot stops the operation before writing.
-- [ ] Resolve the [PlatformIO revision header mismatch](TESTING-HTTPS.md#standalone-esp-idf-build) before releasing the new toolchain. Require v1.0 in both native image headers once corrected.
+- [x] Resolve the [PlatformIO revision header mismatch](TESTING-HTTPS.md#standalone-esp-idf-build). Require v1.0 in both native image headers.
 - [ ] Exercise the multipart `/updateFlash` route on a recoverable board with a known-good updater image. Verify normal boot and a subsequent update through `flashApp`. The successful `/updatesd` run exercised a different handler.
 
 ## 1. Establish the baseline
@@ -57,6 +57,7 @@ Section 0 passed on Classic revision 1. Start the PlatformIO integration check i
 - [x] Boot the standalone app on an ESP32-D0WDQ6 revision 1 with PSRAM disabled and record the [serial smoke-test log](TESTING-HTTPS.md#revision-1-serial-smoke-test).
 - [ ] Verify the chosen release's HTTPS server, X.509 writer, EC P-256, SHA-256, key serialization and legacy RSA support. Record the required configuration in the repository.
 - [ ] Check whether the existing PlatformIO Arduino build exposes all required native APIs and configuration. If needed, test a PlatformIO-compatible [Arduino as an ESP-IDF component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html) version for the full firmware. Verify the chosen crypto API in both PlatformIO projects. Prefer one IDF version across both builds.
+  - The [production Arduino SDK probe](TESTING-HTTPS.md#production-arduino-sdk-probe) compiled and linked the HTTPS server and Mbed TLS credential operations. Runtime RSA import and HTTPS verification remain open.
 - [x] Add the native test build to CI alongside the existing PlatformIO jobs. Keep the current release process intact.
 
 ## 3. Replace on-device key generation first

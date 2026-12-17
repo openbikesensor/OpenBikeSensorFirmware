@@ -15,8 +15,29 @@ PARTITION_CSV = REPO / "src/sd-partition-table.csv"
 BOOTLOADER_OFFSET = 0x1000
 TABLE_OFFSET = 0x8000
 TABLE_SECTOR_SIZE = 0x1000
-APP_OFFSET = 0x10000
 APP_SIZE = 0x380000
+
+
+# Released OBS flash layout. The production CSV remains the build input.
+RELEASED_LAYOUT = (
+    "nvs,data,nvs,0x9000,20K,",
+    "otadata,data,ota,0xe000,8K,",
+    "app,app,ota_0,0x10000,3584K,",
+    "flashApp,app,ota_1,0x390000,256K,",
+    "spiffs,data,spiffs,0x3d0000,192K,",
+)
+
+
+def check_released_layout(decoded, source):
+    rows = tuple(",".join(field.strip() for field in row) for row in csv.reader(
+        line for line in decoded.splitlines() if line.strip() and not line.startswith("#")
+    ))
+    if rows != RELEASED_LAYOUT:
+        diff = "\n".join(difflib.unified_diff(
+            RELEASED_LAYOUT, rows, fromfile="released OBS layout", tofile=str(source),
+            lineterm="",
+        ))
+        raise ValueError(f"{source}: differs from the released OBS layout\n{diff}")
 
 
 def check_image(image, capacity):
@@ -48,6 +69,8 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("--sdkconfig", type=Path)
     parser.add_argument("--factory-csv", type=Path, help="also test rejection of the factory layout")
+    parser.add_argument("--negative-tests", action="store_true",
+                        help="also test modified layouts and oversized images")
     args = parser.parse_args()
     generator = [sys.executable, str(args.generator), "-q", "--offset", hex(TABLE_OFFSET),
                  "--flash-size", "4MB"]
@@ -56,41 +79,69 @@ def main():
         check_image(table, TABLE_SECTOR_SIZE)
         return subprocess.check_output([*generator, str(table), "-"], text=True)
 
-    with TemporaryDirectory() as directory:
-        reference = Path(directory) / "obs.bin"
-        subprocess.run([*generator, str(PARTITION_CSV), str(reference)], check=True)
+    def verify(csv_path, table, bootloader, app, directory):
+        reference = directory / "reference.bin"
+        subprocess.run([*generator, str(csv_path), str(reference)], check=True)
         expected = decode(reference)
-        rows = csv.reader((line for line in PARTITION_CSV.read_text().splitlines()
-                           if not line.startswith("#")),
-                          skipinitialspace=True)
-        rows = ([field.strip() for field in row] for row in rows)
-        app = next((row for row in rows if row[:3] == ["app", "app", "ota_0"]), None)
-        if app is None or int(app[3], 0) != APP_OFFSET or int(app[4], 0) != APP_SIZE:
-            raise ValueError("Production CSV must reserve app/ota_0 at 0x10000 with size 0x380000")
+        actual = decode(table)
+        if actual != expected or table.read_bytes() != reference.read_bytes():
+            diff = "\n".join(difflib.unified_diff(expected.splitlines(), actual.splitlines(),
+                                                  fromfile=str(csv_path), tofile=str(table),
+                                                  lineterm=""))
+            raise ValueError(f"{table}: differs from the OBS partition table\n{diff}".rstrip())
+        check_released_layout(actual, table)
+        check_image(bootloader, TABLE_OFFSET - BOOTLOADER_OFFSET)
+        check_image(app, APP_SIZE)
+        return actual
 
-        def verify(table):
-            actual = decode(table)
-            if actual != expected or table.read_bytes() != reference.read_bytes():
-                diff = "\n".join(difflib.unified_diff(expected.splitlines(), actual.splitlines(),
-                                                      fromfile=str(PARTITION_CSV), tofile=str(table),
-                                                      lineterm=""))
-                raise ValueError(f"{table}: differs from the OBS partition table\n{diff}".rstrip())
+    def expect_rejection(name, reason, *inputs):
+        try:
+            verify(*inputs)
+        except ValueError as error:
+            if reason not in str(error):
+                raise
+            print(f"{name} rejected: {str(error).splitlines()[0]}")
+        else:
+            raise ValueError(f"{name} unexpectedly accepted")
 
-        verify(args.table)
-        print(expected, end="")
-        check_image(args.bootloader, TABLE_OFFSET - BOOTLOADER_OFFSET)
-        check_image(args.app, APP_SIZE)
+    with TemporaryDirectory() as directory:
+        directory = Path(directory)
+        print(verify(PARTITION_CSV, args.table, args.bootloader, args.app, directory), end="")
         if args.sdkconfig:
             check_sdkconfig(args.sdkconfig)
         if args.factory_csv:
-            factory = Path(directory) / "factory.bin"
+            factory = directory / "factory.bin"
             subprocess.run([*generator, str(args.factory_csv), str(factory)], check=True)
-            try:
-                verify(factory)
-            except ValueError as error:
-                print(f"Factory layout rejected: {error}")
-            else:
-                raise ValueError("Factory layout unexpectedly accepted")
+            expect_rejection("Factory layout", "differs from the OBS partition table",
+                             PARTITION_CSV, factory, args.bootloader, args.app, directory)
+        if args.negative_tests:
+            modified_csv = directory / "modified.csv"
+            modified_table = directory / "modified.bin"
+            for name, changes in (
+                ("Missing flashApp", {"flashApp": ""}),
+                ("Moved NVS", {"nvs": "nvs,data,nvs,0xa000,16K,"}),
+                ("Moved OTA metadata", {
+                    "nvs": "nvs,data,nvs,0x9000,16K,",
+                    "otadata": "otadata,data,ota,0xd000,8K,",
+                }),
+                ("Resized SPIFFS", {"spiffs": "spiffs,data,spiffs,0x3d0000,128K,"}),
+                ("Encrypted NVS", {"nvs": "nvs,data,nvs,0x9000,20K,encrypted"}),
+            ):
+                rows = [changes.get(row.split(",", 1)[0], row) for row in RELEASED_LAYOUT]
+                modified_csv.write_text("\n".join(rows) + "\n")
+                subprocess.run([*generator, str(modified_csv), str(modified_table)], check=True)
+                expect_rejection(name, "differs from the released OBS layout", modified_csv,
+                                 modified_table, args.bootloader, args.app, directory)
+
+            oversized = directory / "oversized.bin"
+            with oversized.open("wb") as file:
+                file.truncate(TABLE_OFFSET - BOOTLOADER_OFFSET + 1)
+            expect_rejection("Oversized bootloader", f"expected 1–{TABLE_OFFSET - BOOTLOADER_OFFSET}",
+                             PARTITION_CSV, args.table, oversized, args.app, directory)
+            with oversized.open("wb") as file:
+                file.truncate(APP_SIZE + 1)
+            expect_rejection("Oversized app", f"expected 1–{APP_SIZE}",
+                             PARTITION_CSV, args.table, args.bootloader, oversized, directory)
 
 
 if __name__ == "__main__":
