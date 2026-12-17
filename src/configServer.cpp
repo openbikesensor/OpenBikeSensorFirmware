@@ -43,6 +43,8 @@
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <esp_arduino_version.h>
+#include <memory>
+#include <new>
 
 using namespace httpsserver;
 
@@ -1750,6 +1752,14 @@ static void handleFlashUpdateUrlAction(HTTPRequest * req, HTTPResponse * res) {
 
 static void handleFlashFileUpdateAction(HTTPRequest *req, HTTPResponse *res) {
   // TODO: Add some assertions, cleanup with handleFlashUpdateUrlAction
+  // The upload buffer alone would occupy the entire Arduino loop-task stack.
+  std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[FIRMWARE_UPLOAD_BUFFER_SIZE]);
+  if (!buffer) {
+    res->setStatusCode(503);
+    res->setStatusText("Service Unavailable");
+    res->print("Not enough memory to receive the firmware upload.");
+    return;
+  }
   HTTPMultipartBodyParser parser(req);
   sensorManager->detachInterrupts();
   Update.begin();
@@ -1765,15 +1775,14 @@ static void handleFlashFileUpdateAction(HTTPRequest *req, HTTPResponse *res) {
     log_i("Got form data %s type %s filename %s", parser.getFieldName().c_str(),
           parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
 
-    byte buffer[FIRMWARE_UPLOAD_BUFFER_SIZE];
     size_t bufferPos = 0;
     while (!parser.endOfField()) {
-      size_t len = parser.read(buffer + bufferPos, sizeof(buffer) - bufferPos);
+      size_t len = parser.read(buffer.get() + bufferPos, FIRMWARE_UPLOAD_BUFFER_SIZE - bufferPos);
       if (len > 0) {
         bufferPos += len;
       }
-      if (bufferPos == sizeof(buffer) || (parser.endOfField() && bufferPos > 0)) {
-        if (Update.write(buffer, bufferPos) != bufferPos) {
+      if (bufferPos == FIRMWARE_UPLOAD_BUFFER_SIZE || (parser.endOfField() && bufferPos > 0)) {
+        if (Update.write(buffer.get(), bufferPos) != bufferPos) {
           Update.printError(Serial);
         }
         bufferPos = 0;
@@ -2219,7 +2228,6 @@ static void handleFirmwareUpdateSdAction(HTTPRequest * req, HTTPResponse * res) 
     return;
   }
   HTTPMultipartBodyParser parser(req);
-  File newFile = SD.open("/sdflash/app.bin", FILE_WRITE);
 
   while(parser.nextField()) {
     if (parser.getFieldName() != "upload") {
@@ -2230,20 +2238,27 @@ static void handleFirmwareUpdateSdAction(HTTPRequest * req, HTTPResponse * res) 
     log_i("Got form data %s type %s filename %s", parser.getFieldName().c_str(),
           parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
 
+    std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[FIRMWARE_UPLOAD_BUFFER_SIZE]);
+    if (!buffer) {
+      res->setStatusCode(503);
+      res->setStatusText("Service Unavailable");
+      res->print("Not enough memory to receive the firmware upload.");
+      return;
+    }
+    File newFile = SD.open("/sdflash/app.bin", FILE_WRITE);
     int tick = 0;
     size_t pos = 0;
-    byte buffer[FIRMWARE_UPLOAD_BUFFER_SIZE];
     size_t bufferPos = 0;
     while (!parser.endOfField()) {
-      size_t len = parser.read(buffer + bufferPos, sizeof(buffer) - bufferPos);
+      size_t len = parser.read(buffer.get() + bufferPos, FIRMWARE_UPLOAD_BUFFER_SIZE - bufferPos);
       if (len > 0) {
         bufferPos += len;
         pos += len;
         tick++;
       }
 
-      if (bufferPos == sizeof(buffer) || (parser.endOfField() && bufferPos > 0)) {
-        if (newFile.write(buffer, bufferPos) != bufferPos) {
+      if (bufferPos == FIRMWARE_UPLOAD_BUFFER_SIZE || (parser.endOfField() && bufferPos > 0)) {
+        if (newFile.write(buffer.get(), bufferPos) != bufferPos) {
           obsDisplay->showTextOnGrid(0, 3, "Write Error");
           obsDisplay->showTextOnGrid(0, 4, (String("Failed @") + String(pos)).c_str());
           res->setStatusCode(500);
@@ -2265,6 +2280,7 @@ static void handleFirmwareUpdateSdAction(HTTPRequest * req, HTTPResponse * res) 
     }
     obsDisplay->clearProgressBar(4);
     log_i("Done reading");
+    buffer.reset();
     newFile.close();
     String firmwareError = Firmware::checkSdFirmware();
     if (Firmware::getFlashAppVersion().isEmpty()) {
