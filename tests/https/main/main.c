@@ -15,6 +15,8 @@
 #error "Missing HTTPS or certificate support required by the migration test app"
 #endif
 
+void run_handshake_test(void);
+
 void app_main(void)
 {
     esp_chip_info_t chip;
@@ -30,4 +32,10 @@ void app_main(void)
         ESP_LOGI("obs_https_test", "Configured boot partition: %s (subtype 0x%02x at 0x%06lx)",
                  boot->label, boot->subtype, (unsigned long)boot->address);
     }
+    if (boot == NULL || boot->address != running->address ||
+        running->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0 || running->address != 0x10000) {
+        ESP_LOGE("obs_https_test", "Expected running and configured OBS ota_0");
+        return;
+    }
+    run_handshake_test();
 }
