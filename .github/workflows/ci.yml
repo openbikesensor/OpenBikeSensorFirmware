@@ -65,6 +65,11 @@ jobs:
         python tools/check_obs_partitions.py "$generator" \
           "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
 
+    - name: Test application-only upload without a device
+      run: |
+        python tests/https/test_upload_app_only.py \
+          tests/https/arduino/.pio/build/https-arduino tests/https/.pio/build/https-idf
+
   build:
     runs-on: ubuntu-latest
     container:
@@ -195,6 +200,7 @@ jobs:
         echo OpenBikeSensor bootloader params
         ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info failed
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
+        cp ../LICENSE LICENSE
         wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
         wget --no-verbose -O LICENSE-ARDUINO-ESP32.md https://github.com/espressif/arduino-esp32/raw/master/LICENSE.md
         zip --junk-paths ../obs-${{ env.OBS_VERSION }}-initial-flash.zip \
@@ -252,6 +258,7 @@ jobs:
         echo OpenBikeSensor bootloader params
         ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info failed
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
+        cp ../LICENSE LICENSE
         wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
         wget --no-verbose -O LICENSE-ARDUINO-ESP32.md https://github.com/espressif/arduino-esp32/raw/master/LICENSE.md
         zip --junk-paths ../obspro-${{ env.OBS_VERSION }}-initial-flash.zip \

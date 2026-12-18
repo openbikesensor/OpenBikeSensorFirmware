@@ -59,6 +59,32 @@ All four tables matched byte for byte at `0x8000` (3,072 bytes, SHA-256 `de21d75
 
 Use a recoverable, unencrypted ESP32-D0WDQ6 revision 1 without PSRAM that is already running OBS with disposable settings and a legacy certificate. Confirm the installed bootloader is a known compatible OBS bootloader. Record the authenticated `/about` page showing `Current Partition` as `app`. Confirm the bootloader selects `ota_0` from the boot log or, for a quiet bootloader, by checking the boot selection in `otadata`. Save the settings and the public certificate fingerprint for comparison. Stop if the layout or active slot differs or if you cannot confirm the boot selection.
 
+#### PlatformIO application-only upload
+
+Close the serial monitor. Set `OBS_APP_ONLY_BOOTLOADER` to an absolute path for the known installed OBS bootloader. Use Python with esptool 5.3.0. If PlatformIO uses a different interpreter, set `OBS_APP_ONLY_PYTHON` to the Python that has esptool 5.3.0.
+
+```sh
+OBS_APP_ONLY_BOOTLOADER=/absolute/path/to/known/bootloader.bin \
+  pio run -d tests/https/arduino -e https-arduino -t upload-app-only --upload-port /dev/ttyUSB0
+```
+
+The target is also available for `https-idf` in `tests/https` and for `obs` and `obspro` at the repository root. Select one environment explicitly. The upload verifies the built and installed partition tables, the installed bootloader, the ESP32 revision, flash size and security state, and the boot selection. It reads and verifies a full 4 MiB backup before writing to `0x10000`. It checks the written image and compares every byte outside `ota_0` with the backup before resetting.
+
+The target prints the private backup directory, which contains `before.bin` and, after preflight passes, `original-app.bin`. It creates this directory under the system temporary directory or under the existing directory set by `OBS_APP_ONLY_BACKUP_DIR`. Save it for recovery. On a write or verification error, the target leaves the chip in the loader. Use the restore steps below with this backup directory after inspecting the error.
+
+#### Offline upload checks
+
+Build both probes and run the checks with esptool 5.3.0 installed. The `native-https` CI job runs the same command.
+
+```sh
+python tests/https/test_upload_app_only.py \
+  tests/https/arduino/.pio/build/https-arduino tests/https/.pio/build/https-idf
+```
+
+The tests use real firmware and partition files with simulated serial flash. They check rejection before writing for changed partition tables, invalid OTA metadata and `ota_1`. A successful upload must write only at `0x10000`, verify the image and compare both protected regions before resetting. A changed protected region prevents reset.
+
+#### Manual upload and restore
+
 With esptool 5.3.0 and the serial monitor closed, save and verify the full backup in a private directory. Use the actual serial port in place of `/dev/ttyUSB0`. Run the remaining commands in the same Bash session. `--after no-reset` keeps the device in the loader during the backup and flash operations.
 
 ```bash
@@ -107,6 +133,7 @@ Reset into OBS. Check normal boot, settings and the original TLS fingerprint. Re
 | --- | --- |
 | Preflight and boot | Factory layout rejected before writing. On the OBS layout the existing bootloader selected the PlatformIO app in `ota_0`. |
 | Protected regions | Bootloader, partition table, NVS, OTA metadata, updater and SPIFFS matched the backup byte for byte. |
+| PlatformIO target | On 2026-12-18, `upload-app-only` verified a 4 MiB backup on `/dev/ttyUSB0`, confirmed OTA sequence 11 selected `ota_0`, and wrote the 802,112-byte Arduino HTTPS probe at `0x10000`. All 524,288 bytes outside `ota_0` matched the backup before reset and again after the probe booted. After restoring the original app, the full flash matched the backup and OBS booted with its original settings and TLS identity. Offline preflight checks rejected a modified partition table and an `ota_1` selection before writing. |
 | Restore | Restoring only the app recovered normal boot, settings and the original RSA leaf. |
 | Updater | Authenticated `POST /updateSdUrl` followed by `GET /reboot`, and multipart `POST /updatesd` (field `upload`) passed via [flashApp v0.3.111](https://github.com/openbikesensor/OpenBikeSensorFlash/releases/tag/v0.3.111). Verified both images, settings and TLS identity after reboot. |
 | Multipart updater replacement | On 2026-12-18, authenticated `POST /updateFlash` (field `upload`) returned HTTP 200 after reinstalling the 256,912-byte v0.3.111 image. The flashed bytes matched the source, OBS booted normally, and a subsequent `/updateSdUrl` update ran through `flashApp`. The reboot interrupted the host response body read. Serial confirmed completion and return to OBS, and separate checks verified both images, settings and TLS identity. |

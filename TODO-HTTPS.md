@@ -22,13 +22,20 @@ Reset the board and send uppercase `I` shortly after serial starts to enter OBS 
 | ESP-IDF 6.0.1 | [Native TLS handshakes](TESTING-HTTPS.md#revision-1-native-handshake-results) passed with generated P-256 and imported RSA identities held in RAM. |
 | Production SDK | [Arduino ESP32 2.0.17](TESTING-HTTPS.md#production-arduino-sdk-probe) served both P-256 and legacy RSA on Classic revision 1. Use the existing SDK for the initial integration and remeasure heap in the full firmware. |
 
-## Next steps
+## Priority 1 — Restore CI compatibility before merging the upload target
 
-- [x] Run the [production SDK probe on revision 1](TESTING-HTTPS.md#production-sdk-hardware-acceptance) and verify both identities.
-- [x] Check the `native-https` and `build` jobs on a PR to `main`. [Both passed](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50176361729) for `5fa0fa4` on [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398).
-- [ ] Run the [Pro baseline](TESTING-HTTPS.md#run-the-configuration-server-baseline) on trusted Wi-Fi, untrusted Wi-Fi and AP. Save JSON and agree on memory and latency limits before replacing the server.
-- [ ] Add a PlatformIO application-only upload target with [backup and preflight checks](TESTING-HTTPS.md#application-only-hardware-acceptance). Refuse incompatible layouts or slots. Verify that only `ota_0` changes.
-- [x] [Test multipart `/updateFlash`](TESTING-HTTPS.md#revision-1-application-only-test-run) with the known-good v0.3.111 updater. Verify normal boot and a subsequent update via `flashApp`.
+- [x] Include the Arduino autostart override and revision 1 JSON report in commit `58ebed9`.
+- [x] Verify [application-only uploads](TESTING-HTTPS.md#platformio-application-only-upload) on Classic and [multipart updater replacement](TESTING-HTTPS.md#revision-1-application-only-test-run) followed by a successful update via `flashApp`.
+- [x] Fix the missing SConscript in [CI](.github/workflows/ci.yml) and [CodeQL](.github/workflows/codeql-analysis.yml). The root project loads the upload target through [an extra configuration file](tools/upload-app-only.ini). The source-only project created by `platformio ci` builds independently. All four environments expose `upload-app-only` in the full checkout.
+- [x] Run both workflows’ PlatformIO build commands in separate clean build directories. All four environments build without a device or upload credentials. Partition checks passed, and the four local release ZIPs contained the expected images. The packaging check used local fixtures for the two downloaded license files.
+- [x] Run six [offline upload checks](TESTING-HTTPS.md#offline-upload-checks) in `native-https`. Cover rejected preflight, writes limited to `ota_0` and protected-region verification before reset.
+- [x] Keep both upload scripts, the PlatformIO configurations, tests, CI changes and documentation in one commit. Verify the build from clean source trees using cached toolchains and libraries.
+- [ ] Push the pending commits to [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). Check `native-https`, `build` and the CodeQL workflow for the new revision. The [previous passing run](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50176361729) covered `5fa0fa4` only.
+
+## Priority 2 — Prepare production integration
+
+- [ ] Start with [credential management](#credential-management) on the current production Arduino SDK. Keep the ESP-IDF 6 probe as a second test target. Verify both EC generation and legacy RSA import on both SDKs.
+- [ ] In parallel, run the [Pro baseline](TESTING-HTTPS.md#run-the-configuration-server-baseline) on trusted Wi-Fi, untrusted Wi-Fi and AP. Save JSON and agree on memory and latency limits before replacing the server.
 
 ## Credential management
 
@@ -49,6 +56,7 @@ Reset the board and send uppercase `I` shortly after serial starts to enter OBS 
 
 ## Integrate with the existing firmware
 
+- [ ] Repeat the [Classic baseline](TESTING-HTTPS.md#verified-classic-baseline) in the full firmware on revision 1 without PSRAM. Compare both identities at the same CPU clock, network conditions and sample count. Record key generation, median TCP + TLS time, minimum internal heap, largest free block and task stack headroom under load. The [160 MHz Arduino probe](TESTING-HTTPS.md#production-arduino-sdk-probe) measured 2.600 s for EC and 2.806 s for RSA over five connections each. Investigate slower handshakes before setting release limits.
 - [ ] Integrate native HTTPS into the PlatformIO `obs` and `obspro` environments using the framework configuration verified on hardware. Reproduce board defines, build number, embedded trust bundle, filesystem and [partition table](src/sd-partition-table.csv). Verify the existing updater and flashApp still work.
 - [ ] Introduce thin request and response adapters for query parameters, forms, headers, authentication, streaming and error handling. Size the URI handler table for all routes.
 - [ ] Register shared handlers on native HTTP and HTTPS according to the baseline access rules. Give each listener a distinct control port. Apply authentication before protected operations.
