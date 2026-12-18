@@ -10,7 +10,7 @@ See the [roadmap](TODO-HTTPS.md) for priorities. Follow [After testing](#after-t
 | RAM probes, Arduino and ESP-IDF 6 | [RSA and P-256 passed](#shared-credential-backend) | [RSA and P-256 passed](#shared-credential-backend) |
 | [Persistent HTTPS probe](#persistent-https-probe) | Pending | RSA reuse, P-256 reboot and two clients passed with NVS intact |
 | [Missing NVS activation](#spiffs-persistence-tests) | Pending | 8 serial probe cases passed, matching backup recovered |
-| [Opt-in RSA server](#first-integration-check) | AP passed before and after reboot | AP passed before and after reboot. Station retest pending |
+| [Opt-in HTTPS server](#first-integration-check) | RSA and P-256 AP reboot checks passed | RSA and P-256 AP reboot checks passed. Station retest pending |
 
 The probe results cover isolated components. Use the [release checklist](#hardware-release-checklist) for the complete server.
 
@@ -378,11 +378,25 @@ Select one board for the [application-only upload](#application-only-hardware-ac
 2. Pin the saved pre-upgrade public certificate before sending the PIN. With the correct PIN, verify that `/about` renders and its SHA-256 fingerprint matches the TLS peer and the downloaded `/cert`.
 3. Reboot and repeat the two route checks. Compare both DER files with the pre-upload backup.
 
-On both APs, all six requests passed on each boot. Both DER files stayed byte-identical. Pro also passed once on configured Wi-Fi, then TLS handshakes timed out. The reboot test used a temporary AP configuration. The original Pro SPIFFS image was restored byte for byte. Both devices booted normally with the opt-in application installed.
+Repeat on disposable copies of SPIFFS and NVS with the following fixtures. Preserve the RSA pair during EC tests. Use a distinct test key per board. Compare SPIFFS after each case and restore the original SPIFFS and NVS images together.
+
+| SPIFFS fixture | NVS activation | Expected result |
+| --- | --- | --- |
+| RSA only | Absent | Six requests pass with the original certificate before and after reboot. |
+| RSA and valid P-256 in slot 0 | `obs_tls/generation` set to 1 | Same requests pass with the EC certificate before and after reboot. |
+| Same files | Absent | Serial reports missing generation. OLED shows `TLS marker lost`. |
+| No identity files | Absent | OLED shows `No TLS identity`. |
+| RSA key and malformed certificate | Absent | OLED shows `TLS load failed`. |
+
+For every error case, connect to the device AP and require TCP connection refusal on both ports 80 and 443. A connection timeout is inconclusive.
+
+**Read-only listener, 2026-12-18.** Classic and Pro each passed 24 HTTPS checks on temporary AP configurations (six requests per boot, two boots per algorithm). Each board served its own disposable P-256 certificate with the marker set. The same SPIFFS image without activation triggered the missing-generation error. All three failure cases on each board produced the expected serial errors and refused TCP connections on both ports. SPIFFS matched the fixture byte for byte after each case. We restored and verified the original NVS and SPIFFS images and confirmed normal startup with the updated application on both boards.
+
+An earlier Pro RSA test passed once on configured Wi-Fi, then TLS handshakes timed out. The AP tests do not resolve that issue.
 
 ### Remaining integration checks
 
-- [ ] On both boards, test missing and invalid RSA pairs in disposable images. Verify the OLED error, closed ports 80 and 443 and unchanged credential files.
+- [ ] Visually verify the three OLED error messages on both boards.
 - [ ] Repeat the six requests on Pro station Wi-Fi before and after reboot. Record handshake timings and serial logs for any timeout.
 - [ ] Run the [full baseline client](#run-the-configuration-server-baseline) once the remaining routes are available.
 

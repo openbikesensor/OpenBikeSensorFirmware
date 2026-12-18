@@ -2531,20 +2531,19 @@ std::mutex &configServerMutex() {
 
 static void createNativeHttpsServer() {
   HttpsSpiffsStorage storage;
-  size_t keyLength;
-  const auto key = storage.read("/key.der", nativeKey, sizeof(nativeKey), keyLength);
-  const auto cert = storage.read("/cert.der", nativeCert, sizeof(nativeCert), nativeCertLength);
-  if (key != HttpsStoreResult::Ok || cert != HttpsStoreResult::Ok) {
-    log_e("Could not read HTTPS identity (key=%d, cert=%d).", int(key), int(cert));
-    nativeHttpsError("RSA read failed");
+  HttpsIdentityBuffers identity{nativeKey, sizeof(nativeKey), nativeCert, sizeof(nativeCert)};
+  const auto status = loadHttpsIdentity(storage, identity);
+  if (status != HttpsStoreResult::Ok) {
+    if (status == HttpsStoreResult::MissingGeneration) {
+      log_e("EC files present without obs_tls/generation");
+      nativeHttpsError("TLS marker lost");
+    } else {
+      log_e("Could not load HTTPS identity (%d).", int(status));
+      nativeHttpsError(status == HttpsStoreResult::Absent ? "No TLS identity" : "TLS load failed");
+    }
     return;
   }
-  const int validation = obs_tls_check_pair(nativeKey, keyLength, nativeCert, nativeCertLength, true);
-  if (validation != 0) {
-    log_e("Invalid HTTPS RSA identity: %d", validation);
-    nativeHttpsError("Invalid RSA pair");
-    return;
-  }
+  nativeCertLength = identity.certLength;
 
   httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
 #if ESP_IDF_VERSION_MAJOR >= 6
@@ -2555,7 +2554,7 @@ static void createNativeHttpsServer() {
   config.cacert_len = nativeCertLength;
 #endif
   config.prvtkey_pem = nativeKey;
-  config.prvtkey_len = keyLength;
+  config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
   config.httpd.max_open_sockets = 2;
   config.httpd.lru_purge_enable = true;
