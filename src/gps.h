@@ -170,8 +170,8 @@ class Gps {
         NAV_POSLLH = 0x0201,
         NAV_STATUS = 0x0301,
         NAV_DOP = 0x0401,
-        NAV_SOL = 0x0601,  // Only available in M6
-        NAV_PVT = 0x0701,  // Only available in M10
+        NAV_SOL = 0x0601,  // Up to M8, removed in M9 and newer (use NAV-PVT)
+        NAV_PVT = 0x0701,  // M7 and newer
         NAV_VELNED = 0x1201,
         NAV_TIMEGPS = 0x2001,
         NAV_TIMEUTC = 0x2101,
@@ -192,13 +192,13 @@ class Gps {
         ACK_ACK = 0x0105,
         ACK_NAK = 0x0005,
 
-        // ACK 0x06
-        CFG_PRT = 0x0006,  // Only available in M6
-        CFG_MSG = 0x0106,  // Only available in M6, replaced with CFG-MSGOUT-UBX*
-        CFG_INF = 0x0206,  // Only available in M6
+        // CFG 0x06
+        CFG_PRT = 0x0006,  // Up to M8, replaced with CFG-UART1-* in M9 and newer
+        CFG_MSG = 0x0106,  // Up to M8, replaced with CFG-MSGOUT-* in M9 and newer
+        CFG_INF = 0x0206,  // Up to M8, replaced with CFG-INFMSG-* in M9 and newer
         CFG_RXM = 0x1106,
-        CFG_VALSET = 0x8a06,  // Only available in M10
-        CFG_VALGET = 0x8b06,  // Only available in M9 and newer
+        CFG_VALSET = 0x8a06,  // M9 and newer
+        CFG_VALGET = 0x8b06,  // M9 and newer
         CFG_RST = 0x0406,
         CFG_TP = 0x0706,
         CFG_TP5 = 0x3106,
@@ -255,7 +255,8 @@ class Gps {
       CFG_RINV_DATA_SIZE = 0x20c70003,  // Type: U1, Size of data (max 30)
       CFG_RINV_CHUNK0 = 0x50c70004,  // Type: X8, Data bytes 0-7, CHUNK1..3 follow with consecutive key IDs
     };
-    // CFG Layers are only available in M10, they are used for selecting wehere to store a configuration
+    // Layers bit field of CFG-VALSET (M9 and newer), selects where to store a configuration.
+    // CFG-VALGET uses a different encoding for its single layer: 0 = RAM, 1 = BBR, 2 = Flash, 7 = Default.
     enum UBX_CFG_LAYER : uint8_t {
       RAM = 1,
       BBR = 2,
