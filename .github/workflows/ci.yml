@@ -65,9 +65,9 @@ jobs:
 
     - name: Build and verify the production SDK probes
       run: |
-        pio run -d tests/https/arduino -e https-arduino -e https-persistence
+        pio run -d tests/https/arduino -e https-arduino -e https-persistence -e https-persistent-server
         generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table/gen_esp32part.py"
-        for variant in https-arduino https-persistence; do
+        for variant in https-arduino https-persistence https-persistent-server; do
           image_dir="tests/https/arduino/.pio/build/$variant"
           python tools/check_obs_partitions.py "$generator" \
             "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"

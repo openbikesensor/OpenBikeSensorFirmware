@@ -6,6 +6,7 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "sdkconfig.h"
+#include "handshake.h"
 
 #if ESP_IDF_VERSION_MAJOR >= 6 && (CONFIG_ESP32_REV_MIN_FULL != 100 || defined(CONFIG_SPIRAM))
 #error "The HTTPS test app requires ESP32 minimum revision v1.0 and disabled PSRAM"
@@ -19,8 +20,6 @@
 
 #ifdef OBS_TLS_PERSISTENCE_PROBE
 void run_persistence_test(void);
-#else
-void run_handshake_test(void);
 #endif
 
 #if ESP_IDF_VERSION_MAJOR < 6

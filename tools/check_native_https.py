@@ -2,12 +2,14 @@
 """Verify the native OBS HTTPS probe with a disposable legacy RSA fixture."""
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import http.client
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
+import socket
 import ssl
 import statistics
 import time
@@ -97,16 +99,93 @@ def verify_identity(host, auth, leaf, kind):
     }
 
 
+def verify_server_names(host, leaf, unrelated_leaf):
+    def connect(server_name, trusted_leaf):
+        context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(trusted_leaf))
+        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.set_ciphers("ECDHE-ECDSA-AES128-GCM-SHA256")
+        with socket.create_connection((host, 443), timeout=5) as connection:
+            with context.wrap_socket(connection, server_hostname=server_name) as peer:
+                if peer.getpeercert(binary_form=True) != leaf:
+                    raise ValueError(f"{server_name} presented a different certificate")
+
+    connect("obs.local", leaf)
+    connect("192.168.4.1", leaf)
+    for server_name, trusted_leaf in (("other.invalid", leaf), ("obs.local", unrelated_leaf)):
+        try:
+            connect(server_name, trusted_leaf)
+        except ssl.SSLCertVerificationError:
+            continue
+        raise ValueError(f"Unexpected certificate acceptance for {server_name}")
+    return {
+        "dns": "obs.local",
+        "ip": "192.168.4.1",
+        "wrong_name_rejected": True,
+        "unrelated_leaf_rejected": True,
+    }
+
+
+def verify_persisted(host, kind):
+    auth = "ECDSA" if kind == "P-256" else "RSA"
+    _, leaf, _, _, _ = request(host, auth, "GET", "/cert")
+    report = verify_identity(host, auth, leaf, kind)
+
+    context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(leaf))
+    context.check_hostname = False
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers(f"ECDHE-{auth}-AES128-GCM-SHA256")
+    with closing(http.client.HTTPSConnection(host, timeout=10, context=context)) as idle:
+        idle.connect()
+        idle_socket = idle.sock
+        if idle_socket.getpeercert(binary_form=True) != leaf:
+            raise ValueError("Idle client received a different certificate")
+        _, _, _, _, downloaded = request(host, auth, "GET", "/cert", leaf=leaf)
+        if downloaded != leaf:
+            raise ValueError("Second client received a different certificate")
+        idle.request("GET", "/")
+        if idle.sock is not idle_socket:
+            raise ValueError("Idle client reconnected")
+        response = idle.getresponse()
+        if response.status != 200 or response.read() != kind.encode():
+            raise ValueError("Idle client did not keep its connection")
+
+    for _ in range(3):
+        _, _, _, _, body = request(host, auth, "POST", "/restart", leaf=leaf)
+        if body != b"Restarting":
+            raise ValueError("Unexpected listener restart response")
+        time.sleep(0.3)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                _, _, _, _, downloaded = request(host, auth, "GET", "/cert", leaf=leaf)
+                if downloaded != leaf:
+                    raise ValueError("Restarted listener served a different certificate")
+                break
+            except (ConnectionError, TimeoutError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+    report.update(two_clients=True, idle_client_retained=True, listener_restarts=3)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixture", type=Path, help="directory with the disposable key.der and cert.der")
+    parser.add_argument("fixture", type=Path, nargs="?", help="directory with the disposable RSA pair")
+    parser.add_argument("--persisted", choices=("P-256", "RSA"), help="test the persistent listener")
     parser.add_argument("--host", default="192.168.4.1")
     args = parser.parse_args()
+    if bool(args.fixture) == bool(args.persisted):
+        parser.error("Provide either an RSA fixture or --persisted")
+    if args.persisted:
+        print(json.dumps(verify_persisted(args.host, args.persisted), indent=2))
+        return
     rsa_cert = (args.fixture / "cert.der").read_bytes()
     rsa_key = (args.fixture / "key.der").read_bytes()
 
     _, ec_leaf, _, _, _ = request(args.host, "ECDSA", "GET", "/cert")
     ec_report = verify_identity(args.host, "ECDSA", ec_leaf, "P-256")
+    ec_report["server_name_verification"] = verify_server_names(args.host, ec_leaf, rsa_cert)
 
     payload = len(rsa_cert).to_bytes(2, "big") + rsa_cert + rsa_key
     for invalid in (payload[:-1], payload + b"\0",

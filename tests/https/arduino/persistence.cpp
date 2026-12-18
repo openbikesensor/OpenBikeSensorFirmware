@@ -7,6 +7,7 @@
 #include "nvs_flash.h"
 
 #include "httpsSpiffsStorage.h"
+#include "../main/handshake.h"
 
 namespace {
 
@@ -30,9 +31,7 @@ Result provision(HttpsSpiffsStorage &storage) {
   return result;
 }
 
-void checkIdentity() {
-  HttpsSpiffsStorage storage;
-  HttpsIdentityBuffers identity{key, sizeof(key), cert, sizeof(cert)};
+bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity) {
   Result result = loadHttpsIdentity(storage, identity);
   if (result == Result::Absent) {
     std::printf("obs_tls: provisioning P-256\n");
@@ -41,16 +40,17 @@ void checkIdentity() {
   }
   if (result != Result::Ok) {
     std::printf("obs_tls: identity storage failed (%d)\n", static_cast<int>(result));
-    return;
+    return false;
   }
   uint8_t fingerprint[32];
   if (mbedtls_sha256_ret(cert, identity.certLength, fingerprint, 0) != 0) {
     std::printf("obs_tls: certificate digest failed\n");
-    return;
+    return false;
   }
   std::printf("obs_tls: %s certificate SHA-256 ", identity.type == HttpsIdentityType::Rsa ? "RSA" : "P-256");
   for (uint8_t byte : fingerprint) std::printf("%02x", static_cast<unsigned>(byte));
   std::printf("\n");
+  return true;
 }
 
 } // namespace
@@ -65,12 +65,23 @@ extern "C" void run_persistence_test() {
     return;
   }
 
+  HttpsSpiffsStorage storage;
+  HttpsIdentityBuffers identity{key, sizeof(key), cert, sizeof(cert)};
   error = nvs_flash_init();
+  bool loaded = false;
   if (error == ESP_OK) {
-    checkIdentity();
-    mbedtls_platform_zeroize(key, sizeof(key));
+    loaded = checkIdentity(storage, identity);
   } else {
     std::printf("obs_tls: NVS init failed (%s)\n", esp_err_to_name(error));
   }
   esp_vfs_spiffs_unregister(mount.partition_label);
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+  if (loaded && nvs_flash_deinit() == ESP_OK) {
+    serve_persisted_identity(key, identity.keyLength, cert, identity.certLength,
+                             identity.type == HttpsIdentityType::Rsa ? "RSA" : "P-256");
+  }
+#else
+  (void)loaded;
+#endif
+  mbedtls_platform_zeroize(key, sizeof(key));
 }

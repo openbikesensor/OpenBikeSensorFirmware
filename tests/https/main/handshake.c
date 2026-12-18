@@ -15,6 +15,7 @@
 #include "mbedtls/platform_util.h"
 
 #include "httpsCredentials.h"
+#include "handshake.h"
 
 #if ESP_IDF_VERSION_MAJOR >= 6 && CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE
 #error "The application-only test must not write PHY calibration to NVS"
@@ -31,6 +32,7 @@ typedef struct {
     size_t key_len;
     const uint8_t *cert;
     size_t cert_len;
+    const char *name;
 } identity_t;
 
 static obs_tls_ec_identity ec_der;
@@ -50,7 +52,8 @@ static void log_memory(const char *phase)
 static esp_err_t get_status(httpd_req_t *req)
 {
     log_memory("HTTPS GET");
-    return httpd_resp_sendstr(req, req->user_ctx == &legacy ? "RSA" : "P-256");
+    const identity_t *id = req->user_ctx;
+    return httpd_resp_sendstr(req, id->name);
 }
 
 static esp_err_t get_cert(httpd_req_t *req)
@@ -85,6 +88,7 @@ static esp_err_t load_legacy(httpd_req_t *req)
         .cert_len = cert_len,
         .key = legacy_der + 2 + cert_len,
         .key_len = received - 2 - cert_len,
+        .name = "RSA",
     };
     int ret = obs_tls_check_pair(fixture.key, fixture.key_len, fixture.cert, fixture.cert_len, true);
     if (ret != 0) {
@@ -104,7 +108,16 @@ static esp_err_t load_legacy(httpd_req_t *req)
     return result;
 }
 
-static httpd_handle_t start_server(identity_t *id)
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+static esp_err_t restart_listener(httpd_req_t *req)
+{
+    esp_err_t result = httpd_resp_sendstr(req, "Restarting");
+    if (result == ESP_OK) xTaskNotifyGive(test_task);
+    return result;
+}
+#endif
+
+static httpd_handle_t start_server(identity_t *id, bool accept_fixture)
 {
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
 #if ESP_IDF_VERSION_MAJOR >= 6
@@ -128,13 +141,19 @@ static httpd_handle_t start_server(identity_t *id)
     };
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &status));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &cert));
-    if (id != &legacy) {
+    if (accept_fixture) {
         const httpd_uri_t fixture = {
             .uri = "/legacy", .method = HTTP_POST, .handler = load_legacy,
         };
         ESP_ERROR_CHECK(httpd_register_uri_handler(server, &fixture));
     }
-    printf("obs_tls: %s ready on port 443\n", id == &legacy ? "RSA" : "P-256");
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+    const httpd_uri_t restart = {
+        .uri = "/restart", .method = HTTP_POST, .handler = restart_listener,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &restart));
+#endif
+    printf("obs_tls: %s ready on port 443\n", id->name);
     return server;
 }
 
@@ -156,8 +175,8 @@ static void start_ap(void)
     }
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    // The Arduino SDK enables PHY persistence at build time. Keep NVS
-    // uninitialized and disable the Wi-Fi driver's own NVS use.
+    // Both probes start the AP with NVS deinitialized. The Arduino SDK
+    // enables PHY persistence at build time.
     init.nvs_enable = 0;
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -190,12 +209,13 @@ void run_handshake_test(void)
     identity_t ec = {
         .key = ec_der.key, .key_len = ec_der.key_len,
         .cert = ec_der.cert, .cert_len = ec_der.cert_len,
+        .name = "P-256",
     };
-    httpd_handle_t server = start_server(&ec);
+    httpd_handle_t server = start_server(&ec, true);
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(300000)) != 0) {
         stop_server(server);
         obs_tls_clear_ec(&ec_der);
-        server = start_server(&legacy);
+        server = start_server(&legacy, false);
         vTaskDelay(pdMS_TO_TICKS(180000));
     }
     stop_server(server);
@@ -204,3 +224,23 @@ void run_handshake_test(void)
     ESP_ERROR_CHECK(esp_wifi_stop());
     log_memory("Test finished");
 }
+
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+void serve_persisted_identity(const uint8_t *key, size_t key_len, const uint8_t *cert,
+                              size_t cert_len, const char *name)
+{
+    identity_t identity = {
+        .key = key, .key_len = key_len, .cert = cert, .cert_len = cert_len, .name = name,
+    };
+    start_ap();
+    test_task = xTaskGetCurrentTaskHandle();
+    bool restart;
+    do {
+        httpd_handle_t server = start_server(&identity, false);
+        restart = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(300000)) != 0;
+        stop_server(server);
+        log_memory("Persistent listener stopped");
+    } while (restart);
+    ESP_ERROR_CHECK(esp_wifi_stop());
+}
+#endif
