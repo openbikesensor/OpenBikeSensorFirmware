@@ -19,6 +19,7 @@ Reset the board and send uppercase `I` shortly after serial starts to enter OBS 
 | --- | --- |
 | Flash compatibility | [Four builds share the released layout](TESTING-HTTPS.md#verify-the-obs-flash-layout). Revision 1 passed application-only boot, restoration and updates via flashApp. |
 | Classic baseline | [208 checks across three networks](TESTING-HTTPS.md#verified-classic-baseline), including certificate pinning and settings restore. |
+| Pro baseline | [208 checks across three networks](TESTING-HTTPS.md#verified-pro-baseline), with 60 fresh TLS connections on the installed production SDK. |
 | ESP-IDF 6.0.1 | [Native TLS handshakes](TESTING-HTTPS.md#revision-1-native-handshake-results) passed with generated P-256 and imported RSA identities held in RAM. |
 | Production SDK | [Arduino ESP32 2.0.17](TESTING-HTTPS.md#production-arduino-sdk-probe) served both P-256 and legacy RSA on Classic revision 1. Use the existing SDK for the initial integration and remeasure heap in the full firmware. |
 
@@ -30,12 +31,13 @@ Reset the board and send uppercase `I` shortly after serial starts to enter OBS 
 - [x] Run both workflows’ PlatformIO build commands in separate clean build directories. All four environments build without a device or upload credentials. Partition checks passed, and the four local release ZIPs contained the expected images. The packaging check used local fixtures for the two downloaded license files.
 - [x] Run six [offline upload checks](TESTING-HTTPS.md#offline-upload-checks) in `native-https`. Cover rejected preflight, writes limited to `ota_0` and protected-region verification before reset.
 - [x] Keep both upload scripts, the PlatformIO configurations, tests, CI changes and documentation in one commit. Verify the build from clean source trees using cached toolchains and libraries.
-- [ ] Push the pending commits to [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). Check `native-https`, `build` and the CodeQL workflow for the new revision. The [previous passing run](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50176361729) covered `5fa0fa4` only.
+- [x] Verify the push to [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). On `e089280`, [`native-https` and `build`](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50250359309), [CodeQL for C++ and Actions](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50250359739) and SonarCloud passed.
 
 ## Priority 2 — Prepare production integration
 
 - [ ] Start with [credential management](#credential-management) on the current production Arduino SDK. Keep the ESP-IDF 6 probe as a second test target. Verify both EC generation and legacy RSA import on both SDKs.
-- [ ] In parallel, run the [Pro baseline](TESTING-HTTPS.md#run-the-configuration-server-baseline) on trusted Wi-Fi, untrusted Wi-Fi and AP. Save JSON and agree on memory and latency limits before replacing the server.
+- [x] Run the [Pro baseline](TESTING-HTTPS.md#verified-pro-baseline) on trusted Wi-Fi, untrusted Wi-Fi and AP and save the JSON reports.
+- [ ] Agree on memory and latency limits before replacing the server.
 
 ## Credential management
 

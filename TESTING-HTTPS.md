@@ -1,6 +1,6 @@
 # Native HTTPS test guide
 
-See the [migration roadmap](TODO-HTTPS.md) for priorities. **Classic revision 1 passed both native handshakes on ESP-IDF 6.0.1 and the production Arduino SDK.** Pro hardware testing remains open.
+See the [migration roadmap](TODO-HTTPS.md) for priorities. Classic revision 1 passed both native handshakes on ESP-IDF 6.0.1 and the production Arduino SDK. The legacy configuration server passed the three-network baseline on Classic and Pro.
 
 ## Verify the OBS flash layout
 
@@ -207,6 +207,18 @@ Verified `760a797` source (base `6b2494a` plus stack fix), 2,494,992-byte image,
 | [AP](tests/https/baseline/classic-ap.json) | 73 passed | 1.830 / 1.992 / 2.013 s | 204 ms, 496 bytes | 257 / 73 / 62 KiB |
 | [Untrusted Wi-Fi](tests/https/baseline/classic-untrusted.json) | 73 passed | 1.715 / 1.725 / 1.755 s | 177 ms, 716 bytes | 257 / 77 / 65 KiB |
 | [Trusted Wi-Fi](tests/https/baseline/classic-trusted.json) | 62 passed | 1.708 / 1.726 / 1.756 s | 172 ms, 716 bytes | 257 / 74 / 62 KiB |
+
+### Verified Pro baseline
+
+On 2026-12-18, the Pro with an ESP32-D0WDQ6 revision 1 passed **208 checks** on its installed `v0.22-dev` firmware with Arduino 2.0.17 and ESP-IDF `v4.4.7-dirty`. The running slot was `app` and its ELF SHA-256 prefix was `d49c2ef5e099ea6c69e97cfc`. Each run used 20 fresh connections, the same pinned RSA leaf, TLS 1.2 with `ECDHE-RSA-AES256-GCM-SHA384`, and a settings restore.
+
+| Network | Checks | TCP + TLS min / median / max | Settings upload | Total / free / minimum free heap |
+| --- | ---: | ---: | ---: | ---: |
+| [AP](tests/https/baseline/pro-ap.json) | 73 passed | 1.895 / 1.958 / 2.015 s | 203 ms, 718 bytes | 258 / 73 / 61 KiB |
+| [Untrusted Wi-Fi](tests/https/baseline/pro-untrusted.json) | 73 passed | 1.726 / 1.739 / 1.755 s | 190 ms, 719 bytes | 258 / 79 / 67 KiB |
+| [Trusted Wi-Fi](tests/https/baseline/pro-trusted.json) | 62 passed | 1.723 / 1.741 / 1.780 s | 174 ms, 718 bytes | 258 / 79 / 66 KiB |
+
+Both station runs used the same temporary 2.4 GHz WPA2 hotspot on channel 6. The OBS AP used channel 1. The first successful pinned TLS probe followed reset by 32.229 s on untrusted Wi-Fi, 34.121 s on trusted Wi-Fi and 17.445 s on AP. The AP time includes host association. The runs reused the installed certificate and did not record cold key generation or clock source. The original settings and TLS identity matched after restore and reboot.
 
 ## Generate a legacy upgrade fixture
 
