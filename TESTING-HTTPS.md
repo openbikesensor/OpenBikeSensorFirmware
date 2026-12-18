@@ -1,6 +1,17 @@
 # Native HTTPS test guide
 
-See the [migration roadmap](TODO-HTTPS.md) for priorities. Classic revision 1 passed both native handshakes on ESP-IDF 6.0.1 and the production Arduino SDK. The legacy configuration server passed the three-network baseline on Classic and Pro.
+See the [roadmap](TODO-HTTPS.md) for priorities. Follow [After testing](#after-testing) after every hardware run.
+
+## Results as of 2026-12-18
+
+| Scope | Classic | Pro |
+| --- | --- | --- |
+| Legacy server across three networks | [208 passed](#verified-classic-baseline) | [208 passed](#verified-pro-baseline) |
+| RAM probes, Arduino and ESP-IDF 6 | [RSA and P-256 passed](#shared-credential-backend) | [RSA and P-256 passed](#shared-credential-backend) |
+| [Persistent HTTPS probe](#persistent-https-probe) | Pending | RSA reuse, P-256 reboot and two clients passed with NVS intact |
+| [Opt-in RSA server](#first-integration-check) | AP passed before and after reboot | AP passed before and after reboot. Station retest pending |
+
+Start with [missing NVS activation](#spiffs-persistence-tests). The probe results cover isolated components. Use the [release checklist](#hardware-release-checklist) for the complete server.
 
 ## Verify the OBS flash layout
 
@@ -81,7 +92,7 @@ The saved Pro bootloader matches the Arduino ESP32 2.0.17 DIO/40 MHz build byte 
 
 The uploader accepts a CRC-valid sequence zero with state `0xffffffff` for that exact bootloader when a higher record establishes a stable `ota_0` selection. The [offline tests](tests/https/test_upload_app_only.py) reproduce both Pro records with the labels zeroed, and cover a different bootloader, a winning zero, corrupt CRC, an unexpected zero-record state, newer `ota_1` and ties.
 
-In the follow-up run on 2026-12-18, the guard verified the full backup and accepted sequence 1. The 802,544-byte Arduino RAM probe booted on the Pro's ESP32 revision 1.1 with zero PSRAM heap. Serial reported `app` as both the running and configured slot, then reported the P-256 listener ready on port 443. All 524,288 bytes outside `ota_0` matched the backup before and after the probe boot. After restoring OBS, the complete 4 MiB flash matched the verified backup before reset. Serial confirmed the original OBS firmware started. See the [subsequent Pro network tests](#shared-credential-backend-on-pro) and [persistence results](#pro-device-persistence).
+In the follow-up run on 2026-12-18, the guard verified the full backup and accepted sequence 1. The 802,544-byte Arduino RAM probe booted on the Pro's ESP32 revision 1.1 with zero PSRAM heap. Serial reported `app` as both the running and configured slot, then reported the P-256 listener ready on port 443. All 524,288 bytes outside `ota_0` matched the backup before and after the probe boot. After restoring OBS, the complete 4 MiB flash matched the verified backup before reset. Serial confirmed the original OBS firmware started. See the [subsequent Pro network tests](#shared-credential-backend) and [persistence results](#pro-device-persistence).
 
 #### Offline upload checks
 
@@ -264,29 +275,18 @@ The client checks key type, self-signature, SHA-256 and dates. For P-256 it also
 
 The Arduino ESP32 2.0.17 probe uses the [production SDK](#legacy-build-baseline), Mbed TLS 2.28.7 and `cacert_pem` / `cacert_len` for the listener leaf. Its `app_main` skips NVS initialization to keep PHY calibration in RAM. ESP-IDF 6.0.1 uses PSA Crypto and `servercert` / `servercert_len`.
 
-### Shared credential backend on Classic
+### Shared credential backend
 
-On 2026-12-18, both probes used the [shared credential backend](src/utils/httpsCredentials.c) on the same Classic ESP32-D0WDQ6 v1.0. Both SDKs were configured for 160 MHz and served the same AP on channel 1. The host verified P-256 certificate attributes, confirmed that the device rejected three invalid RSA uploads, and matched each TLS leaf to `/cert`. Both SDKs served the same disposable RSA certificate byte for byte.
+Classic ESP32-D0WDQ6 v1.0 and Pro revision 1.1 ran the [shared backend](src/utils/httpsCredentials.c) at 160 MHz on AP channel 1. Both SDKs served the original disposable RSA certificate, matched TLS leaves to `/cert`, rejected three invalid RSA uploads and passed P-256 checks. All 524,288 bytes outside `ota_0` matched the backup after each probe boot. Classic also passed full flash verification after restoration.
 
-| SDK | Image bytes | P-256 TCP + TLS median | RSA TCP + TLS median |
-| --- | ---: | ---: | ---: |
-| Arduino ESP32 2.0.17 | 802,528 | 2,448 ms | 2,823 ms |
-| ESP-IDF 6.0.1 | 861,984 | 1,007 ms | 1,581 ms |
+Median TCP + TLS time in ms over five fresh connections per identity on each board follows. Pro ran without PSRAM.
 
-The [report](tests/https/baseline/classic-shared-credentials.json) contains five fresh connections per identity, firmware hashes and public fingerprints. The Arduino probe took longer at the same configured CPU frequency. Repeat the comparison under the configuration server workload before setting latency and heap limits.
-
-After each probe boot, all 524,288 bytes outside `ota_0` matched the backup. Restoring the original application passed verification against the full 4 MiB backup in both runs.
-
-### Shared credential backend on Pro
-
-On 2026-12-18 the Pro ESP32 revision 1.1 ran both SDKs configured at 160 MHz without PSRAM on the probe AP, channel 1. Five fresh TLS 1.2 connections per identity produced the following TCP + TLS medians.
-
-| SDK | P-256 median | RSA median |
+| Report | Arduino 2.0.17 P-256 / RSA | ESP-IDF 6.0.1 P-256 / RSA |
 | --- | ---: | ---: |
-| Arduino ESP32 2.0.17 | 2,593 ms | 2,857 ms |
-| ESP-IDF 6.0.1 | 997 ms | 1,578 ms |
+| [Classic](tests/https/baseline/classic-shared-credentials.json) | 2,448 / 2,823 | 1,007 / 1,581 |
+| [Pro](tests/https/baseline/pro-shared-credentials.json) | 2,593 / 2,857 | 997 / 1,578 |
 
-Both probes served the same disposable RSA leaf, matched both peer certificates to `/cert`, rejected the three invalid RSA uploads, and passed the P-256 hostname and trust checks. The 524,288 protected flash bytes matched the original backup after each probe boot. [Pro handshake report](tests/https/baseline/pro-shared-credentials.json)
+Arduino handshakes took longer on both boards. Measure the integrated server before setting latency and heap limits.
 
 ### Earlier probe measurements
 
@@ -301,7 +301,9 @@ Measure key generation separately from the full DER round-trip. In the earlier E
 
 ## SPIFFS persistence tests
 
-**Open recovery issue.** When `obs_tls/generation` is absent, [the store](src/utils/httpsIdentityStore.cpp) checks only the legacy paths. With EC files still present this can select an old RSA pair or return `Absent`, which triggers provisioning in the probe. The successful Pro downgrade retained NVS throughout.
+**Next regression test.** Without `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) reads only the RSA paths. A stale RSA pair wins or `Absent` triggers provisioning in the probe. The Pro downgrade test retained the marker.
+
+Update `testInterruptedCommit` in the [host suite](tests/https/test_identity_store.cpp). It currently expects the previous identity or `Absent` and retries even when unpublished EC files remain without a marker. Keep the previous-identity expectation when a valid generation still selects it.
 
 Run the storage-independent tests from the repository root. CI runs the same cases with an undefined-behavior sanitizer.
 
@@ -313,7 +315,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Isrc/utils \
 
 The fake storage exercises legacy byte preservation, same-algorithm mismatches, bounded reads, partial files, short writes, retry and interruptions before and after each storage mutation. It models matching identities with test bytes. The SDK probes exercise actual DER and key matching.
 
-The adapter keeps both DER slots in SPIFFS. After closing, reopening and validating both staged files, it commits one integer in the existing NVS partition under `obs_tls/generation`. This avoids using SPIFFS rename for activation. The fake storage models the NVS commit as a single operation. On device, verify cold boots and power cuts during both file writes and the NVS commit. NVS recovery and SPIFFS recovery have separate failure modes. A committed generation with missing or invalid DER produces an error. Check that backups and restores cover both partitions. The production server still uses its legacy storage. [SPIFFS documentation](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/spiffs.html), [NVS documentation](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html#security-tampering-and-robustness)
+SPIFFS holds two EC slots. After reopening and validating both staged files, the adapter activates the slot by committing `obs_tls/generation` in NVS. Fake storage treats this commit as atomic. Test physical power cuts separately and back up and restore both partitions together. See [SPIFFS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/spiffs.html) and [NVS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html#security-tampering-and-robustness).
 
 Build the serial probe with `pio run -d tests/https/arduino -e https-persistence`. Use the [application-only upload procedure](#application-only-hardware-acceptance) through candidate boot with a verified full backup. This probe mounts an existing SPIFFS image without formatting. Use a disposable board with either a formatted filesystem and no credentials, or the legacy RSA fixture. At 115200 baud, record the SHA-256 certificate fingerprint printed by the probe. Require matching fingerprints across resets and compare the RSA fingerprint to the original fixture when testing an upgrade. Provisioning writes both SPIFFS and NVS. After boot, compare the affected files and namespaces rather than expecting byte-identical partitions. If the test replaced the device’s data, restore SPIFFS and NVS together from the matching backup. Follow [After testing](#after-testing).
 
@@ -323,8 +325,8 @@ Run the following cases first with fake storage, then on a disposable board with
 | --- | --- |
 | Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | DER files and TLS fingerprint remain identical. |
 | First boot without credentials | New P-256 pair in SPIFFS, separate from the RSA paths. Reboot preserves the leaf. A second device has a different key. |
-| NVS generation lost after EC activation | Remove the marker in a test copy, leaving EC files intact. Repeat with and without an older RSA pair. Require the proven active EC identity or an explicit error. Check that no files were overwritten. |
-| First EC write interrupted before activation | Test a partial slot and a complete but unpublished pair. Never infer activation from valid DER alone. Verify safe retry and distinguish this from intentional factory reset. |
+| NVS generation lost after EC activation | Remove the marker in a copy. Test each slot with and without old RSA files. Require an explicit error, no RSA fallback and no writes to either store. |
+| First EC write interrupted before activation | Repeat with a partial slot and a complete unpublished pair. Require the same error and unchanged data. Test explicit recovery separately from factory reset. |
 | Explicit regeneration or deletion | Regeneration changes the fingerprint. Deletion invalidates all saved generations. No retired identity returns after reboot. |
 | Short write or reset after each staging, verification, activation and cleanup step | Recover one complete pair or report an error if none exists. Never combine generations. |
 | Mount failure, missing half of a pair, short read, oversized or corrupt DER, mismatched keys, full filesystem or failed generation | Report the failure without formatting SPIFFS or overwriting a valid pair. Verify settings survive. |
@@ -361,13 +363,25 @@ The minimum free internal heap was 18,636 bytes in the P-256 runs and 10,052 byt
 
 ## First integration check
 
-Build Classic and Pro. On a device with a known RSA identity, boot the native configuration server and check only the first two routes.
+Build the opt-in configuration server for Classic and Pro.
+
+```sh
+PLATFORMIO_BUILD_SRC_FLAGS=-DOBS_NATIVE_HTTPS pio run -e obs -e obspro
+```
+
+Select one board for the [application-only upload](#application-only-hardware-acceptance) and pass the same build flag to the upload target. Enter configuration mode over USB serial and wait for `Native HTTPS ready on port 443`. This build serves `/about` and `/cert` over HTTPS. Open `https://<device-ip>/about` directly.
 
 1. Without a PIN or with an incorrect PIN, both HTTPS routes must return 401 with the OBS challenge.
-2. With the correct PIN, verify that `/about` renders and its SHA-256 fingerprint matches the TLS peer, the downloaded `/cert` and the saved pre-upgrade certificate.
-3. Reboot and confirm the same fingerprint. Verify that neither credential file changed.
+2. Pin the saved pre-upgrade public certificate before sending the PIN. With the correct PIN, verify that `/about` renders and its SHA-256 fingerprint matches the TLS peer and the downloaded `/cert`.
+3. Reboot and repeat the two route checks. Compare both DER files with the pre-upload backup.
 
-The [full baseline client](#run-the-configuration-server-baseline) expects additional routes. Use it once those handlers are available. The isolated probes remain available for diagnosing regressions.
+On both APs, all six requests passed on each boot. Both DER files stayed byte-identical. Pro also passed once on configured Wi-Fi, then TLS handshakes timed out. The reboot test used a temporary AP configuration. The original Pro SPIFFS image was restored byte for byte. Both devices booted normally with the opt-in application installed.
+
+### Remaining integration checks
+
+- [ ] On both boards, test missing and invalid RSA pairs in disposable images. Verify the OLED error, closed ports 80 and 443 and unchanged credential files.
+- [ ] Repeat the six requests on Pro station Wi-Fi before and after reboot. Record handshake timings and serial logs for any timeout.
+- [ ] Run the [full baseline client](#run-the-configuration-server-baseline) once the remaining routes are available.
 
 ## Checks during migration
 

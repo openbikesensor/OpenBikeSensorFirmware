@@ -52,5 +52,11 @@ bool configServerWasConnectedViaHttp();
 void uploadTracks(httpsserver::HTTPResponse *res = nullptr);
 void configServerHandle();
 
+#ifdef OBS_NATIVE_HTTPS
+#include <mutex>
+// Share device state between the Arduino loop and the native server task.
+std::mutex &configServerMutex();
+#endif
+
 
 #endif

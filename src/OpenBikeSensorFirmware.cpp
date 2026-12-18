@@ -404,6 +404,9 @@ void setup() {
 }
 
 void serverLoop() {
+#ifdef OBS_NATIVE_HTTPS
+  std::lock_guard<std::mutex> lock(configServerMutex());
+#endif
   gps.handle();
   configServerHandle();
   sensorManager->pollDistancesAlternating();
