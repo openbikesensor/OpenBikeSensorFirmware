@@ -6,13 +6,17 @@ Keep [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398
 
 The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro serve only PIN-protected `GET /about` and `GET /cert` on port 443 using the existing RSA files read-only. Both passed the [AP reboot check](TESTING-HTTPS.md#first-integration-check). P-256 persistence has been demonstrated on the [Pro probe](TESTING-HTTPS.md#persistent-https-probe).
 
-## Next commit — handle missing NVS activation
+## Missing NVS activation
 
-- [ ] Add regression cases in [test_identity_store.cpp](tests/https/test_identity_store.cpp), then fix [httpsIdentityStore.cpp](src/utils/httpsIdentityStore.cpp). If `obs_tls/generation` is missing and either EC slot contains any file, report an explicit error. Never fall back to RSA, provision or overwrite files automatically. Keep RSA-only and empty-store behavior intact.
-- [ ] Run the [host tests and recovery cases](TESTING-HTTPS.md#spiffs-persistence-tests) on disposable data before enabling writes in the configuration server.
+- [x] [Host regression tests](tests/https/test_identity_store.cpp) and [store guard](src/utils/httpsIdentityStore.cpp) for missing `obs_tls/generation`. Any file in either EC slot blocks RSA fallback, provisioning and overwrite. Empty and RSA-only stores retain their previous behavior.
+- [x] [Pro serial probe](TESTING-HTTPS.md#spiffs-persistence-tests) passed all eight missing-marker cases and recovered the original P-256 fingerprint from matching SPIFFS and NVS images.
+
+## Next commit — read-only listener integration
+
+- [ ] Replace direct RSA reads in `createNativeHttpsServer` with `loadHttpsIdentity`. Serve the selected RSA or P-256 pair. Show an explicit error on missing activation and keep the listener closed. Test both boards before enabling any writes.
 
 ## Finish the migration
 
-- [ ] Connect the store to the listener. Preserve `/key.der` and `/cert.der`. Generate P-256 after Wi-Fi starts with the actual AP address. Define UTC validity, missing time, clock correction and renewal. Clear temporary keys and support OLED fingerprint comparison. Verify deletion, regeneration, factory reset and downgrade.
+- [ ] Complete the [recovery cases](TESTING-HTTPS.md#spiffs-persistence-tests) before enabling writes. Preserve `/key.der` and `/cert.der`. Generate P-256 after Wi-Fi starts with the actual AP address. Define UTC validity, missing time, clock correction and renewal. Clear temporary keys and support OLED fingerprint comparison. Verify deletion, regeneration, factory reset and downgrade.
 - [ ] Port remaining read-only pages, settings, SD operations, uploads and firmware updates in buildable commits. Preserve [access rules](TESTING-HTTPS.md#legacy-route-baseline), redirects and streaming. Give HTTP and HTTPS distinct control ports and synchronize shared device state.
 - [ ] Switch defaults after parity. Remove the fork, polling, obsolete flags and old certificate task. Verify CI, CodeQL and the [release checklist](TESTING-HTTPS.md#hardware-release-checklist).

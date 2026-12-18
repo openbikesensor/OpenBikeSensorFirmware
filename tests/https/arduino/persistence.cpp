@@ -38,6 +38,10 @@ bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity) 
     result = provision(storage);
     if (result == Result::Ok) result = loadHttpsIdentity(storage, identity);
   }
+  if (result == Result::MissingGeneration) {
+    std::printf("obs_tls: EC files present without obs_tls/generation\n");
+    return false;
+  }
   if (result != Result::Ok) {
     std::printf("obs_tls: identity storage failed (%d)\n", static_cast<int>(result));
     return false;

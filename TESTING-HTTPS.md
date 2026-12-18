@@ -9,9 +9,10 @@ See the [roadmap](TODO-HTTPS.md) for priorities. Follow [After testing](#after-t
 | Legacy server across three networks | [208 passed](#verified-classic-baseline) | [208 passed](#verified-pro-baseline) |
 | RAM probes, Arduino and ESP-IDF 6 | [RSA and P-256 passed](#shared-credential-backend) | [RSA and P-256 passed](#shared-credential-backend) |
 | [Persistent HTTPS probe](#persistent-https-probe) | Pending | RSA reuse, P-256 reboot and two clients passed with NVS intact |
+| [Missing NVS activation](#spiffs-persistence-tests) | Pending | 8 serial probe cases passed, matching backup recovered |
 | [Opt-in RSA server](#first-integration-check) | AP passed before and after reboot | AP passed before and after reboot. Station retest pending |
 
-Start with [missing NVS activation](#spiffs-persistence-tests). The probe results cover isolated components. Use the [release checklist](#hardware-release-checklist) for the complete server.
+The probe results cover isolated components. Use the [release checklist](#hardware-release-checklist) for the complete server.
 
 ## Verify the OBS flash layout
 
@@ -301,9 +302,11 @@ Measure key generation separately from the full DER round-trip. In the earlier E
 
 ## SPIFFS persistence tests
 
-**Next regression test.** Without `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) reads only the RSA paths. A stale RSA pair wins or `Absent` triggers provisioning in the probe. The Pro downgrade test retained the marker.
+When NVS lacks `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) checks both EC slots before loading RSA or staging a new identity. Any EC file, even empty or oversized, yields `MissingGeneration`. The serial probe reports `EC files present without obs_tls/generation`. Preserve the files and recover from a matching SPIFFS and NVS backup. A complete unpublished pair alone cannot establish which generation was active.
 
-Update `testInterruptedCommit` in the [host suite](tests/https/test_identity_store.cpp). It currently expects the previous identity or `Absent` and retries even when unpublished EC files remain without a marker. Keep the previous-identity expectation when a valid generation still selects it.
+The [host suite](tests/https/test_identity_store.cpp) checks that neither loading nor retrying a commit mutates this state. If a valid marker survives an interrupted rotation, the previous identity remains available and rotation can be retried.
+
+**Pro serial probe, 2026-12-18.** After verifying the original RSA fingerprint, the probe provisioned a P-256 pair on disposable data. We saved the matching SPIFFS and NVS images. With an NVS image lacking the marker, we tested each slot with either that complete pair or the first 10 bytes of its key alone, each with and without the original RSA files. All eight boots reported the missing generation. Flash verification after each boot confirmed unchanged SPIFFS and NVS bytes. Restoring the matching images recovered the P-256 fingerprint. The partial files simulated interrupted writes. Physical power cuts remain untested. After restoration, all 4 MiB matched the original backup before reset and the normal OBS boot banner appeared.
 
 Run the storage-independent tests from the repository root. CI runs the same cases with an undefined-behavior sanitizer.
 
@@ -387,7 +390,7 @@ On both APs, all six requests passed on each boot. Both DER files stayed byte-id
 
 [CI](.github/workflows/ci.yml) builds both variants and the probes and runs host and [upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
 
-- With storage changes, add host cases for missing generations, retired keys and clock boundaries including dates beyond 2030.
+- With storage changes, keep the missing-generation tests and add host cases for retired keys and clock boundaries including dates beyond 2030.
 - With each handler group, check the relevant [route matrix](#legacy-route-baseline) entries. Denied requests must leave settings unchanged and disclose no protected content.
 
 ## Hardware release checklist

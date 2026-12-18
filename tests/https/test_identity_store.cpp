@@ -159,7 +159,44 @@ static void testProvisionAndSelect() {
   assert(commit(storage, 5) == Result::GenerationLimit);
 }
 
-static void testInterruptedCommit(FakeStorage original, Type oldType, uint8_t oldId) {
+static void expectBlocked(FakeStorage &storage, Result status) {
+  const auto original = storage.files;
+  const unsigned mutations = storage.mutation;
+  expect(storage, status);
+  assert(commit(storage, 9) == status);
+  assert(storage.files == original && storage.mutation == mutations && !storage.hasGeneration);
+}
+
+static void testMissingGeneration() {
+  for (bool legacy : {false, true}) {
+    FakeStorage base;
+    if (legacy) base.files["/key.der"] = base.files["/cert.der"] = {'R', 1};
+    for (const char *prefix : {"/tls0-", "/tls1-"}) {
+      FakeStorage storage = base;
+      for (const char *suffix : {"key.der", "cert.der"}) {
+        const std::string path = std::string(prefix) + suffix;
+        FakeStorage single = base;
+        single.readFailure = path;
+        expectBlocked(single, Result::IoError);
+        single.readFailure.clear();
+        single.files[path] = {};
+        expectBlocked(single, Result::MissingGeneration);
+        single.files[path].resize(4096);
+        expectBlocked(single, Result::MissingGeneration);
+        storage.files[path] = {'E', 2};
+      }
+      expectBlocked(storage, Result::MissingGeneration);
+    }
+    assert(commit(base, 2) == Result::Ok);
+    assert(commit(base, 3) == Result::Ok);
+    base.hasGeneration = false;
+    expectBlocked(base, Result::MissingGeneration);
+    base.hasGeneration = true;
+    expect(base, Result::Ok, Type::P256, 3);
+  }
+}
+
+static void testInterruptedCommit(const FakeStorage &original, uint8_t previousId = 0) {
   FakeStorage successful = original;
   successful.mutation = 0;
   assert(commit(successful, 4) == Result::Ok);
@@ -172,8 +209,10 @@ static void testInterruptedCommit(FakeStorage original, Type oldType, uint8_t ol
       assert(commit(interrupted, 4) == Result::IoError);
       if (step == successful.mutation && after) {
         expect(interrupted, Result::Ok, Type::P256, 4);
+      } else if (!original.hasGeneration) {
+        expectBlocked(interrupted, Result::MissingGeneration);
       } else {
-        expect(interrupted, oldType == Type::None ? Result::Absent : Result::Ok, oldType, oldId);
+        expect(interrupted, Result::Ok, Type::P256, previousId);
         assert(commit(interrupted, 4) == Result::Ok);
         expect(interrupted, Result::Ok, Type::P256, 4);
       }
@@ -183,14 +222,16 @@ static void testInterruptedCommit(FakeStorage original, Type oldType, uint8_t ol
 
 int main() {
   testLegacy();
+  testMissingGeneration();
   testProvisionAndSelect();
   FakeStorage original;
-  testInterruptedCommit(original, Type::None, 0);
+  testInterruptedCommit(original);
   original.files["/key.der"] = original.files["/cert.der"] = {'R', 1};
-  testInterruptedCommit(original, Type::Rsa, 1);
+  testInterruptedCommit(original);
   assert(commit(original, 2) == Result::Ok);
+  testInterruptedCommit(original, 2);
   assert(commit(original, 3) == Result::Ok);
-  testInterruptedCommit(original, Type::P256, 3);
+  testInterruptedCommit(original, 3);
 
   original.readFailure = "/tls0-cert.der";
   assert(commit(original, 4) == Result::IoError);

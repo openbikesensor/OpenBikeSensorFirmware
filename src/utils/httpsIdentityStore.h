@@ -11,6 +11,7 @@ enum class HttpsStoreResult {
   TooLarge,
   IoError,
   GenerationLimit,
+  MissingGeneration, // EC files exist without a committed generation.
 };
 
 enum class HttpsIdentityType { None, Rsa, P256 };
@@ -32,7 +33,8 @@ class HttpsIdentityStorage {
 public:
   virtual ~HttpsIdentityStorage() = default;
   // Report Absent only for a missing file on a mounted filesystem. Short
-  // reads are IoError. Report TooLarge without reading past capacity.
+  // reads are IoError. With zero capacity, return Ok for an empty file
+  // and TooLarge for a nonempty file without copying any data.
   virtual HttpsStoreResult read(const char *path, uint8_t *data, size_t capacity,
                                 size_t &length) = 0;
   // Success requires writing and closing the entire file.

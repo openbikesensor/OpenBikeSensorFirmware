@@ -1,6 +1,7 @@
 #include "httpsIdentityStore.h"
 
 #include <cstring>
+#include <initializer_list>
 
 namespace {
 
@@ -19,6 +20,25 @@ using Result = HttpsStoreResult;
 
 const Slot &slotFor(uint32_t generation) {
   return slots[(generation - 1) % 2];
+}
+
+Result checkActivation(HttpsIdentityStorage &storage, uint32_t &generation) {
+  Result result = storage.readGeneration(generation);
+  if (result == Result::Ok && generation == 0) return Result::Invalid;
+  if (result != Result::Absent) return result;
+
+  // A lost marker and interrupted first provisioning are indistinguishable.
+  // Zero capacity detects even empty files without copying private keys.
+  for (const Slot &slot : slots) {
+    for (const char *path : {slot.key, slot.cert}) {
+      uint8_t unused;
+      size_t length = 0;
+      result = storage.read(path, &unused, 0, length);
+      if (result == Result::Ok || result == Result::TooLarge) return Result::MissingGeneration;
+      if (result != Result::Absent) return result;
+    }
+  }
+  return Result::Absent;
 }
 
 Result readPair(HttpsIdentityStorage &storage, const Slot &slot, HttpsIdentityType type,
@@ -64,10 +84,9 @@ HttpsStoreResult loadHttpsIdentity(HttpsIdentityStorage &storage, HttpsIdentityB
   output.keyLength = output.certLength = 0;
   output.type = HttpsIdentityType::None;
   uint32_t generation = 0;
-  Result result = storage.readGeneration(generation);
+  Result result = checkActivation(storage, generation);
   if (result == Result::Absent) return readPair(storage, legacy, HttpsIdentityType::Rsa, output);
   if (result != Result::Ok) return result;
-  if (generation == 0) return Result::Invalid;
   result = readPair(storage, slotFor(generation), HttpsIdentityType::P256, output);
   return result == Result::Absent ? Result::Incomplete : result;
 }
@@ -84,13 +103,11 @@ HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tl
   }
 
   uint32_t generation = 0;
-  Result result = storage.readGeneration(generation);
+  Result result = checkActivation(storage, generation);
   if (result == Result::Absent) {
     generation = 0;
   } else if (result != Result::Ok) {
     return result;
-  } else if (generation == 0) {
-    return Result::Invalid;
   }
   if (generation == UINT32_MAX) return Result::GenerationLimit;
   const uint32_t next = generation + 1;
