@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 
 #include "bootloader_random.h"
 #include "esp_spiffs.h"
@@ -7,6 +8,7 @@
 #include "nvs_flash.h"
 
 #include "httpsSpiffsStorage.h"
+#include "httpsValidity.h"
 #include "../main/handshake.h"
 
 namespace {
@@ -18,12 +20,15 @@ uint8_t key[2048];
 uint8_t cert[2048];
 
 Result provision(HttpsSpiffsStorage &storage) {
+  // The standalone probe has no synchronized clock.
+  HttpsValidity validity;
+  if (!makeHttpsValidity(nullptr, std::atoi(__DATE__ + 7), validity)) return Result::Invalid;
   obs_tls_ec_identity generated;
   obs_tls_ec_identity scratch;
   const uint8_t testIp[] = {192, 168, 4, 1};
   bootloader_random_enable();
-  const int generatedResult = obs_tls_generate_ec(&generated, "20250101000000",
-                                                   "20350101000000", testIp);
+  const int generatedResult = obs_tls_generate_ec(&generated, validity.notBefore,
+                                                   validity.notAfter, testIp);
   bootloader_random_disable();
   const Result result = generatedResult == 0 ? commitHttpsIdentity(storage, generated, scratch)
                                              : Result::Invalid;

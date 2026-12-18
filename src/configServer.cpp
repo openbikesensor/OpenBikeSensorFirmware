@@ -54,6 +54,7 @@
 #include <mbedtls/platform_util.h>
 #include <lwip/sockets.h>
 #include "utils/httpsSpiffsStorage.h"
+#include "utils/httpsValidity.h"
 #endif
 
 using namespace httpsserver;
@@ -1001,6 +1002,34 @@ static String certificateTime(const mbedtls_x509_time &time) {
   return String(text);
 }
 
+#ifdef OBS_NATIVE_HTTPS
+static HttpsUtc certificateUtc(const mbedtls_x509_time &t) {
+  return {t.year, t.mon, t.day, t.hour, t.min, t.sec};
+}
+
+static const char *certificateStatus(const mbedtls_x509_crt &cert) {
+  HttpsUtc now{};
+  const bool clockSet = TimeUtils::systemTimeIsSet();
+  if (clockSet) {
+    const time_t seconds = time(nullptr);
+    struct tm utc{};
+    if (!gmtime_r(&seconds, &utc)) return "Clock unavailable";
+    now = {utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec};
+  }
+  using Status = HttpsValidityStatus;
+  switch (checkHttpsValidity(clockSet ? &now : nullptr, certificateUtc(cert.valid_from),
+                             certificateUtc(cert.valid_to))) {
+    case Status::UnknownTime: return "Clock not set";
+    case Status::NotYetValid: return "Not yet valid";
+    case Status::Valid: return "Valid";
+    case Status::RenewSoon: return "Expires within 30 days";
+    case Status::Expired: return "Expired";
+    case Status::Invalid: return "Invalid dates";
+  }
+  return "Unknown";
+}
+#endif
+
 static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) {
   res->print("<h3>HTTPS certificate</h3>");
   if (!der || !length) {
@@ -1022,6 +1051,11 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
                         String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
     res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
     res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
+#ifdef OBS_NATIVE_HTTPS
+    if (mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY)) {
+      res->print(keyValue("Validity by device clock", certificateStatus(cert)));
+    }
+#endif
   } else {
     res->print("Certificate details unavailable.<br />");
   }

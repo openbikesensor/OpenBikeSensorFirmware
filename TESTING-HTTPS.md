@@ -300,6 +300,24 @@ These runs predate the shared backend. Retain them for comparison with future me
 
 Measure key generation separately from the full DER round-trip. In the earlier ESP-IDF 6 run, serialization, signing, parsing and verification took an additional 1.11 s.
 
+## P-256 validity
+
+[The policy](src/utils/httpsValidity.cpp) uses UTC calendar seconds. With a set clock, issue from the current second through the same time 824 days later. The end second is inclusive. Reject malformed dates. Calendar addition avoids overflowing a 32-bit Unix timestamp when the end falls beyond January 2038. It does not extend the range of the device clock itself.
+
+For first provisioning without a clock, the persistence probe uses January 1 at 00:00 UTC of the year before the firmware build through January 1 at 00:00 UTC nine years after the build year. This ten-year window follows the build instead of ending in 2030. An old build can still issue an expired leaf. Test this longer window separately on target browsers before enabling production writes. The RAM handshake benchmark keeps fixed dates for reproducibility.
+
+The native `/about` page uses the device clock only to report P-256 validity. When the clock is unset, it shows `Clock not set`. After a correction, refresh the page to evaluate the same leaf again. The warning starts exactly 30 days before expiry. Check the clock first if the certificate is expired or not yet valid. Plan explicit renewal with a set clock when the warning appears or the corrected time lies outside the interval. Verify the new fingerprint and update saved trust after replacement. Clock changes, reboots and warning thresholds never rotate keys or change the selected slot. Renewal is advisory and the listener has no write path.
+
+**2026-12-18 AP check.** Classic and Pro passed all 48 authenticated and unauthenticated route checks with disposable P-256 and existing RSA certificates across reboots. Classic showed the 30-day warning for a short-lived EC leaf and then `Clock not set` for the same leaf after reboot. Pro showed the unset clock on both boots. RSA had no extra status row. SPIFFS remained byte-identical in each case. Both boards booted normally after NVS and SPIFFS restoration. These fixtures test the display separately from issuance.
+
+Run [the validity tests](tests/https/test_validity.cpp) on the host. They cover unknown time, clock jumps in both directions, leap years, the inclusive endpoints and the renewal threshold.
+
+```sh
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
+  tests/https/test_validity.cpp src/utils/httpsValidity.cpp -o /tmp/obs-https-validity
+/tmp/obs-https-validity
+```
+
 ## SPIFFS persistence tests
 
 When NVS lacks `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) checks both EC slots before loading RSA or staging a new identity. Any EC file, even empty or oversized, yields `MissingGeneration`. The serial probe reports `EC files present without obs_tls/generation`. Preserve the files and recover from a matching SPIFFS and NVS backup. A complete unpublished pair alone cannot establish which generation was active.

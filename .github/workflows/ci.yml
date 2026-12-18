@@ -37,11 +37,14 @@ jobs:
       with:
         python-version: '3.12'
 
-    - name: Test HTTPS identity storage without a device
+    - name: Test HTTPS identity storage and validity without a device
       run: |
         c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -Isrc/utils \
           tests/https/test_identity_store.cpp src/utils/httpsIdentityStore.cpp -o "$RUNNER_TEMP/identity-store"
         "$RUNNER_TEMP/identity-store"
+        c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
+          tests/https/test_validity.cpp src/utils/httpsValidity.cpp -o "$RUNNER_TEMP/https-validity"
+        "$RUNNER_TEMP/https-validity"
 
     - name: Install ESP32 build tools
       run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0

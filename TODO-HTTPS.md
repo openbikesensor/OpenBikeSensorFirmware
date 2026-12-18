@@ -15,9 +15,13 @@ The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro 
 
 - [x] `createNativeHttpsServer` uses `loadHttpsIdentity` for RSA and P-256. Missing activation produces a serial and OLED error before listener startup.
 
-## Next commit — certificate validity
+## Certificate validity
 
-- [ ] Define the UTC validity and renewal policy for P-256, including unavailable time at first boot and later clock corrections. Cover boundary dates beyond 2030 in host tests. Keep the listener read-only until the recovery checks pass.
+- [x] [UTC validity and renewal policy](TESTING-HTTPS.md#p-256-validity) with host tests beyond 2030. The native About page evaluates the P-256 dates on each request. The listener remains read-only.
+
+## Next commit — identity retirement
+
+- [ ] Define how deletion and factory reset retire both EC slots without reviving an old RSA identity. Test interrupted retirement and explicit recovery in fake storage before enabling writes.
 
 ## Finish the migration
 
