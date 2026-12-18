@@ -71,10 +71,13 @@ The target prints the private backup directory, which contains `before.bin` and,
 
 #### Pro upload preflight
 
-On 2026-12-18 the Pro passed backup, partition and bootloader checks. One OTA record had sequence zero. The [uploader](tools/upload_app_only.py) stopped before writing, so only the installed legacy firmware has Pro measurements.
+In the initial 2026-12-18 run, the Pro passed backup, partition and bootloader checks. The [uploader](tools/upload_app_only.py) stopped before writing because one OTA record had sequence zero.
 
-- [ ] Reproduce the two OTA records offline using a sanitized fixture. Check sequence, state and CRC against the installed bootloader’s slot selection. Include a second valid record and an ambiguous case.
-- [ ] Keep uploads blocked if the selected slot is uncertain. Only repeat the hardware test after confirming a stable `ota_0` selection. Verify protected regions and restore OBS.
+The saved Pro bootloader matches the Arduino ESP32 2.0.17 DIO/40 MHz build byte for byte. Its SHA-256 is `3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8`. The two OTA records have sequences 1 and 0, both with state `0xffffffff` and valid CRCs. The SDK selects the highest valid sequence, then computes the slot from the unsigned sequence minus one. For these records, sequence 1 selects `ota_0`. Under this two-slot layout, a winning sequence zero would select `ota_1`. [ESP-IDF v4.4.7 record selection](https://github.com/espressif/esp-idf/blob/v4.4.7/components/bootloader_support/src/bootloader_common_loader.c), [ESP-IDF v4.4.7 slot calculation](https://github.com/espressif/esp-idf/blob/v4.4.7/components/bootloader_support/src/bootloader_utility.c)
+
+The uploader accepts a CRC-valid sequence zero with state `0xffffffff` for that exact bootloader when a higher record establishes a stable `ota_0` selection. The [offline tests](tests/https/test_upload_app_only.py) reproduce both Pro records with the labels zeroed, and cover a different bootloader, a winning zero, corrupt CRC, an unexpected zero-record state, newer `ota_1` and ties.
+
+In the follow-up run on 2026-12-18, the guard verified the full backup and accepted sequence 1. The 802,544-byte Arduino RAM probe booted on the Pro's ESP32 revision 1.1 with zero PSRAM heap. Serial reported `app` as both the running and configured slot, then reported the P-256 listener ready on port 443. All 524,288 bytes outside `ota_0` matched the backup before and after the probe boot. After restoring OBS, the complete 4 MiB flash matched the verified backup before reset. Serial confirmed the original OBS firmware started. The Pro persistence and network handshake tests remain open.
 
 #### Offline upload checks
 
@@ -85,7 +88,7 @@ python tests/https/test_upload_app_only.py \
   tests/https/arduino/.pio/build/https-arduino tests/https/.pio/build/https-idf
 ```
 
-The tests use real firmware and partition files with simulated serial flash. They check rejection before writing for changed partition tables, invalid OTA metadata and `ota_1`. A successful upload must write only at `0x10000`, verify the image and compare both protected regions before resetting. A changed protected region prevents reset.
+The tests use real firmware and partition files with simulated serial flash. They check rejection before writing for changed partition tables, invalid or ambiguous OTA metadata and `ota_1`. A successful upload must write only at `0x10000`, verify the image and compare both protected regions before resetting. A changed protected region prevents reset.
 
 #### Manual upload and restore
 

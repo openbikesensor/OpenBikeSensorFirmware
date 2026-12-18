@@ -26,23 +26,29 @@ APP_END = APP_OFFSET + APP_SIZE
 TABLE_SIZE = 3072
 # Exact partition image shipped with OBS, including the partition table's MD5.
 TABLE_SHA256 = "de21d7594719a129d527a16d37e4747f63d48b24590e265a6c4f1d758b243ac9"
+# Arduino ESP32 2.0.17 DIO/40 MHz bootloader verified against the Pro backup.
+PRO_BOOTLOADER_SHA256 = "3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8"
 
 
-def check_boot_selection(otadata):
+def check_boot_selection(otadata, *, allow_undefined_zero=False):
     selections = []
     for offset in (0, SECTOR_SIZE):
         record = otadata[offset:offset + 32]
         if record == b"\xff" * 32:
             continue
         sequence, state, crc = struct.unpack("<I20xII", record)
-        if not 0 < sequence < 0xFFFFFFFF or crc != zlib.crc32(record[:4], 0xFFFFFFFF):
+        if sequence == 0xFFFFFFFF or crc != zlib.crc32(record[:4], 0xFFFFFFFF):
+            raise ValueError("OTA metadata has an invalid sequence or CRC")
+        if sequence == 0 and not (allow_undefined_zero and state == 0xFFFFFFFF):
             raise ValueError("OTA metadata has an invalid sequence or CRC")
         if state not in (3, 4):  # Invalid and aborted entries are not bootable.
             selections.append((sequence, state))
     if not selections or len({seq for seq, _ in selections}) != len(selections):
         raise ValueError("Cannot determine a unique boot slot from OTA metadata")
     sequence, state = max(selections)
-    if (sequence - 1) % 2 != 0 or state not in (2, 0xFFFFFFFF):
+    # The bootloader can rank zero below another valid sequence. A winning
+    # zero is never accepted: unsigned subtraction would select ota_1.
+    if sequence == 0 or (sequence - 1) % 2 != 0 or state not in (2, 0xFFFFFFFF):
         raise ValueError(f"Expected a stable ota_0 selection, got sequence {sequence}, state {state:#x}")
     return sequence
 
@@ -104,7 +110,10 @@ def upload(args):
             raise ValueError("Installed partition table differs from the released OBS layout")
         if before[BOOTLOADER_OFFSET:BOOTLOADER_OFFSET + len(bootloader)] != bootloader:
             raise ValueError("Installed bootloader differs from the supplied known OBS bootloader")
-        sequence = check_boot_selection(before[OTADATA_OFFSET:APP_OFFSET])
+        sequence = check_boot_selection(
+            before[OTADATA_OFFSET:APP_OFFSET],
+            allow_undefined_zero=hashlib.sha256(bootloader).hexdigest() == PRO_BOOTLOADER_SHA256,
+        )
         original_app = before[APP_OFFSET:APP_END]
         check_image(original_app, application=True, exact=False)
         (backup_dir / "original-app.bin").write_bytes(original_app)

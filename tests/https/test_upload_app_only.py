@@ -14,6 +14,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import upload_app_only as uploader
 
 
+def ota_record(sequence, state=2, *, valid_crc=True):
+    crc = zlib.crc32(struct.pack("<I", sequence), 0xFFFFFFFF)
+    return struct.pack("<I20xII", sequence, state, crc if valid_crc else crc ^ 1)
+
+
+# Sequence, state and CRC from the Pro preflight. The unused label is zeroed.
+PRO_OTA_RECORDS = (
+    struct.pack("<I20xII", 1, 0xFFFFFFFF, 0x4743989A),
+    struct.pack("<I20xII", 0, 0xFFFFFFFF, 0xFFFFFFFF),
+)
+
+
 class ApplicationOnlyUploadTests(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -40,19 +52,21 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.transport.run_stub.return_value = self.stub
         self.transport.detect_flash_size.return_value = "4MB"
 
-    def simulate_flash(self, *, table=None, sequence=11, valid_crc=True):
+    def simulate_flash(self, *, table=None, records=None):
         before = bytearray(b"\xff" * uploader.FLASH_SIZE)
         bootloader = self.args.bootloader.read_bytes()
         table = self.table if table is None else table
-        crc = zlib.crc32(struct.pack("<I", sequence), 0xFFFFFFFF)
-        metadata = struct.pack("<I20xII", sequence, 2, crc if valid_crc else crc ^ 1)
+        if records is None:
+            records = (ota_record(11),)
         for offset, data in (
             (uploader.BOOTLOADER_OFFSET, bootloader),
             (uploader.TABLE_OFFSET, table),
-            (uploader.OTADATA_OFFSET, metadata),
             (uploader.APP_OFFSET, self.original),
         ):
             before[offset:offset + len(data)] = data
+        for index, record in enumerate(records):
+            offset = uploader.OTADATA_OFFSET + index * uploader.SECTOR_SIZE
+            before[offset:offset + len(record)] = record
         self.before = bytes(before)
         self.prefix = self.before[:uploader.APP_OFFSET]
         self.suffix = self.before[uploader.APP_END:]
@@ -74,15 +88,47 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.assert_rejected("Installed partition table differs")
 
     def test_invalid_ota_crc(self):
-        self.simulate_flash(valid_crc=False)
+        self.simulate_flash(records=(ota_record(11, valid_crc=False),))
         self.assert_rejected("invalid sequence or CRC")
 
     def test_ota_1(self):
-        self.simulate_flash(sequence=12)
+        self.simulate_flash(records=(ota_record(11), ota_record(12)))
         self.assert_rejected("Expected a stable ota_0 selection")
 
+    def test_pro_preflight_accepts_older_zero_for_known_bootloader(self):
+        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.simulate_flash(records=PRO_OTA_RECORDS)
+        uploader.upload(self.args)
+        self.transport.write_flash.assert_called_once_with(
+            self.stub, [(uploader.APP_OFFSET, self.candidate)]
+        )
+        self.transport.reset_chip.assert_called_once_with(self.stub)
+
+    def test_pro_preflight_rejects_zero_for_other_bootloader(self):
+        self.simulate_flash(records=PRO_OTA_RECORDS)
+        self.assert_rejected("invalid sequence or CRC")
+
+    def test_pro_preflight_rejects_zero_as_the_only_valid_sequence(self):
+        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.simulate_flash(records=(PRO_OTA_RECORDS[1], ota_record(1, state=3)))
+        self.assert_rejected("Expected a stable ota_0 selection")
+
+    def test_pro_preflight_rejects_zero_with_corrupt_crc(self):
+        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.simulate_flash(records=(PRO_OTA_RECORDS[0], ota_record(0, 0xFFFFFFFF, valid_crc=False)))
+        self.assert_rejected("invalid sequence or CRC")
+
+    def test_pro_preflight_rejects_zero_with_unverified_state(self):
+        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.simulate_flash(records=(PRO_OTA_RECORDS[0], ota_record(0, state=2)))
+        self.assert_rejected("invalid sequence or CRC")
+
+    def test_equal_ota_sequences_are_ambiguous(self):
+        self.simulate_flash(records=(ota_record(11), ota_record(11, state=0)))
+        self.assert_rejected("Cannot determine a unique boot slot")
+
     def test_valid_upload_checks_protected_regions_before_reset(self):
-        self.simulate_flash()
+        self.simulate_flash(records=(ota_record(10), ota_record(11)))
         uploader.upload(self.args)
         payload = [(uploader.APP_OFFSET, self.candidate)]
         backup = Path(self.transport.verify_flash.call_args_list[0].args[1][0][1])

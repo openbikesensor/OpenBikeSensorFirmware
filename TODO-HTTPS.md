@@ -30,7 +30,8 @@ Use the existing SPIFFS partition for certificates and private keys. The legacy 
 
 ## Parallel checks
 
-- [ ] Investigate the [Pro OTA sequence zero](TESTING-HTTPS.md#pro-upload-preflight) against the installed bootloader. Add an offline regression case before considering any change to the upload guard.
+- [x] Reproduce the [Pro OTA sequence zero](TESTING-HTTPS.md#pro-upload-preflight) from the backup and verify the bootloader's selection rule. Cover the observed records and ambiguous selections offline.
+- [x] Verify on Pro that the narrowed upload guard accepts the observed records and preserves protected regions. Restore OBS before the Pro persistence tests.
 - [ ] Agree on memory and latency limits for both boards. Repeat the [160 MHz comparison](TESTING-HTTPS.md#shared-credential-backend-on-classic) with the full server workload and investigate the slower Arduino handshakes.
 
 ## Connection tests
