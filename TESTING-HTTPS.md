@@ -59,6 +59,8 @@ All four tables matched byte for byte at `0x8000` (3,072 bytes, SHA-256 `de21d75
 
 Use a recoverable, unencrypted ESP32-D0WDQ6 revision 1 without PSRAM that is already running OBS with disposable settings and a legacy certificate. Confirm the installed bootloader is a known compatible OBS bootloader. Record the authenticated `/about` page showing `Current Partition` as `app`. Confirm the bootloader selects `ota_0` from the boot log or, for a quiet bootloader, by checking the boot selection in `otadata`. Save the settings and the public certificate fingerprint for comparison. Stop if the layout or active slot differs or if you cannot confirm the boot selection.
 
+Locate the CP2102 via `/dev/serial/by-id/` if the port changes. Use `pio device monitor --port /dev/ttyUSB0 --baud 115200` for serial capture and close it before esptool.
+
 #### PlatformIO application-only upload
 
 Close the serial monitor. Set `OBS_APP_ONLY_BOOTLOADER` to an absolute path for the known installed OBS bootloader. Use Python with esptool 5.3.0. If PlatformIO uses a different interpreter, set `OBS_APP_ONLY_PYTHON` to the Python that has esptool 5.3.0.
@@ -132,9 +134,7 @@ Reset into OBS. Check normal boot, settings and the original TLS fingerprint. Re
 | Check | Classic result |
 | --- | --- |
 | Preflight and boot | Factory layout rejected before writing. On the OBS layout the existing bootloader selected the PlatformIO app in `ota_0`. |
-| Protected regions | Bootloader, partition table, NVS, OTA metadata, updater and SPIFFS matched the backup byte for byte. |
-| PlatformIO target | On 2026-12-18, `upload-app-only` verified a 4 MiB backup on `/dev/ttyUSB0`, confirmed OTA sequence 11 selected `ota_0`, and wrote the 802,112-byte Arduino HTTPS probe at `0x10000`. All 524,288 bytes outside `ota_0` matched the backup before reset and again after the probe booted. After restoring the original app, the full flash matched the backup and OBS booted with its original settings and TLS identity. Offline preflight checks rejected a modified partition table and an `ota_1` selection before writing. |
-| Restore | Restoring only the app recovered normal boot, settings and the original RSA leaf. |
+| Application-only upload | On 2026-12-18, `upload-app-only` verified a 4 MiB backup and wrote the 802,112-byte Arduino probe to `ota_0`. All 524,288 bytes outside the slot matched before reset and after boot. Restoring the app recovered the full flash byte for byte, settings and TLS identity. |
 | Updater | Authenticated `POST /updateSdUrl` followed by `GET /reboot`, and multipart `POST /updatesd` (field `upload`) passed via [flashApp v0.3.111](https://github.com/openbikesensor/OpenBikeSensorFlash/releases/tag/v0.3.111). Verified both images, settings and TLS identity after reboot. |
 | Multipart updater replacement | On 2026-12-18, authenticated `POST /updateFlash` (field `upload`) returned HTTP 200 after reinstalling the 256,912-byte v0.3.111 image. The flashed bytes matched the source, OBS booted normally, and a subsequent `/updateSdUrl` update ran through `flashApp`. The reboot interrupted the host response body read. Serial confirmed completion and return to OBS, and separate checks verified both images, settings and TLS identity. |
 
@@ -235,7 +235,7 @@ Use a test clock within 2026-12-17 17:22:04 to 2029-03-20 17:22:04 UTC for time 
 
 ## Run the native HTTPS handshake probe
 
-Build the standalone probe with `pio run -d tests/https -e https-idf` or the production SDK probe with `pio run -d tests/https/arduino -e https-arduino`. Follow the [application-only procedure](#application-only-hardware-acceptance) through candidate boot using the selected image directory. Use an isolated test board and a disposable [legacy fixture](#generate-a-legacy-upgrade-fixture). Both probe builds keep the Wi-Fi configuration, PHY calibration results and identities in RAM.
+Build the standalone probe with `pio run -d tests/https -e https-idf` or the production SDK probe with `pio run -d tests/https/arduino -e https-arduino`. Follow the [application-only procedure](#application-only-hardware-acceptance) through candidate boot using the selected image directory. For the Arduino probe select `tests/https/arduino/.pio/build/https-arduino` and confirm `PSRAM heap: 0 bytes`. Use an isolated test board and a disposable [legacy fixture](#generate-a-legacy-upgrade-fixture). Both probe builds keep the Wi-Fi configuration, PHY calibration results and identities in RAM.
 
 After serial reports `P-256 ready on port 443`, connect the client to the test AP `OBS-native-HTTPS-test` with passphrase `OBS-disposable-test`. Run the following from the repository root with Python and `cryptography` installed.
 
@@ -275,22 +275,27 @@ P-256 key generation took 642 ms and the probe task had 3,592 bytes of stack hea
 
 All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` recovered normal OBS boot, the original settings and TLS identity. Measure heap and TLS latency again when the configuration server runs in the full firmware.
 
-#### Production SDK hardware acceptance
+## SPIFFS persistence tests
 
-1. Use the [application-only procedure](#application-only-hardware-acceptance) on revision 1 without PSRAM. Substitute `tests/https/arduino/.pio/build/https-arduino` for the image directory. Check for `PSRAM heap: 0 bytes` and both slots reporting `app` before testing.
-2. Run the [native handshake checks](#run-the-native-https-handshake-probe) with a generated P-256 identity and a disposable legacy RSA pair. Compare each peer leaf with `/cert` and the RSA leaf with the fixture.
-3. Record toolchain, image hash, timing samples, internal heap and stack headroom. Verify protected regions and restore OBS.
+These are planned tests for the integrated firmware. The RAM probes above leave SPIFFS unchanged. Use disposable storage with a verified backup. Compare fingerprints, public downloads and settings after each boot. Keep private keys and flash images off Git and CI artifacts.
+
+| Scenario | Expected result |
+| --- | --- |
+| Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | DER files and TLS fingerprint remain identical. |
+| First boot without credentials | New P-256 pair in SPIFFS, separate from the RSA paths. Reboot preserves the leaf. A second device has a different key. |
+| Explicit regeneration or deletion | Regeneration changes the fingerprint. Deletion invalidates all saved generations. No retired identity returns after reboot. |
+| Power loss during each write or switch | Recover one complete pair or report an error if none exists. Never combine generations. |
+| Mount failure, short read, corrupt DER or full filesystem | Report the failure without formatting SPIFFS or overwriting a valid pair. Verify settings survive. |
+| Downgrade and upgrade again | Test RSA-only and EC-provisioned devices. Legacy firmware must never read EC bytes as RSA. If it generates RSA, record the temporary fingerprint change. The new firmware must resume the committed EC identity unless explicitly retired. |
 
 ## Every pull request
 
-- Build `obs`, `obspro`, the Arduino probe and the isolated PlatformIO ESP-IDF app in [CI](.github/workflows/ci.yml).
-- [x] Check the generated image minimum revision against ESP32 revision 1 and the main application against the ota_0 size in the partition CSV.
+[CI](.github/workflows/ci.yml) builds Classic, Pro and both probes, checks native revision headers and partition limits, and runs [offline upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
+
 - [ ] Check the separate flashApp image against ota_1.
 - [ ] Run host C++ tests with fake storage, clock and random sources. Cover missing files, truncated reads, oversized lengths, short writes, mismatched pairs, invalid DER and failed generation.
-- [ ] Inject a reset at each persistence step. After recovery require a complete old or new pair, or an explicit error if neither exists. A transient read failure must never replace a valid identity.
 - [ ] Test validity boundaries with no clock, build time, corrected GPS time, expiry and dates beyond 2030. Keep legacy acceptance rules separate from new certificate requirements.
 - [ ] Test the route and authentication policy as a table of method, path, listener, network trust, opt-in and login state. Include unknown paths and wrong methods.
-- [ ] Use disposable test keys only. Keep real device keys, credentials and configuration out of fixtures and CI artifacts.
 
 ## Automated device tests
 
@@ -298,7 +303,6 @@ All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` r
 - [ ] Use pytest with pytest-embedded for flashing, serial capture and resets on a dedicated board. Use a host connected to the test network for HTTPS requests. Keep hardware jobs separate from ordinary hosted CI.
 - [ ] Parse the public certificate independently with Python cryptography. Verify self-signature, curve, serial, SAN types, key usage and validity. Compare the peer certificate with the downloaded certificate and the fingerprint reported over serial.
 - [ ] Trust the test certificate explicitly in a Python SSL context. Connect to the device IP with server name `obs.local`. Require success for the expected name and failure for a wrong name or unrelated trust anchor. Test the AP IP separately.
-- [ ] Verify that reboot preserves the fingerprint, explicit regeneration changes it and two freshly provisioned devices have different public keys.
 - [ ] Run the route matrix over the network. Assert response status, redirect destination, authentication and absence of protected content on denied requests. Verify rejected writes leave settings unchanged.
 - [ ] Stream a known SD fixture in both directions and compare hashes. Interrupt uploads, disconnect slow clients and retry. Verify cleanup and continued access from a second client.
 - [ ] Test firmware updates only on a designated recoverable board with disposable data and a known-good recovery image.
@@ -306,7 +310,7 @@ All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` r
 ## Hardware release checklist
 
 - [ ] Record chip model and revision from the boot log or esptool. Require **ESP32-D0WDQ6 revision 1 without PSRAM**. Include Classic and Pro coverage and identify which board exercised the minimum chip.
-- [ ] Run the same workload on the baseline and candidate. Record firmware commit, toolchain, board, clock state, client and network conditions.
+- [ ] Run the same workload on the baseline and candidate. Compare RSA and P-256 in the full firmware. Record firmware commit, toolchain, board, CPU frequency, clock state, sample count, client and network conditions.
 - [ ] Measure cold key generation time, reboot-to-ready time, handshake latency, minimum free internal heap, largest free internal block and task stack high-water marks. Include concurrent requests during a large transfer.
 - [ ] Repeat connections and server restarts after warm-up. Check for declining available memory, watchdog resets, task failures and stalled clients. Compare against agreed limits from the baseline.
 - [ ] Upgrade a legacy installation without erasing flash. Verify identity, settings, SD access and update capability. Test interrupted credential writes and recovery on the minimum chip.
