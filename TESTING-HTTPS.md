@@ -50,6 +50,10 @@ All four tables matched byte for byte at `0x8000` (3,072 bytes, SHA-256 `de21d75
 
 [Espressif32 7.0.1](tests/https/platformio.ini), ESP-IDF 6.0.1 and Xtensa GCC 15.2.0 produced 4 MiB ESP32 images. Verify hashes and minimum v1.0 in both headers. The [revision script](tests/https/image_revision.py) also sets the legacy minimum. [Defaults](tests/https/sdkconfig.defaults) disable PSRAM and enable HTTPS, X.509 and key parsing/writing, P-256, SHA-256 and RSA.
 
+### After testing
+
+Leave Classic and Pro on the updated OBS firmware after a successful test. If a standalone probe was used, install the updated OBS build for that board. Remove disposable fixtures and restore any settings or credentials temporarily replaced for testing. Verify normal boot, settings and the expected TLS fingerprint. Keep backups private. Use the previous firmware only for recovery or an explicit downgrade test.
+
 ### Application-only hardware acceptance
 
 Use a recoverable, unencrypted ESP32-D0WDQ6 revision 1 without PSRAM that is already running OBS with disposable settings and a legacy certificate. Confirm the installed bootloader is a known compatible OBS bootloader. Record the authenticated `/about` page showing `Current Partition` as `app`. Confirm the bootloader selects `ota_0` from the boot log or, for a quiet bootloader, by checking the boot selection in `otadata`. Save the settings and the public certificate fingerprint for comparison. Stop if the layout or active slot differs or if you cannot confirm the boot selection.
@@ -121,13 +125,18 @@ Confirm `flash-id` detects 4 MiB, the backup verification and layout comparison 
 "${esp[@]}" verify-flash 0x10000 "$image_dir/firmware.bin"
 ```
 
-Reset and capture serial at 115200 baud. Require revision 1, PSRAM disabled and both running and configured slots reporting `app` (subtype `0x10`, address `0x10000`). **Run the [handshake probe](#run-the-native-https-handshake-probe) now.** Then close the monitor. Compare everything outside the application slot before restoring it. Stop and investigate any difference.
+Reset and capture serial at 115200 baud. Require revision 1, PSRAM disabled and both running and configured slots reporting `app` (subtype `0x10`, address `0x10000`). Run the selected test and close the monitor. For the [RAM handshake probe](#run-the-native-https-handshake-probe), compare everything outside the application slot as shown below. For persistence tests, check the [expected data changes](#spiffs-persistence-tests). Investigate unexpected differences.
 
 ```bash
 "${esp[@]}" read-flash 0x0 0x400000 "$backup/candidate.bin"
 test "$(wc -c < "$backup/candidate.bin")" -eq "$((0x400000))"
 cmp -n "$((0x10000))" "$backup/before.bin" "$backup/candidate.bin"
 cmp -i "$((0x390000))" "$backup/before.bin" "$backup/candidate.bin"
+```
+
+Follow [After testing](#after-testing) for a successful run. **Recovery or explicit downgrade only** — use the following commands to restore the saved app from the same board.
+
+```bash
 "${esp[@]}" write-flash 0x10000 "$backup/original-app.bin"
 "${esp[@]}" verify-flash 0x10000 "$backup/original-app.bin"
 ```
@@ -249,7 +258,7 @@ After serial reports `P-256 ready on port 443`, connect the client to the test A
 python3 tools/check_native_https.py "$fixture_parent/legacy"
 ```
 
-The client checks key type, self-signature, SHA-256 and dates. For P-256 it also checks the positive serial, CA flag, digital signature usage, server authentication and the DNS and AP IP SANs. With certificate and hostname verification enabled, it connects using both `obs.local` and the AP IP, and requires rejection of a wrong name and an unrelated trust anchor. The client pins the initial leaf, requires HTTP 400 for truncated, trailing or mismatched fixture data, then uploads the valid disposable pair. The app verifies the pair and replaces the listener with RSA on port 443. Save JSON and serial output. Compare both leaves with `/cert` and RSA with the supplied fixture. Finish the [protected-region checks and restore](#application-only-hardware-acceptance).
+The client checks key type, self-signature, SHA-256 and dates. For P-256 it also checks the positive serial, CA flag, digital signature usage, server authentication and the DNS and AP IP SANs. With certificate and hostname verification enabled, it connects using both `obs.local` and the AP IP, and requires rejection of a wrong name and an unrelated trust anchor. The client pins the initial leaf, requires HTTP 400 for truncated, trailing or mismatched fixture data, then uploads the valid disposable pair. The app verifies the pair and replaces the listener with RSA on port 443. Save JSON and serial output. Compare both leaves with `/cert` and RSA with the supplied fixture. Check the protected regions and follow [After testing](#after-testing).
 
 ### SDK differences
 
@@ -306,7 +315,7 @@ The fake storage exercises legacy byte preservation, same-algorithm mismatches, 
 
 The adapter keeps both DER slots in SPIFFS. After closing, reopening and validating both staged files, it commits one integer in the existing NVS partition under `obs_tls/generation`. This avoids using SPIFFS rename for activation. The fake storage models the NVS commit as a single operation. On device, verify cold boots and power cuts during both file writes and the NVS commit. NVS recovery and SPIFFS recovery have separate failure modes. A committed generation with missing or invalid DER produces an error. Check that backups and restores cover both partitions. The production server still uses its legacy storage. [SPIFFS documentation](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/spiffs.html), [NVS documentation](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html#security-tampering-and-robustness)
 
-Build the serial probe with `pio run -d tests/https/arduino -e https-persistence`. Use the [application-only upload procedure](#application-only-hardware-acceptance) through candidate boot with a verified full backup. This probe mounts an existing SPIFFS image without formatting. Use a disposable board with either a formatted filesystem and no credentials, or the legacy RSA fixture. At 115200 baud, record the SHA-256 certificate fingerprint printed by the probe. Require matching fingerprints across resets and compare the RSA fingerprint to the original fixture when testing an upgrade. Provisioning writes both SPIFFS and NVS. After boot, compare the affected files and namespaces rather than expecting byte-identical partitions. Restore the original app and both data partitions after the probe.
+Build the serial probe with `pio run -d tests/https/arduino -e https-persistence`. Use the [application-only upload procedure](#application-only-hardware-acceptance) through candidate boot with a verified full backup. This probe mounts an existing SPIFFS image without formatting. Use a disposable board with either a formatted filesystem and no credentials, or the legacy RSA fixture. At 115200 baud, record the SHA-256 certificate fingerprint printed by the probe. Require matching fingerprints across resets and compare the RSA fingerprint to the original fixture when testing an upgrade. Provisioning writes both SPIFFS and NVS. After boot, compare the affected files and namespaces rather than expecting byte-identical partitions. If the test replaced the device’s data, restore SPIFFS and NVS together from the matching backup. Follow [After testing](#after-testing).
 
 Run the following cases first with fake storage, then on a disposable board with a verified backup. The RAM probe’s unchanged-SPIFFS check applies only to that probe. For persistence tests verify the intended credential changes while preserving all unrelated files. Compare fingerprints, public downloads and settings after each boot. Keep private keys and flash images off Git and CI artifacts.
 
@@ -336,7 +345,7 @@ Physical power cuts during SPIFFS writes and NVS activation remain untested.
 
 ### Persistent HTTPS probe
 
-Build the combined SPIFFS and HTTPS probe with `pio run -d tests/https/arduino -e https-persistent-server`. Use a disposable SPIFFS image and the full backup and restore procedure in [SPIFFS persistence tests](#spiffs-persistence-tests). The probe starts the same test AP as the RAM probe. It reads a saved identity or provisions P-256 if both credential stores are empty, then closes SPIFFS and deinitializes NVS before starting the listener. It keeps both DER buffers until the final listener shutdown.
+Build the combined SPIFFS and HTTPS probe with `pio run -d tests/https/arduino -e https-persistent-server`. Use a disposable SPIFFS image and the backup and data checks in [SPIFFS persistence tests](#spiffs-persistence-tests). The probe starts the same test AP as the RAM probe. It reads a saved identity or provisions P-256 if both credential stores are empty, then closes SPIFFS and deinitializes NVS before starting the listener. It keeps both DER buffers until the final listener shutdown.
 
 Run the client before and after a board reset. Use `--persisted RSA` for a disposable legacy RSA pair.
 
@@ -344,38 +353,34 @@ Run the client before and after a board reset. Use `--persisted RSA` for a dispo
 python3 tools/check_native_https.py --persisted P-256
 ```
 
-Save each JSON report separately. The client pins the first leaf of each run independently. Compare both SHA-256 values with each other, the serial output and the original certificate DER. The client matches the peer to `/cert`, opens a second connection while the first is idle, checks that the first connection still works, and verifies three listener restarts. Confirm the restart count in the serial log. Restore the original app, SPIFFS and NVS and verify the full flash backup.
+Save each JSON report separately. The client pins the first leaf of each run independently. Compare both SHA-256 values with each other, the serial output and the original certificate DER. The client matches the peer to `/cert`, opens a second connection while the first is idle, checks that the first connection still works, and verifies three listener restarts. Confirm the restart count in the serial log. Follow [After testing](#after-testing).
 
 On the Pro ESP32 revision 1.1, the 837,504-byte production SDK probe provisioned P-256 on the first boot and presented the same TLS leaf after a board reset. The leaf matched the SPIFFS certificate and `/cert`. The two RSA boots presented the disposable input certificate byte-for-byte, and SPIFFS and NVS matched their pre-boot images. On all four boots, a TLS client remained connected while a second client opened a connection and fetched `/cert`. The idle client then completed its request on the original socket. Serial confirmed all twelve listener restarts, with the same leaf after each restart.
 
 The minimum free internal heap was 18,636 bytes in the P-256 runs and 10,052 bytes in the RSA runs. Between the first and third listener stops on each boot, free internal heap immediately after shutdown fell by 440–460 bytes. Three cycles cannot establish a leak. After restoration, the complete 4 MiB flash matched the original backup and serial confirmed the original firmware boot.
 
-For the next run, record free internal heap, minimum free heap, largest free block and task stack headroom before starting, immediately after each stop and after a fixed idle delay. Instrument the probe to wait before restarting and adjust client retries accordingly. Compare repeated cycles with and without a second client after warm-up. Check serial logs for actual stop/start events. The client counts restart requests.
+## First integration check
 
-## Every pull request
+Build Classic and Pro. On a device with a known RSA identity, boot the native configuration server and check only the first two routes.
 
-[CI](.github/workflows/ci.yml) builds Classic, Pro, both RAM handshake probes and both persistence probes, checks native revision headers and partition limits, and runs [offline upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
+1. Without a PIN or with an incorrect PIN, both HTTPS routes must return 401 with the OBS challenge.
+2. With the correct PIN, verify that `/about` renders and its SHA-256 fingerprint matches the TLS peer, the downloaded `/cert` and the saved pre-upgrade certificate.
+3. Reboot and confirm the same fingerprint. Verify that neither credential file changed.
 
-- [ ] Check the separate flashApp image against ota_1.
-- [ ] Extend the host suite with the [missing-generation cases](#spiffs-persistence-tests) and explicit retirement tests.
-- [ ] Test validity boundaries with no clock, build time, corrected GPS time, expiry and dates beyond 2030. Keep legacy acceptance rules separate from new certificate requirements.
-- [ ] Test the route and authentication policy as a table of method, path, listener, network trust, opt-in and login state. Include unknown paths and wrong methods.
+The [full baseline client](#run-the-configuration-server-baseline) expects additional routes. Use it once those handlers are available. The isolated probes remain available for diagnosing regressions.
 
-## Automated device tests
+## Checks during migration
 
-- [ ] Add ESP-IDF Unity tests for the actual crypto and storage backend. Generate, serialize, reload, sign and verify on the ESP32. Exercise the legacy RSA fixtures and the new EC format.
-- [ ] Use pytest with pytest-embedded for flashing, serial capture and resets on a dedicated board. Use a host connected to the test network for HTTPS requests. Keep hardware jobs separate from ordinary hosted CI.
-- [ ] Reuse the [probe client](tools/check_native_https.py) certificate checks against the integrated server. Use the configured AP address instead of the probe IP. Compare the peer leaf, public download and OLED fingerprint.
-- [ ] Repeat the RAM probe’s hostname checks on the integrated server. Trust the test certificate explicitly in a Python SSL context. Connect to the device IP with server name `obs.local`. Require success for the expected name and failure for a wrong name or unrelated trust anchor. Test the AP IP separately.
-- [ ] Run the route matrix over the network. Assert response status, redirect destination, authentication and absence of protected content on denied requests. Verify rejected writes leave settings unchanged.
-- [ ] Stream a known SD fixture in both directions and compare hashes. Interrupt uploads, disconnect slow clients and retry. Verify cleanup and continued access from a second client.
-- [ ] Test firmware updates only on a designated recoverable board with disposable data and a known-good recovery image.
+[CI](.github/workflows/ci.yml) builds both variants and the probes and runs host and [upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
+
+- With storage changes, add host cases for missing generations, retired keys and clock boundaries including dates beyond 2030.
+- With each handler group, check the relevant [route matrix](#legacy-route-baseline) entries. Denied requests must leave settings unchanged and disclose no protected content.
 
 ## Hardware release checklist
 
-- [ ] Record chip model and revision from the boot log or esptool. Require **ESP32-D0WDQ6 revision 1 without PSRAM**. Include Classic and Pro coverage and identify which board exercised the minimum chip.
-- [ ] Run the same workload on the baseline and candidate. Compare RSA and P-256 in the full firmware at matching CPU frequencies with 20 fresh connections per network. Include the 160 MHz probe configuration. Record firmware commit, toolchain, board, CPU frequency, clock state, sample count, client and network conditions.
-- [ ] Measure cold key generation time, reboot-to-ready time, handshake latency, minimum free internal heap, largest free internal block and task stack high-water marks. Include concurrent requests during a large transfer.
-- [ ] Repeat connections and server restarts after warm-up. Check for declining available memory, watchdog resets, task failures and stalled clients. Compare against agreed limits from the baseline.
-- [ ] Upgrade a legacy installation without erasing flash. Verify identity, settings, SD access and update capability. Test interrupted credential writes and recovery on the minimum chip.
-- [ ] Manually check OLED progress, fingerprint comparison, browser trust prompts and configuration from a phone in AP mode. Record remaining manual checks in the release report.
+Run these checks on the integrated firmware before release. Include Classic **ESP32-D0WDQ6 revision 1 without PSRAM** and Pro. Record the commit, toolchain, board, CPU frequency, clock and network conditions.
+
+- [ ] Repeat the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection, OLED fingerprint and browser access from a phone.
+- [ ] Complete the [persistence matrix](#spiffs-persistence-tests), including power loss during SPIFFS writes and NVS activation. Cover Classic startup on erased and corrupt storage, downgrade and re-upgrade. Verify settings and identity recovery.
+- [ ] Measure cold generation, boot time and TLS latency. With two clients, repeat listener restarts and large transfers. Record internal heap, largest free block and stack headroom after warm-up, immediately after shutdown and after a fixed idle delay. Investigate sustained losses against the [Pro observations](#persistent-https-probe).
+- [ ] Interrupt and retry SD transfers, compare hashes and check cleanup. Verify clean installation and upgrade without erasing existing data on a recoverable board. Check that `flashApp` fits `ota_1` and both update paths work.
