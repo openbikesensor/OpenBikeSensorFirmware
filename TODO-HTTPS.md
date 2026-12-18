@@ -15,6 +15,10 @@ The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro 
 
 - [x] `createNativeHttpsServer` uses `loadHttpsIdentity` for RSA and P-256. Missing activation produces a serial and OLED error before listener startup.
 
+## Certificate compatibility
+
+Prioritize [browser compatibility](TESTING-HTTPS.md#browser-compatibility) over retaining the legacy fingerprint. Once writes are enabled, an upgrade may activate a new per-device P-256/SHA-256 certificate. Preserve legacy files for rollback. Show the new fingerprint for verification and explain how to update saved trust. Keep the new identity stable across normal reboots and network changes.
+
 ## Certificate validity
 
 - [x] [UTC validity and renewal policy](TESTING-HTTPS.md#p-256-validity) with host tests beyond 2030. The native About page evaluates the P-256 dates on each request. The listener remains read-only.

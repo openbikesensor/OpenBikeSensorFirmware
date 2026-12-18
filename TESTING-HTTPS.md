@@ -344,7 +344,7 @@ Run the following cases first with fake storage, then on a disposable board with
 
 | Scenario | Expected result |
 | --- | --- |
-| Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | DER files and TLS fingerprint remain identical. |
+| Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | Read-only RSA mode preserves the fingerprint. After intentional migration, verify the new P-256 fingerprint across reboots. Keep RSA files unchanged for rollback. |
 | First boot without credentials | New P-256 pair in SPIFFS, separate from the RSA paths. Reboot preserves the leaf. A second device has a different key. |
 | NVS generation lost after EC activation | Remove the marker in a copy. Test each slot with and without old RSA files. Require an explicit error, no RSA fallback and no writes to either store. |
 | First EC write interrupted before activation | Repeat with a partial slot and a complete unpublished pair. Require the same error and unchanged data. Test explicit recovery separately from factory reset. |
@@ -425,11 +425,19 @@ An earlier Pro RSA test passed once on configured Wi-Fi, then TLS handshakes tim
 - With storage changes, keep the missing-generation tests and add host cases for retired keys and clock boundaries including dates beyond 2030.
 - With each handler group, check the relevant [route matrix](#legacy-route-baseline) entries. Denied requests must leave settings unchanged and disclose no protected content.
 
+## Browser compatibility
+
+Test the integrated P-256 server in Safari on iOS, Chrome on Android and Firefox on desktop. Record browser and OS versions, URL and exact warnings.
+
+- Try the actual AP IP and the advertised Wi-Fi hostname. Verify each supported address appears in the appropriate IP or DNS SAN. Check name resolution separately. Record what happens when opening the station IP directly.
+- Record first use without configured trust. A self-signed leaf can trigger a trust warning. Where supported, configure trust after verifying the OLED fingerprint and retry with full validation. Require correct names and dates. A warning bypass does not count as successful validation.
+- After intentional RSA replacement, verify that the old pin fails and the new fingerprint matches the TLS peer, OLED, About and `/cert`. Repeat after reboot.
+
 ## Hardware release checklist
 
 Run these checks on the integrated firmware before release. Include Classic **ESP32-D0WDQ6 revision 1 without PSRAM** and Pro. Record the commit, toolchain, board, CPU frequency, clock and network conditions.
 
-- [ ] Repeat the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection, OLED fingerprint and browser access from a phone.
+- [ ] Repeat the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection, OLED fingerprint and [browser compatibility](#browser-compatibility).
 - [ ] Complete the [persistence matrix](#spiffs-persistence-tests), including power loss during SPIFFS writes and NVS activation. Cover Classic startup on erased and corrupt storage, downgrade and re-upgrade. Verify settings and identity recovery.
 - [ ] Measure cold generation, boot time and TLS latency. With two clients, repeat listener restarts and large transfers. Record internal heap, largest free block and stack headroom after warm-up, immediately after shutdown and after a fixed idle delay. Investigate sustained losses against the [Pro observations](#persistent-https-probe).
 - [ ] Interrupt and retry SD transfers, compare hashes and check cleanup. Verify clean installation and upgrade without erasing existing data on a recoverable board. Check that `flashApp` fits `ota_1` and both update paths work.
