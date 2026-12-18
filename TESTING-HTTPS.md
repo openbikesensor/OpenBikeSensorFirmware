@@ -1,6 +1,6 @@
 # Native HTTPS test guide
 
-See the [migration roadmap](TODO-HTTPS.md) for priorities. **Classic revision 1 passed both native handshakes on ESP-IDF 6.0.1.** The production Arduino SDK has compile and link coverage only. Pro hardware testing remains open.
+See the [migration roadmap](TODO-HTTPS.md) for priorities. **Classic revision 1 passed both native handshakes on ESP-IDF 6.0.1 and the production Arduino SDK.** Pro hardware testing remains open.
 
 ## Verify the OBS flash layout
 
@@ -109,8 +109,9 @@ Reset into OBS. Check normal boot, settings and the original TLS fingerprint. Re
 | Protected regions | Bootloader, partition table, NVS, OTA metadata, updater and SPIFFS matched the backup byte for byte. |
 | Restore | Restoring only the app recovered normal boot, settings and the original RSA leaf. |
 | Updater | Authenticated `POST /updateSdUrl` followed by `GET /reboot`, and multipart `POST /updatesd` (field `upload`) passed via [flashApp v0.3.111](https://github.com/openbikesensor/OpenBikeSensorFlash/releases/tag/v0.3.111). Verified both images, settings and TLS identity after reboot. |
+| Multipart updater replacement | On 2026-12-18, authenticated `POST /updateFlash` (field `upload`) returned HTTP 200 after reinstalling the 256,912-byte v0.3.111 image. The flashed bytes matched the source, OBS booted normally, and a subsequent `/updateSdUrl` update ran through `flashApp`. The reboot interrupted the host response body read. Serial confirmed completion and return to OBS, and separate checks verified both images, settings and TLS identity. |
 
-Short SD writes persisted with a spare card and cleared after rewiring. The multipart handlers exhausted the 8 KiB loop stack with an 8 KiB buffer. Commit `760a797` moved it to the heap and returns 503 on allocation failure. Only `/updatesd` was retested on hardware. Test `/updateFlash` separately.
+Short SD writes persisted with a spare card and cleared after rewiring. The multipart handlers exhausted the 8 KiB loop stack with an 8 KiB buffer. Commit `760a797` moved it to the heap and returns 503 on allocation failure.
 
 ## Run the configuration server baseline
 
@@ -195,7 +196,7 @@ Use a test clock within 2026-12-17 17:22:04 to 2029-03-20 17:22:04 UTC for time 
 
 ## Run the native HTTPS handshake probe
 
-Run `pio run -d tests/https -e https-idf` and follow the [application-only procedure](#application-only-hardware-acceptance) through candidate boot. Use an isolated test board and a disposable [legacy fixture](#generate-a-legacy-upgrade-fixture). The native app keeps the Wi-Fi configuration, PHY calibration results and both identities in RAM.
+Build the standalone probe with `pio run -d tests/https -e https-idf` or the production SDK probe with `pio run -d tests/https/arduino -e https-arduino`. Follow the [application-only procedure](#application-only-hardware-acceptance) through candidate boot using the selected image directory. Use an isolated test board and a disposable [legacy fixture](#generate-a-legacy-upgrade-fixture). Both probe builds keep the Wi-Fi configuration, PHY calibration results and identities in RAM.
 
 After serial reports `P-256 ready on port 443`, connect the client to the test AP `OBS-native-HTTPS-test` with passphrase `OBS-disposable-test`. Run the following from the repository root with Python and `cryptography` installed.
 
@@ -220,13 +221,26 @@ These are isolated probe measurements. Compare the integrated firmware under the
 
 ### Production Arduino SDK probe
 
-Run `pio run -d tests/https/arduino -e https-arduino`. The [probe](tests/https/arduino/src/main.cpp) linked a 520,928-byte image with the [production toolchain](#legacy-build-baseline) and Mbed TLS 2.28.7. It covers HTTPS start/stop, EC generation, DER round-trip, signing and pair checks. IDF 4.4 uses `cacert_pem` and `cacert_len` for the listener leaf. IDF 6 uses `servercert`, `servercert_len` and PSA Crypto.
+Run `pio run -d tests/https/arduino -e https-arduino`. The [handshake probe](tests/https/main/handshake.c) builds against the [production toolchain](#legacy-build-baseline) and Mbed TLS 2.28.7. IDF 4.4 uses `cacert_pem` and `cacert_len` for the listener leaf and Mbed TLS for P-256 key generation. IDF 6 uses `servercert`, `servercert_len` and PSA Crypto. Both builds serve the same test routes and use the same host client.
+
+The Arduino build enters through the probe's `app_main` and leaves NVS uninitialized. This keeps PHY calibration in RAM on a precompiled SDK with PHY persistence enabled. The probe checks the running and configured slots before enabling Wi-Fi.
+
+On 2026-12-18, the 802,112-byte PlatformIO image ran on an ESP32-D0WDQ6 v1.0 with zero PSRAM heap and the SDK's default 160 MHz CPU clock. It reported ESP-IDF `v4.4.7-dirty`. The image SHA-256 was `4daa23c0fea1032a212a9c8c9b2efba765b928144b7dad0d3bef33f966816993`.
+
+| Identity | TLS 1.2 cipher | Median TCP + TLS over five connections | Lowest observed internal heap | Lowest observed HTTPS task stack headroom |
+| --- | --- | ---: | ---: | ---: |
+| P-256 | `ECDHE-ECDSA-AES128-GCM-SHA256` | 2,600 ms | 59,108 bytes | 6,504 bytes |
+| Legacy RSA-2048 | `ECDHE-RSA-AES128-GCM-SHA256` | 2,806 ms | 54,844 bytes | 7,608 bytes |
+
+P-256 key generation took 642 ms and the probe task had 3,592 bytes of stack headroom after the DER round-trip. Both TLS leaves matched `/cert`, and the RSA leaf matched the disposable fixture byte for byte. The [JSON report](tests/https/baseline/arduino-rev1.json) retains the samples and public certificate fingerprints.
+
+All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` recovered normal OBS boot, the original settings and TLS identity. Measure heap and TLS latency again when the configuration server runs in the full firmware.
 
 #### Production SDK hardware acceptance
 
-- [ ] Extend the link probe to keep a listener running for client checks. Use the [application-only procedure](#application-only-hardware-acceptance) on revision 1 without PSRAM, substituting the Arduino probe image and checking its actual slot before testing.
-- [ ] Repeat the [native handshake checks](#run-the-native-https-handshake-probe) with a generated P-256 identity and a disposable legacy RSA pair. Compare each peer leaf with `/cert` and the RSA leaf with the fixture.
-- [ ] Record toolchain, image hash, timing samples, internal heap and stack headroom. Verify protected regions and restore OBS. Record whether the current PlatformIO SDK can support both identities and any blocker before changing production dependencies.
+1. Use the [application-only procedure](#application-only-hardware-acceptance) on revision 1 without PSRAM. Substitute `tests/https/arduino/.pio/build/https-arduino` for the image directory. Check for `PSRAM heap: 0 bytes` and both slots reporting `app` before testing.
+2. Run the [native handshake checks](#run-the-native-https-handshake-probe) with a generated P-256 identity and a disposable legacy RSA pair. Compare each peer leaf with `/cert` and the RSA leaf with the fixture.
+3. Record toolchain, image hash, timing samples, internal heap and stack headroom. Verify protected regions and restore OBS.
 
 ## Every pull request
 

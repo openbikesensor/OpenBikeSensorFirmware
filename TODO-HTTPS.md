@@ -2,6 +2,17 @@
 
 Keep PlatformIO for builds, uploads, tests and releases. Use ESP-IDF for new HTTP and TLS code. Keep Arduino where drivers need it. Support Classic and Pro, including **ESP32-D0WDQ6 revision 1 without PSRAM**. Preserve the existing HTML until transport and access tests pass.
 
+## Access the Classic test board
+
+The revision 1 Classic is connected to the host at `/dev/ttyUSB0` through a Silicon Labs CP2102 USB-to-UART bridge. Check `/dev/serial/by-id/` if the device number changes. The host grants serial access to the `dialout` group. In a sandboxed Codex session the port may be absent from `/dev`. Run serial commands in a host terminal or request host access with `sandbox_permissions: "require_escalated"`.
+
+```sh
+ls -l /dev/ttyUSB0 /dev/serial/by-id/
+pio device monitor --port /dev/ttyUSB0 --baud 115200
+```
+
+Reset the board and send uppercase `I` shortly after serial starts to enter OBS configuration mode. Close the monitor before running esptool. To identify the chip and flash size, use `python -m esptool --chip esp32 --port /dev/ttyUSB0 flash-id` with esptool 5.3.0. Follow the [application-only procedure](TESTING-HTTPS.md#application-only-hardware-acceptance) before writing to flash.
+
 ## Verified milestones
 
 | Area | Evidence |
@@ -9,15 +20,15 @@ Keep PlatformIO for builds, uploads, tests and releases. Use ESP-IDF for new HTT
 | Flash compatibility | [Four builds share the released layout](TESTING-HTTPS.md#verify-the-obs-flash-layout). Revision 1 passed application-only boot, restoration and updates via flashApp. |
 | Classic baseline | [208 checks across three networks](TESTING-HTTPS.md#verified-classic-baseline), including certificate pinning and settings restore. |
 | ESP-IDF 6.0.1 | [Native TLS handshakes](TESTING-HTTPS.md#revision-1-native-handshake-results) passed with generated P-256 and imported RSA identities held in RAM. |
-| Production SDK | [Arduino ESP32 2.0.17 probe](TESTING-HTTPS.md#production-arduino-sdk-probe) compiled and linked. Runtime compatibility remains open. |
+| Production SDK | [Arduino ESP32 2.0.17](TESTING-HTTPS.md#production-arduino-sdk-probe) served both P-256 and legacy RSA on Classic revision 1. Use the existing SDK for the initial integration and remeasure heap in the full firmware. |
 
 ## Next steps
 
-- [ ] **Run the production SDK probe on revision 1.** Verify both identities using the [hardware procedure](TESTING-HTTPS.md#production-sdk-hardware-acceptance). If the SDK lacks required functionality, test a compatible [Arduino component build](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html) in PlatformIO. Document the selected versions and verify the crypto API in both projects.
-- [ ] Check the `native-https` and `build` jobs on a PR to `main`. A feature-branch push alone does not trigger [CI](.github/workflows/ci.yml).
+- [x] Run the [production SDK probe on revision 1](TESTING-HTTPS.md#production-sdk-hardware-acceptance) and verify both identities.
+- [x] Check the `native-https` and `build` jobs on a PR to `main`. [Both passed](https://github.com/openbikesensor/OpenBikeSensorFirmware/actions/runs/50176361729) for `5fa0fa4` on [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398).
 - [ ] Run the [Pro baseline](TESTING-HTTPS.md#run-the-configuration-server-baseline) on trusted Wi-Fi, untrusted Wi-Fi and AP. Save JSON and agree on memory and latency limits before replacing the server.
 - [ ] Add a PlatformIO application-only upload target with [backup and preflight checks](TESTING-HTTPS.md#application-only-hardware-acceptance). Refuse incompatible layouts or slots. Verify that only `ota_0` changes.
-- [ ] Test multipart `/updateFlash` on a recoverable board with a known-good updater. Verify normal boot and a subsequent update via `flashApp`. The tested `/updatesd` route updates the main app.
+- [x] [Test multipart `/updateFlash`](TESTING-HTTPS.md#revision-1-application-only-test-run) with the known-good v0.3.111 updater. Verify normal boot and a subsequent update via `flashApp`.
 
 ## Credential management
 

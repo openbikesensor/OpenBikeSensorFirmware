@@ -57,8 +57,13 @@ jobs:
           --sdkconfig tests/https/sdkconfig.https-idf \
           --factory-csv "$partition_tools/partitions_singleapp.csv" --negative-tests
 
-    - name: Link native HTTPS against the production Arduino SDK
-      run: pio run -d tests/https/arduino -e https-arduino
+    - name: Build and verify the production SDK handshake probe
+      run: |
+        pio run -d tests/https/arduino -e https-arduino
+        image_dir=tests/https/arduino/.pio/build/https-arduino
+        generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table/gen_esp32part.py"
+        python tools/check_obs_partitions.py "$generator" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
 
   build:
     runs-on: ubuntu-latest
