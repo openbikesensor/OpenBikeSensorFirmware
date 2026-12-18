@@ -74,6 +74,8 @@ The target is also available for `https-idf` in `tests/https` and for `obs` and 
 
 The target prints the private backup directory, which contains `before.bin` and, after preflight passes, `original-app.bin`. It creates this directory under the system temporary directory or under the existing directory set by `OBS_APP_ONLY_BACKUP_DIR`. Save it for recovery. On a write or verification error, the target leaves the chip in the loader. Use the restore steps below with this backup directory after inspecting the error.
 
+On 2026-12-18, the Pro's flash backup, partition table and bootloader passed preflight, but one OTA record had sequence zero. The target stopped before writing the Arduino probe. The Pro's baseline results refer to the installed firmware.
+
 #### Offline upload checks
 
 Build both probes and run the checks with esptool 5.3.0 installed. The `native-https` CI job runs the same command.
@@ -243,7 +245,7 @@ After serial reports `P-256 ready on port 443`, connect the client to the test A
 python3 tools/check_native_https.py "$fixture_parent/legacy"
 ```
 
-The client checks key type, self-signature, SHA-256 and dates. It pins the initial P-256 leaf and uploads the disposable pair. The app verifies the pair and replaces the listener with RSA on port 443. Save JSON and serial output. Compare both leaves with `/cert` and RSA with the supplied fixture. Finish the [protected-region checks and restore](#application-only-hardware-acceptance).
+The client checks key type, self-signature, SHA-256 and dates. For P-256 it also checks the positive serial, CA flag, digital signature usage, server authentication and the DNS and AP IP SANs. The client pins the initial leaf, requires HTTP 400 for truncated, trailing or mismatched fixture data, then uploads the valid disposable pair. The app verifies the pair and replaces the listener with RSA on port 443. Save JSON and serial output. Compare both leaves with `/cert` and RSA with the supplied fixture. Finish the [protected-region checks and restore](#application-only-hardware-acceptance).
 
 ### Revision 1 native handshake results
 
@@ -274,6 +276,19 @@ On 2026-12-18, the 802,112-byte PlatformIO image ran on an ESP32-D0WDQ6 v1.0 wit
 P-256 key generation took 642 ms and the probe task had 3,592 bytes of stack headroom after the DER round-trip. Both TLS leaves matched `/cert`, and the RSA leaf matched the disposable fixture byte for byte. The [JSON report](tests/https/baseline/arduino-rev1.json) retains the samples and public certificate fingerprints.
 
 All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` recovered normal OBS boot, the original settings and TLS identity. Measure heap and TLS latency again when the configuration server runs in the full firmware.
+
+### Shared credential backend on Classic
+
+On 2026-12-18, both probes used the [shared credential backend](src/utils/httpsCredentials.c) on the same Classic ESP32-D0WDQ6 v1.0. Both SDKs were configured for 160 MHz and served the same AP on channel 1. The host verified P-256 certificate attributes, confirmed that the device rejected three invalid RSA uploads, and matched each TLS leaf to `/cert`. Both SDKs served the same disposable RSA certificate byte for byte.
+
+| SDK | P-256 TCP + TLS median | RSA TCP + TLS median |
+| --- | ---: | ---: |
+| Arduino ESP32 2.0.17 | 2,448 ms | 2,823 ms |
+| ESP-IDF 6.0.1 | 1,007 ms | 1,581 ms |
+
+The [report](tests/https/baseline/classic-shared-credentials.json) contains five fresh connections per identity, firmware hashes and public fingerprints. The Arduino probe took longer at the same configured CPU frequency. Repeat the comparison under the configuration server workload before setting latency and heap limits.
+
+After each probe boot, all 524,288 bytes outside `ota_0` matched the backup. Restoring the original application passed verification against the full 4 MiB backup in both runs.
 
 ## SPIFFS persistence tests
 

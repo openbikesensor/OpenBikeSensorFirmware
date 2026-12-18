@@ -15,15 +15,17 @@ Keep the TLS migration in [PR #398](https://github.com/openbikesensor/OpenBikeSe
 | Pro baseline | [208 checks across three networks](TESTING-HTTPS.md#verified-pro-baseline), with 60 fresh TLS connections on the installed production SDK. |
 | ESP-IDF 6.0.1 | [Native TLS handshakes](TESTING-HTTPS.md#revision-1-native-handshake-results) passed with generated P-256 and imported RSA identities held in RAM. |
 | Production SDK | [Arduino ESP32 2.0.17](TESTING-HTTPS.md#production-arduino-sdk-probe) served both P-256 and legacy RSA on Classic revision 1. Use the existing SDK for the initial integration and remeasure heap in the full firmware. |
+| Shared credentials | [Both SDKs on Classic revision 1](TESTING-HTTPS.md#shared-credential-backend-on-classic) generated and reloaded a P-256 identity, rejected invalid imports and served the original legacy RSA fixture. |
 
 ## Next steps
 
-- [ ] Extract the credential code below for the production SDK. Run EC generation and legacy RSA import on both SDKs. The [existing probes](TESTING-HTTPS.md#run-the-native-https-handshake-probe) use RAM only.
-- [ ] Agree on memory and latency limits for Classic and Pro before replacing the server. Investigate the slower handshakes observed in the [160 MHz probe](TESTING-HTTPS.md#production-arduino-sdk-probe) under comparable conditions.
+- [x] Verify the [shared credential backend](src/utils/httpsCredentials.c) on both SDKs with the [RAM probes](TESTING-HTTPS.md#shared-credential-backend-on-classic). Both PlatformIO probe builds and the Classic and Pro firmware builds pass.
+- [ ] Agree on memory and latency limits for Classic and Pro before replacing the server. Repeat the [160 MHz comparison](TESTING-HTTPS.md#shared-credential-backend-on-classic) with the full configuration server workload.
 
 ## Credential management
 
-- [ ] Extract policy, storage and SDK-specific crypto from [utils/https.cpp](src/utils/https.cpp). Own buffers and return explicit errors. Keep Arduino, HTTP handlers, display and watchdog logic outside. Restrict fixture uploads to the test app.
+- [x] Add a shared SDK crypto backend with caller-owned DER buffers, explicit errors and key zeroization. The [backend](src/utils/httpsCredentials.c) is used by both probes. Fixture uploads are implemented in the probe.
+- [ ] Move credential policy and SPIFFS storage out of [utils/https.cpp](src/utils/https.cpp) and connect them to the shared backend. Keep Arduino, HTTP handlers, display and watchdog logic outside the credential code.
 - [ ] Generate a unique P-256 key after Wi-Fi starts. Use [PSA Crypto on IDF 6.x](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/migration-guides/release-6.x/6.0/security.html) and Mbed TLS X.509. Verify serialization and reload on the selected backend.
 - [ ] Self-sign with SHA-256, a random positive serial, CA=false, digital signature usage and server authentication. Include DNS SAN `obs.local`, the configured AP IP as an IP SAN and only advertised names.
 - [ ] Define UTC validity, clock skew, missing-time fallback, expiry and renewal. Test later clock correction. Remove the 2030 cutoff and date in the distinguished name.
