@@ -37,10 +37,11 @@ public:
                                 size_t &length) = 0;
   // Success requires writing and closing the entire file.
   virtual HttpsStoreResult write(const char *path, const uint8_t *data, size_t length) = 0;
-  virtual HttpsStoreResult remove(const char *path) = 0;
-  // Publish a verified marker to an absent path. A reset during publication
-  // must leave the destination either absent or containing the whole marker.
-  virtual HttpsStoreResult publish(const char *stagedPath, const char *path) = 0;
+  // The committed generation is shared by both slots. Return Absent if
+  // provisioning has not committed; any metadata read failure is an error.
+  virtual HttpsStoreResult readGeneration(uint32_t &generation) = 0;
+  // A reset during commit must leave the previous or the new generation.
+  virtual HttpsStoreResult commitGeneration(uint32_t generation) = 0;
 };
 
 // Serialize all operations for a filesystem. Use non-overlapping caller-owned

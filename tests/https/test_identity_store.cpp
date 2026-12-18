@@ -26,6 +26,9 @@ class FakeStorage : public HttpsIdentityStorage {
 public:
   std::map<std::string, std::vector<uint8_t>> files;
   std::string readFailure;
+  uint32_t generation = 0;
+  bool hasGeneration = false;
+  bool generationReadFailure = false;
   unsigned mutation = 0;
   unsigned failOnMutation = 0;
   bool failAfterMutation = false;
@@ -47,20 +50,18 @@ public:
     return fail ? Result::IoError : Result::Ok;
   }
 
-  Result remove(const char *path) override {
-    bool fail = ++mutation == failOnMutation;
-    if (fail && !failAfterMutation) return Result::IoError;
-    bool removed = files.erase(path);
-    if (fail) return Result::IoError;
-    return removed ? Result::Ok : Result::Absent;
+  Result readGeneration(uint32_t &value) override {
+    if (generationReadFailure) return Result::IoError;
+    if (!hasGeneration) return Result::Absent;
+    value = generation;
+    return Result::Ok;
   }
 
-  Result publish(const char *stagedPath, const char *path) override {
+  Result commitGeneration(uint32_t value) override {
     bool fail = ++mutation == failOnMutation;
     if (fail && !failAfterMutation) return Result::IoError;
-    assert(files.count(path) == 0);
-    files[path] = files.at(stagedPath);
-    files.erase(stagedPath);
+    generation = value;
+    hasGeneration = true;
     return fail ? Result::IoError : Result::Ok;
   }
 };
@@ -139,9 +140,10 @@ static void testProvisionAndSelect() {
   for (const char *path : {"/key.der", "/cert.der", "/config.json"}) {
     assert(storage.files.at(path) == original.at(path));
   }
-  storage.readFailure = "/tls0.commit";
+  storage.generationReadFailure = true;
   expect(storage, Result::IoError);
   assert(commit(storage, 5) == Result::IoError);
+  storage.generationReadFailure = false;
   storage.readFailure = "/tls0-key.der";
   expect(storage, Result::IoError);
   storage.readFailure.clear();
@@ -150,8 +152,11 @@ static void testProvisionAndSelect() {
   storage.files.erase("/tls0-cert.der");
   storage.files.erase("/tls0-key.der");
   expect(storage, Result::Incomplete);
-  storage.files["/tls0.commit"].pop_back();
+  storage.generation = 0;
   expect(storage, Result::Invalid);
+  assert(commit(storage, 5) == Result::Invalid);
+  storage.generation = UINT32_MAX;
+  assert(commit(storage, 5) == Result::GenerationLimit);
 }
 
 static void testInterruptedCommit(FakeStorage original, Type oldType, uint8_t oldId) {
@@ -188,9 +193,6 @@ int main() {
   testInterruptedCommit(original, Type::P256, 3);
 
   original.readFailure = "/tls0-cert.der";
-  assert(commit(original, 4) == Result::IoError);
-  expect(original, Result::Ok, Type::P256, 3);
-  original.readFailure = "/tls.commit.tmp";
   assert(commit(original, 4) == Result::IoError);
   expect(original, Result::Ok, Type::P256, 3);
 }

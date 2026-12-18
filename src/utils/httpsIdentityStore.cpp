@@ -7,68 +7,18 @@ namespace {
 struct Slot {
   const char *key;
   const char *cert;
-  const char *marker;
 };
 
 constexpr Slot slots[] = {
-    {"/tls0-key.der", "/tls0-cert.der", "/tls0.commit"},
-    {"/tls1-key.der", "/tls1-cert.der", "/tls1.commit"},
+    {"/tls0-key.der", "/tls0-cert.der"},
+    {"/tls1-key.der", "/tls1-cert.der"},
 };
-constexpr Slot legacy = {"/key.der", "/cert.der", nullptr};
-constexpr char stagedMarker[] = "/tls.commit.tmp";
+constexpr Slot legacy = {"/key.der", "/cert.der"};
 
 using Result = HttpsStoreResult;
 
-// Each marker contains a little-endian generation and its bitwise complement.
-struct Marker {
-  uint8_t bytes[8];
-
-  explicit Marker(uint32_t generation = 0) : bytes{} {
-    for (unsigned i = 0; i < 4; ++i) {
-      bytes[i] = static_cast<uint8_t>(generation >> (8 * i));
-      bytes[i + 4] = static_cast<uint8_t>(~bytes[i]);
-    }
-  }
-
-  uint32_t generation() const {
-    uint32_t value = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-      if ((bytes[i] ^ bytes[i + 4]) != 0xff) return 0;
-      value |= static_cast<uint32_t>(bytes[i]) << (8 * i);
-    }
-    return value;
-  }
-};
-
-struct Selection {
-  unsigned slot = 0;
-  uint32_t generation = 0;
-};
-
-Result readMarker(HttpsIdentityStorage &storage, const char *path, Marker &marker) {
-  size_t length = 0;
-  Result result = storage.read(path, marker.bytes, sizeof(marker.bytes), length);
-  if (result == Result::TooLarge ||
-      (result == Result::Ok && (length != sizeof(marker.bytes) || marker.generation() == 0))) {
-    return Result::Invalid;
-  }
-  return result;
-}
-
-Result selectSlot(HttpsIdentityStorage &storage, Selection &selection) {
-  for (unsigned i = 0; i < 2; ++i) {
-    Marker marker;
-    Result result = readMarker(storage, slots[i].marker, marker);
-    if (result == Result::Absent) continue;
-    if (result != Result::Ok) return result;
-    uint32_t generation = marker.generation();
-    if (generation == selection.generation) return Result::Invalid;
-    if (generation > selection.generation) {
-      selection.slot = i;
-      selection.generation = generation;
-    }
-  }
-  return Result::Ok;
+const Slot &slotFor(uint32_t generation) {
+  return slots[(generation - 1) % 2];
 }
 
 Result readPair(HttpsIdentityStorage &storage, const Slot &slot, HttpsIdentityType type,
@@ -113,11 +63,12 @@ Result stagePair(HttpsIdentityStorage &storage, const Slot &slot, const obs_tls_
 HttpsStoreResult loadHttpsIdentity(HttpsIdentityStorage &storage, HttpsIdentityBuffers &output) {
   output.keyLength = output.certLength = 0;
   output.type = HttpsIdentityType::None;
-  Selection selection;
-  Result result = selectSlot(storage, selection);
+  uint32_t generation = 0;
+  Result result = storage.readGeneration(generation);
+  if (result == Result::Absent) return readPair(storage, legacy, HttpsIdentityType::Rsa, output);
   if (result != Result::Ok) return result;
-  if (selection.generation == 0) return readPair(storage, legacy, HttpsIdentityType::Rsa, output);
-  result = readPair(storage, slots[selection.slot], HttpsIdentityType::P256, output);
+  if (generation == 0) return Result::Invalid;
+  result = readPair(storage, slotFor(generation), HttpsIdentityType::P256, output);
   return result == Result::Absent ? Result::Incomplete : result;
 }
 
@@ -132,26 +83,20 @@ HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tl
     return Result::Invalid;
   }
 
-  Selection selection;
-  Result result = selectSlot(storage, selection);
-  if (result != Result::Ok) return result;
-  if (selection.generation == UINT32_MAX) return Result::GenerationLimit;
-  const Slot &target = slots[selection.generation == 0 ? 0 : 1 - selection.slot];
+  uint32_t generation = 0;
+  Result result = storage.readGeneration(generation);
+  if (result == Result::Absent) {
+    generation = 0;
+  } else if (result != Result::Ok) {
+    return result;
+  } else if (generation == 0) {
+    return Result::Invalid;
+  }
+  if (generation == UINT32_MAX) return Result::GenerationLimit;
+  const uint32_t next = generation + 1;
 
-  // Remove only the inactive slot's marker. Its files can now be overwritten
-  // without affecting the identity selected after a reset.
-  result = storage.remove(target.marker);
-  if (result != Result::Ok && result != Result::Absent) return result;
-  result = stagePair(storage, target, identity, scratch);
+  result = stagePair(storage, slotFor(next), identity, scratch);
   obs_tls_clear_ec(&scratch);
   if (result != Result::Ok) return result;
-
-  const Marker marker(selection.generation + 1);
-  result = storage.write(stagedMarker, marker.bytes, sizeof(marker.bytes));
-  if (result != Result::Ok) return result;
-  Marker reloaded;
-  result = readMarker(storage, stagedMarker, reloaded);
-  if (result != Result::Ok) return result == Result::Absent ? Result::Incomplete : result;
-  if (reloaded.generation() != marker.generation()) return Result::Invalid;
-  return storage.publish(stagedMarker, target.marker);
+  return storage.commitGeneration(next);
 }
