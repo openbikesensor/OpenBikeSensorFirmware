@@ -158,6 +158,7 @@ python3 tools/https_baseline.py 172.20.0.1 --network ap --cert obs.crt \
 Use the installed commit and actual board. Repeat with the station IP and separate output files for `--network untrusted` and `--network trusted` (Private off/on). Use `--http-opt-in` only for AP and untrusted runs, then reboot. Trusted and opted-in HTTP send the disposable PIN in cleartext.
 
 - Add `--restore-backup` to reproduce the settings upload measurements. This writes the downloaded configuration back and compares JSON. Add `--sd-fixture /baseline.txt ./baseline.txt` after copying the file onto SD.
+- On firmware with the HTTPS certificate section, the client checks the About fingerprint against the pinned leaf and records the public key type, size and UTC validity. Compare the fingerprint before and after reboot or regeneration. Older firmware can omit this section.
 - Save JSON, exit status, network and clock state. Redact PINs in serial logs. Measure reset release to first TLS success and cold generation from `No certificate found in SPIFFS` to `Created new cert.`. Use identical boundaries and sample counts for the candidate.
 
 ## Legacy route baseline

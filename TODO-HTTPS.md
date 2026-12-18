@@ -35,7 +35,7 @@ Keep the TLS migration in [PR #398](https://github.com/openbikesensor/OpenBikeSe
 - [ ] Introduce thin request and response adapters for query parameters, forms, headers, authentication, streaming and error handling. Size the URI handler table for all routes.
 - [ ] Register shared handlers on native HTTP and HTTPS according to the baseline access rules. Give each listener a distinct control port. Apply authentication before protected operations.
 - [ ] Replace polling with native server tasks. Define ownership and synchronization for configuration, display, SD access and updates. Ensure slow clients cannot block unrelated device work.
-- [ ] Port read-only pages first, then settings, SD operations, uploads and firmware updates. Preserve HTML and test each group against the baseline.
+- [ ] Port read-only pages first (retain the active certificate details and fingerprint on `/about`), then settings, SD operations, uploads and firmware updates. Preserve HTML and test each group against the baseline.
 - [ ] Run the [hardware release checklist](TESTING-HTTPS.md#hardware-release-checklist). Remove the fork, obsolete build flags, old certificate task and server loop calls once parity is confirmed.
 - [ ] Before merging PR #398, verify CI and CodeQL on the latest commit and record remaining hardware limitations.
 

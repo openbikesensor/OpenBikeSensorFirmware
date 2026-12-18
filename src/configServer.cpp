@@ -43,6 +43,8 @@
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <esp_arduino_version.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/x509_crt.h>
 #include <memory>
 #include <new>
 
@@ -970,6 +972,41 @@ switch (WiFiClass::getMode()) {
   }
 }
 
+static String certificateTime(const mbedtls_x509_time &time) {
+  char text[32];
+  snprintf(text, sizeof(text), "%04d-%02d-%02d %02d:%02d:%02d UTC",
+           time.year, time.mon, time.day, time.hour, time.min, time.sec);
+  return String(text);
+}
+
+static void printCertificateInfo(HTTPResponse *res, const uint8_t *der, size_t length) {
+  res->print("<h3>HTTPS certificate</h3>");
+  if (!der || !length) {
+    res->print("No certificate loaded.");
+    return;
+  }
+
+  uint8_t digest[32];
+  if (mbedtls_sha256_ret(der, length, digest, 0) == 0) {
+    res->print("<div style='overflow-wrap:anywhere'>");
+    res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
+    res->print("</div>");
+  }
+
+  mbedtls_x509_crt cert;
+  mbedtls_x509_crt_init(&cert);
+  if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
+    res->print(keyValue("Public key", String(mbedtls_pk_get_name(&cert.pk)) + " " +
+                        String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
+    res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
+    res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
+  } else {
+    res->print("Certificate details unavailable.<br />");
+  }
+  mbedtls_x509_crt_free(&cert);
+  res->print("<a href='/cert'>Download certificate</a>");
+}
+
 static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   res->setHeader("Content-Type", "text/html");
   res->print(replaceDefault(header, "About"));
@@ -1144,6 +1181,9 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
 #endif
 
   res->print(page);
+  page.clear();
+  printCertificateInfo(res, serverSslCert ? serverSslCert->getCertData() : nullptr,
+                       serverSslCert ? serverSslCert->getCertLength() : 0);
   res->print(footer);
 }
 

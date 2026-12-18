@@ -153,6 +153,18 @@ class Device:
         _, restored = self.request("https", "GET", "/settings/backup.json", status=200, pin=pin)
         require(json.loads(restored) == json.loads(backup), "Restored configuration differs from backup")
 
+    def check_about(self, about):
+        for field in ("Chip Model", "Chip Revision", "IDF Version", "Arduino Version",
+                      "Heap size", "Free heap", "Min. free heap", "Certificate SHA-256",
+                      "Public key", "Valid from", "Valid until"):
+            match = re.search(rb"<b>" + re.escape(field.encode()) + rb":</b> ([^<]+)", about)
+            if match:
+                self.about[field] = match[1].decode("ascii").strip()
+        # Older firmware has no certificate section.
+        if b"<h3>HTTPS certificate</h3>" in about:
+            require(self.about.get("Certificate SHA-256") == hashlib.sha256(self.cert).hexdigest(),
+                    "About fingerprint differs from the pinned TLS certificate")
+
     def run(self):
         self.denied("https")
         if self.args.network == "trusted":
@@ -176,11 +188,7 @@ class Device:
         for _ in range(self.args.samples):
             self.request("https", "GET", "/", status=200, pin=pin, measure=True)
         _, about = self.request("https", "GET", "/about", status=200, pin=pin, marker=b"ESP32")
-        for field in ("Chip Model", "Chip Revision", "IDF Version", "Arduino Version",
-                      "Heap size", "Free heap", "Min. free heap"):
-            match = re.search(rb"<b>" + re.escape(field.encode()) + rb":</b> ([^<]+)", about)
-            if match:
-                self.about[field] = match[1].decode("ascii").strip()
+        self.check_about(about)
         if self.args.sd_fixture:
             remote, local = self.args.sd_fixture
             query = urlencode({"path": remote})
