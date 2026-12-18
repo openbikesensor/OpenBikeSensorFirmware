@@ -1,0 +1,28 @@
+{
+  "P-256": {
+    "leaf_sha256": "3ea39c2735b0652dbf5938cbd76f6a2355823f41b760ea04d4378af29be64b82",
+    "protocol": "TLSv1.2",
+    "cipher": "ECDHE-ECDSA-AES128-GCM-SHA256",
+    "tcp_tls_samples_ms": [
+      2549.4,
+      2559.43,
+      2722.5,
+      2808.89,
+      2600.28
+    ],
+    "tcp_tls_median_ms": 2600.28
+  },
+  "RSA": {
+    "leaf_sha256": "ea93c18f84ea8e87ad581783cb117751bcb85ad15d046f3da06b73c07dc3b98d",
+    "protocol": "TLSv1.2",
+    "cipher": "ECDHE-RSA-AES128-GCM-SHA256",
+    "tcp_tls_samples_ms": [
+      2740.22,
+      2809.69,
+      2809.45,
+      2806.01,
+      2805.86
+    ],
+    "tcp_tls_median_ms": 2806.01
+  }
+}
