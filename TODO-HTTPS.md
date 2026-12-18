@@ -14,12 +14,13 @@ Keep the TLS migration in [PR #398](https://github.com/openbikesensor/OpenBikeSe
 Use the existing SPIFFS partition for certificates and private keys. The legacy server calls `SSL_CTX_use_RSAPrivateKey_ASN1` for `/key.der`. Reserve `/key.der` and `/cert.der` for legacy RSA. Store new P-256 pairs as DER in separate files. Keep the [partition layout](src/sd-partition-table.csv) unchanged.
 
 - [x] Separate file access and identity selection from crypto. Use the [shared API](src/utils/httpsCredentials.h) with caller-owned buffers and explicit errors. Add [host tests with fake storage](TESTING-HTTPS.md#spiffs-persistence-tests) before connecting the server.
-- [ ] Implement the SPIFFS adapter for the [identity store](src/utils/httpsIdentityStore.h). Verify bounded reads, write completion and marker publication on device before wiring in the native server.
+- [x] Implement the [SPIFFS adapter](src/utils/httpsSpiffsStorage.cpp) with bounded reads, checked writes and close, and a single active-generation value in existing NVS. Build the [serial persistence probe](TESTING-HTTPS.md#spiffs-persistence-tests) with the production SDK.
+- [ ] Run the persistence probe on Classic and Pro. Verify bounded reads, write completion and reset recovery across SPIFFS writes and NVS activation before wiring in the native server.
 - [ ] On upgrade, reuse a valid legacy pair byte for byte. Generate EC on first provision or explicit regeneration. Prefer a committed EC pair on subsequent boots, including after a downgrade created an RSA pair.
 - [x] Bound reads and verify that each key matches its certificate in the storage-independent layer. Distinguish absent credentials from incomplete, oversized, invalid or unreadable data.
 - [ ] Verify on Classic and Pro that [startup](src/OpenBikeSensorFirmware.cpp) formats an erased partition for first boot and preserves data on other mount errors. Startup now checks every byte of the SPIFFS partition before formatting.
-- [ ] Stage and reload both files before committing a generation. Recover the previous complete pair after interruption. Never mix generations or silently replace a valid identity on I/O failure.
-- [ ] Update existence, deletion, regeneration and export together. Ensure a retired key cannot become active again after a reset or downgrade. Document fingerprint changes and run the [rollback tests](TESTING-HTTPS.md#spiffs-persistence-tests).
+- [x] Stage and reload both files in the inactive slot before committing a generation. Host tests cover interruptions and retry.
+- [ ] Update existence, deletion, regeneration and export together. Check the Arduino startup path that can erase NVS. Coordinate factory reset with NVS activation state and removal of the legacy RSA files. Ensure a retired key cannot become active again after a reset or downgrade. Document fingerprint changes and run the [rollback tests](TESTING-HTTPS.md#spiffs-persistence-tests).
 
 ## Certificate policy and device controls
 
