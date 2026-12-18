@@ -203,6 +203,7 @@ class Gps {
         CFG_INF = 0x0206,  // Only available in M6
         CFG_RXM = 0x1106,
         CFG_VALSET = 0x8a06,  // Only available in M10
+        CFG_VALGET = 0x8b06,  // Only available in M9 and newer
         CFG_RST = 0x0406,
         CFG_TP = 0x0706,
         CFG_TP5 = 0x3106,
@@ -254,6 +255,10 @@ class Gps {
       CFG_MSGOUT_UBX_NAV_PVT_UART1 = 0x20910007,  // Type: U1, Output rate of the UBX-NAV-PVT message on port UART1
       CFG_SIGNAL_GLO_ENA = 0x10310025,  // Type: L, GLONASS enable
       CFG_NAVSPG_DYNMODEL = 0x20110021,  // Type: E1, Dynamic platform model, 0=portable, 2=stationary, 3=pedestrian, 4=automotive, 5=sea, 6..8=airborne, ...
+      CFG_RINV_DUMP = 0x10c70001,  // Type: L, Dump data at startup
+      CFG_RINV_BINARY = 0x10c70002,  // Type: L, Data is binary
+      CFG_RINV_DATA_SIZE = 0x20c70003,  // Type: U1, Size of data (max 30)
+      CFG_RINV_CHUNK0 = 0x50c70004,  // Type: X8, Data bytes 0-7, CHUNK1..3 follow with consecutive key IDs
     };
     // CFG Layers are only available in M10, they are used for selecting wehere to store a configuration
     enum UBX_CFG_LAYER : uint8_t {
@@ -699,6 +704,11 @@ class Gps {
 
     std::array<char, 10> hwString = {};
 
+    static const unsigned int RINV_MAX_DATA_LENGTH = 30;
+    static String configMarker();
+    void checkConfigMarker(const String &marker);
+    void writeConfigMarkerValset();
+    void pollConfigMarkerValset();
     void configureGpsModule();
     void configureLegacyNavigation();
     void showNeo6WaitStatus() const;
@@ -766,6 +776,7 @@ class Gps {
     void softResetGps();
 
     void handleUbxNavSvInfo();
+    void handleUbxCfgValget();
     void handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps & message, const uint32_t receivedMs, const uint32_t delayMs);
     void handleUbxAidIni(const GpsBuffer::AidIni &message);
     void handleUbxAidHui(const GpsBuffer::AidHui &massage) const;
