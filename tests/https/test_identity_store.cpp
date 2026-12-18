@@ -50,6 +50,12 @@ public:
     return fail ? Result::IoError : Result::Ok;
   }
 
+  Result removeFile(const char *path) override {
+    bool fail = ++mutation == failOnMutation;
+    if (!fail || failAfterMutation) files.erase(path);
+    return fail ? Result::IoError : Result::Ok;
+  }
+
   Result readGeneration(uint32_t &value) override {
     if (generationReadFailure) return Result::IoError;
     if (!hasGeneration) return Result::Absent;
@@ -153,8 +159,8 @@ static void testProvisionAndSelect() {
   storage.files.erase("/tls0-key.der");
   expect(storage, Result::Incomplete);
   storage.generation = 0;
-  expect(storage, Result::Invalid);
-  assert(commit(storage, 5) == Result::Invalid);
+  expect(storage, Result::Retired);
+  assert(commit(storage, 5) == Result::Retired);
   storage.generation = UINT32_MAX;
   assert(commit(storage, 5) == Result::GenerationLimit);
 }
@@ -220,18 +226,124 @@ static void testInterruptedCommit(const FakeStorage &original, uint8_t previousI
   }
 }
 
+static Result recover(FakeStorage &storage) {
+  obs_tls_ec_identity scratch = ec(255);
+  const auto status = recoverRetiredHttpsIdentity(storage, ec(9), scratch);
+  assert(!scratch.key_len && !scratch.cert_len && !scratch.key[1]);
+  return status;
+}
+
+static void testRetirement(FakeStorage original, Type type, uint8_t id) {
+  original.files["/cfg.obs"] = {42};
+  original.mutation = 0;
+  assert(recover(original) == Result::Invalid);
+  assert(original.mutation == 0);
+  FakeStorage done = original;
+  assert(retireHttpsIdentity(done) == Result::Ok);
+  assert(done.mutation == 7); // Marker and all six paths, including missing files.
+  assert(done.files.size() == 1 && done.files.at("/cfg.obs") == original.files.at("/cfg.obs"));
+  expect(done, Result::Retired);
+  for (unsigned step = 1; step <= done.mutation; ++step) {
+    for (bool after : {false, true}) {
+      FakeStorage interrupted = original;
+      interrupted.failOnMutation = step;
+      interrupted.failAfterMutation = after;
+      assert(retireHttpsIdentity(interrupted) == Result::IoError);
+      if (step == 1 && !after) {
+        expect(interrupted, Result::Ok, type, id);
+        assert(interrupted.files == original.files);
+      } else {
+        expect(interrupted, Result::Retired);
+        const auto count = interrupted.mutation;
+        assert(commit(interrupted, 8) == Result::Retired);
+        if (interrupted.files != done.files) assert(recover(interrupted) == Result::Retired);
+        assert(interrupted.mutation == count);
+      }
+      assert(retireHttpsIdentity(interrupted) == Result::Ok);
+      assert(interrupted.files == done.files);
+      expect(interrupted, Result::Retired);
+      assert(recover(interrupted) == Result::Ok);
+      expect(interrupted, Result::Ok, Type::P256, 9);
+    }
+  }
+
+  // Formatting SPIFFS leaves NVS intact. Even a downgrade creating RSA
+  // credentials must not override retirement in the native listener.
+  done.files.clear();
+  expect(done, Result::Retired);
+  done.files["/key.der"] = done.files["/cert.der"] = {'R', 7};
+  expect(done, Result::Retired);
+  assert(recover(done) == Result::Retired);
+  assert(retireHttpsIdentity(done) == Result::Ok);
+  done.mutation = 0;
+  for (unsigned step = 1; step <= 3; ++step) {
+    for (bool after : {false, true}) {
+      FakeStorage interrupted = done;
+      interrupted.failOnMutation = step;
+      interrupted.failAfterMutation = after;
+      assert(recover(interrupted) == Result::IoError);
+      if (step == 3 && after) {
+        expect(interrupted, Result::Ok, Type::P256, 9);
+        assert(recover(interrupted) == Result::Invalid);
+      } else {
+        expect(interrupted, Result::Retired);
+        assert(recover(interrupted) == Result::Retired);
+        assert(retireHttpsIdentity(interrupted) == Result::Ok);
+        assert(recover(interrupted) == Result::Ok);
+        expect(interrupted, Result::Ok, Type::P256, 9);
+      }
+    }
+  }
+}
+
+static void testRetirementErrors() {
+  FakeStorage storage;
+  storage.files["/key.der"] = storage.files["/cert.der"] = {'R', 1};
+  storage.files["/tls1-key.der"] = {'E'};
+  storage.generationReadFailure = true;
+  assert(retireHttpsIdentity(storage) == Result::IoError);
+  assert(recover(storage) == Result::IoError);
+  assert(storage.mutation == 0);
+  storage.generationReadFailure = false;
+  expectBlocked(storage, Result::MissingGeneration);
+  assert(recover(storage) == Result::MissingGeneration);
+  assert(storage.mutation == 0);
+
+  // Only an explicit discard can retire an unpublished slot.
+  assert(retireHttpsIdentity(storage) == Result::Ok);
+  assert(storage.files.empty());
+  expect(storage, Result::Retired);
+  const auto count = storage.mutation;
+  for (const char *path : {"/key.der", "/cert.der", "/tls0-key.der", "/tls0-cert.der",
+                           "/tls1-key.der", "/tls1-cert.der"}) {
+    storage.readFailure = path;
+    assert(recover(storage) == Result::IoError);
+    storage.readFailure.clear();
+    storage.files[path] = {};
+    assert(recover(storage) == Result::Retired);
+    storage.files.clear();
+    assert(storage.mutation == count);
+  }
+  assert(recover(storage) == Result::Ok);
+  expect(storage, Result::Ok, Type::P256, 9);
+}
+
 int main() {
   testLegacy();
+  testRetirementErrors();
   testMissingGeneration();
   testProvisionAndSelect();
   FakeStorage original;
   testInterruptedCommit(original);
   original.files["/key.der"] = original.files["/cert.der"] = {'R', 1};
   testInterruptedCommit(original);
+  testRetirement(original, Type::Rsa, 1);
   assert(commit(original, 2) == Result::Ok);
   testInterruptedCommit(original, 2);
+  testRetirement(original, Type::P256, 2);
   assert(commit(original, 3) == Result::Ok);
   testInterruptedCommit(original, 3);
+  testRetirement(original, Type::P256, 3);
 
   original.readFailure = "/tls0-cert.der";
   assert(commit(original, 4) == Result::IoError);

@@ -318,6 +318,19 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitiz
 /tmp/obs-https-validity
 ```
 
+## Identity retirement
+
+The [store](src/utils/httpsIdentityStore.cpp) distinguishes an absent marker, a positive generation selecting one EC slot and generation zero (`Retired`). Zero persists across reboots. Both loading and ordinary provisioning stop at this marker, even if a downgrade recreated a valid RSA pair. The native listener remains read-only. These operations are not exposed by the configuration server.
+
+1. For a confirmed identity deletion or factory reset, stop the listener, clear its key buffers and serialize storage access. Call `retireHttpsIdentity` before resetting settings or formatting SPIFFS. This deliberately discards rollback credentials. Normal migration and rotation preserve them.
+2. Commit zero before removing any file. Delete the RSA key and certificate first, then both EC pairs. Missing paths are harmless. On error, report failure and inspect the marker. If the commit did not take effect, the previous selection remains. With zero committed, retry cleanup even if all files appear absent. An ordinary boot never resumes destructive cleanup.
+3. For factory reset, preserve `obs_tls/generation=0` while resetting the remaining data. Formatting SPIFFS alone leaves NVS intact. Do not erase NVS first. Deleting files is logical retirement and does not guarantee physical flash erasure.
+4. For explicit recovery, provide a fresh P-256 pair to `recoverRetiredHttpsIdentity`. It requires zero and all six paths absent. The store verifies the staged pair before committing generation 1. If activation reports an error, reload before deciding whether to retry. A positive marker may already select the new pair. With zero and leftover files, repeat confirmed cleanup before recovery. Never select a pair by guessing from files.
+
+The [host tests](tests/https/test_identity_store.cpp) inject errors before and after the marker commit, every removal and replacement activation, including short writes. They check both active slots, RSA-only devices, missing activation, I/O errors, retained settings, simulated formatting and downgrade. The model assumes atomic NVS commits. A simultaneous loss of NVS and restoration of old SPIFFS data lies outside this guarantee.
+
+**Pro check, 2026-12-18.** A temporary serial probe required a disposable fixture marker before changing credentials. The fixture held two different P-256 pairs with generation 2 active, placeholder files at the RSA paths and a settings file. Two consecutive retirements succeeded. After cleanup only the fixture marker and settings remained. After reset the probe confirmed ordinary provisioning was blocked, explicitly recovered with a newly generated pair and rebooted again. The new key matched its certificate and differed from both original public keys. Extracted files matched across the last reset. After restoration, all 4 MiB matched the original backup before reset and OBS booted normally. This run exercised the store directly and did not simulate a physical power cut.
+
 ## SPIFFS persistence tests
 
 When NVS lacks `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) checks both EC slots before loading RSA or staging a new identity. Any EC file, even empty or oversized, yields `MissingGeneration`. The serial probe reports `EC files present without obs_tls/generation`. Preserve the files and recover from a matching SPIFFS and NVS backup. A complete unpublished pair alone cannot establish which generation was active.
@@ -422,7 +435,7 @@ An earlier Pro RSA test passed once on configured Wi-Fi, then TLS handshakes tim
 
 [CI](.github/workflows/ci.yml) builds both variants and the probes and runs host and [upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
 
-- With storage changes, keep the missing-generation tests and add host cases for retired keys and clock boundaries including dates beyond 2030.
+- With storage changes, keep the missing-generation, retirement and UTC boundary tests passing.
 - With each handler group, check the relevant [route matrix](#legacy-route-baseline) entries. Denied requests must leave settings unchanged and disclose no protected content.
 
 ## Browser compatibility

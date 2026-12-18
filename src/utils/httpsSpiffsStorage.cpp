@@ -15,14 +15,21 @@ using Result = HttpsStoreResult;
 constexpr char nvsNamespace[] = "obs_tls";
 constexpr char generationKey[] = "generation";
 
-int openFile(const char *path, int flags) {
+using FullPath = char[sizeof("/spiffs") + 32];
+
+bool makePath(const char *path, FullPath &fullPath) {
   // Default SPIFFS VFS mount and flat credential paths.
-  char fullPath[sizeof("/spiffs") + 32];
   const int length = std::snprintf(fullPath, sizeof(fullPath), "/spiffs%s", path);
   if (length < 0 || static_cast<size_t>(length) >= sizeof(fullPath)) {
     errno = ENAMETOOLONG;
-    return -1;
+    return false;
   }
+  return true;
+}
+
+int openFile(const char *path, int flags) {
+  FullPath fullPath;
+  if (!makePath(path, fullPath)) return -1;
   return open(fullPath, flags, 0600);
 }
 
@@ -60,6 +67,12 @@ HttpsStoreResult HttpsSpiffsStorage::write(const char *path, const uint8_t *data
   // hook for SPIFFS. The store reopens and compares both files before commit.
   const int closed = close(fd);
   return written && closed == 0 ? Result::Ok : Result::IoError;
+}
+
+HttpsStoreResult HttpsSpiffsStorage::removeFile(const char *path) {
+  FullPath fullPath;
+  if (!esp_spiffs_mounted(nullptr) || !makePath(path, fullPath)) return Result::IoError;
+  return unlink(fullPath) == 0 || errno == ENOENT ? Result::Ok : Result::IoError;
 }
 
 HttpsStoreResult HttpsSpiffsStorage::readGeneration(uint32_t &generation) {

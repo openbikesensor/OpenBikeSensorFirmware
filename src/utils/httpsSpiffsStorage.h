@@ -10,6 +10,7 @@ public:
   HttpsStoreResult read(const char *path, uint8_t *data, size_t capacity,
                         size_t &length) override;
   HttpsStoreResult write(const char *path, const uint8_t *data, size_t length) override;
+  HttpsStoreResult removeFile(const char *path) override;
   HttpsStoreResult readGeneration(uint32_t &generation) override;
   HttpsStoreResult commitGeneration(uint32_t generation) override;
 };

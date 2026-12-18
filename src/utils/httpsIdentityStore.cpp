@@ -15,6 +15,8 @@ constexpr Slot slots[] = {
     {"/tls1-key.der", "/tls1-cert.der"},
 };
 constexpr Slot legacy = {"/key.der", "/cert.der"};
+// Remove the rollback key before deleting any EC files.
+constexpr Slot retirementOrder[] = {legacy, slots[0], slots[1]};
 
 using Result = HttpsStoreResult;
 
@@ -22,21 +24,27 @@ const Slot &slotFor(uint32_t generation) {
   return slots[(generation - 1) % 2];
 }
 
+// A zero-capacity read detects even empty files without copying private keys.
+Result requireEmpty(HttpsIdentityStorage &storage, const Slot &slot, Result occupied) {
+  for (const char *path : {slot.key, slot.cert}) {
+    uint8_t unused;
+    size_t length = 0;
+    const Result result = storage.read(path, &unused, 0, length);
+    if (result == Result::Ok || result == Result::TooLarge) return occupied;
+    if (result != Result::Absent) return result;
+  }
+  return Result::Ok;
+}
+
 Result checkActivation(HttpsIdentityStorage &storage, uint32_t &generation) {
   Result result = storage.readGeneration(generation);
-  if (result == Result::Ok && generation == 0) return Result::Invalid;
+  if (result == Result::Ok && generation == 0) return Result::Retired;
   if (result != Result::Absent) return result;
 
   // A lost marker and interrupted first provisioning are indistinguishable.
-  // Zero capacity detects even empty files without copying private keys.
   for (const Slot &slot : slots) {
-    for (const char *path : {slot.key, slot.cert}) {
-      uint8_t unused;
-      size_t length = 0;
-      result = storage.read(path, &unused, 0, length);
-      if (result == Result::Ok || result == Result::TooLarge) return Result::MissingGeneration;
-      if (result != Result::Absent) return result;
-    }
+    result = requireEmpty(storage, slot, Result::MissingGeneration);
+    if (result != Result::Ok) return result;
   }
   return Result::Absent;
 }
@@ -91,8 +99,12 @@ HttpsStoreResult loadHttpsIdentity(HttpsIdentityStorage &storage, HttpsIdentityB
   return result == Result::Absent ? Result::Incomplete : result;
 }
 
-HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tls_ec_identity &identity,
-                                     obs_tls_ec_identity &scratch) {
+namespace {
+
+enum class Action { Commit, Recover };
+
+Result storePair(HttpsIdentityStorage &storage, const obs_tls_ec_identity &identity,
+                 obs_tls_ec_identity &scratch, Action action) {
   if (&identity == &scratch) return Result::Invalid;
   obs_tls_clear_ec(&scratch);
   if (identity.key_len > sizeof(identity.key) || identity.cert_len > sizeof(identity.cert)) {
@@ -104,7 +116,14 @@ HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tl
 
   uint32_t generation = 0;
   Result result = checkActivation(storage, generation);
-  if (result == Result::Absent) {
+  if (action == Action::Recover) {
+    if (result == Result::Ok || result == Result::Absent) return Result::Invalid;
+    if (result != Result::Retired) return result;
+    for (const Slot &slot : retirementOrder) {
+      result = requireEmpty(storage, slot, Result::Retired);
+      if (result != Result::Ok) return result;
+    }
+  } else if (result == Result::Absent) {
     generation = 0;
   } else if (result != Result::Ok) {
     return result;
@@ -116,4 +135,35 @@ HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tl
   obs_tls_clear_ec(&scratch);
   if (result != Result::Ok) return result;
   return storage.commitGeneration(next);
+}
+
+} // namespace
+
+HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tls_ec_identity &identity,
+                                     obs_tls_ec_identity &scratch) {
+  return storePair(storage, identity, scratch, Action::Commit);
+}
+
+HttpsStoreResult retireHttpsIdentity(HttpsIdentityStorage &storage) {
+  uint32_t generation = 0;
+  Result result = storage.readGeneration(generation);
+  if (result != Result::Ok && result != Result::Absent) return result;
+  if (result == Result::Absent || generation != 0) {
+    result = storage.commitGeneration(0);
+    if (result != Result::Ok) return result;
+  }
+
+  for (const Slot &slot : retirementOrder) {
+    for (const char *path : {slot.key, slot.cert}) {
+      result = storage.removeFile(path);
+      if (result != Result::Ok) return result;
+    }
+  }
+  return Result::Ok;
+}
+
+HttpsStoreResult recoverRetiredHttpsIdentity(HttpsIdentityStorage &storage,
+                                            const obs_tls_ec_identity &identity,
+                                            obs_tls_ec_identity &scratch) {
+  return storePair(storage, identity, scratch, Action::Recover);
 }

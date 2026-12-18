@@ -4,7 +4,7 @@ Keep [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398
 
 ## Current scope
 
-The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro serve only PIN-protected `GET /about` and `GET /cert` on port 443 using [read-only identity selection](src/utils/httpsIdentityStore.cpp). A committed generation selects P-256. RSA is eligible only when both the marker and all EC files are absent. Both passed the [AP reboot check](TESTING-HTTPS.md#first-integration-check). P-256 persistence has been demonstrated on the [Pro probe](TESTING-HTTPS.md#persistent-https-probe).
+The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro serve only PIN-protected `GET /about` and `GET /cert` on port 443 using [read-only identity selection](src/utils/httpsIdentityStore.cpp). A positive generation selects P-256. Zero blocks identity selection after retirement. RSA is eligible only when both the marker and all EC files are absent. Both passed the [AP reboot check](TESTING-HTTPS.md#first-integration-check). P-256 persistence has been demonstrated on the [Pro probe](TESTING-HTTPS.md#persistent-https-probe).
 
 ## Missing NVS activation
 
@@ -23,9 +23,13 @@ Prioritize [browser compatibility](TESTING-HTTPS.md#browser-compatibility) over 
 
 - [x] [UTC validity and renewal policy](TESTING-HTTPS.md#p-256-validity) with host tests beyond 2030. The native About page evaluates the P-256 dates on each request. The listener remains read-only.
 
-## Next commit — identity retirement
+## Identity retirement
 
-- [ ] Define how deletion and factory reset retire both EC slots without reviving an old RSA identity. Test interrupted retirement and explicit recovery in fake storage before enabling writes.
+- [x] [Retire both EC slots and RSA](TESTING-HTTPS.md#identity-retirement) before intentional deletion or factory reset. Test interrupted retirement and explicit recovery in fake storage. The store API is available without enabling configuration server writes.
+
+## Next commit — recovery checks
+
+- [ ] Verify interrupted cleanup and replacement on disposable partition images. Cover the retired marker with recreated RSA files, formatting SPIFFS while retaining NVS and an interrupted recovery before activation. Keep physical power-cut tests separate.
 
 ## Finish the migration
 

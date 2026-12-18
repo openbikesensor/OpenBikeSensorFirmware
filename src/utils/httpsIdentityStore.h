@@ -12,6 +12,7 @@ enum class HttpsStoreResult {
   IoError,
   GenerationLimit,
   MissingGeneration, // EC files exist without a committed generation.
+  Retired, // Generation zero blocks all automatic selection and provisioning.
 };
 
 enum class HttpsIdentityType { None, Rsa, P256 };
@@ -39,6 +40,8 @@ public:
                                 size_t &length) = 0;
   // Success requires writing and closing the entire file.
   virtual HttpsStoreResult write(const char *path, const uint8_t *data, size_t length) = 0;
+  // Return Ok if the file was removed or was already absent.
+  virtual HttpsStoreResult removeFile(const char *path) = 0;
   // The committed generation is shared by both slots. Return Absent if
   // provisioning has not committed; any metadata read failure is an error.
   virtual HttpsStoreResult readGeneration(uint32_t &generation) = 0;
@@ -54,5 +57,15 @@ HttpsStoreResult loadHttpsIdentity(HttpsIdentityStorage &storage, HttpsIdentityB
 // regeneration is appropriate. Scratch is overwritten and cleared on return.
 HttpsStoreResult commitHttpsIdentity(HttpsIdentityStorage &storage, const obs_tls_ec_identity &identity,
                                      obs_tls_ec_identity &scratch);
+
+// Explicit destructive action only. Commit the retirement marker first, then
+// remove RSA and both EC slots. Retry after an error before reporting success.
+HttpsStoreResult retireHttpsIdentity(HttpsIdentityStorage &storage);
+
+// Only after retirement and cleanup. Supply a freshly generated pair and
+// separate scratch storage as for commitHttpsIdentity.
+HttpsStoreResult recoverRetiredHttpsIdentity(HttpsIdentityStorage &storage,
+                                            const obs_tls_ec_identity &identity,
+                                            obs_tls_ec_identity &scratch);
 
 #endif
