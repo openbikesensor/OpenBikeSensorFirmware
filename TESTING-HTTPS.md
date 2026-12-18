@@ -277,6 +277,18 @@ Measure key generation separately from the full DER round-trip. In the earlier E
 
 ## SPIFFS persistence tests
 
+Run the storage-independent tests from the repository root. CI runs the same cases with an undefined-behavior sanitizer.
+
+```sh
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Isrc/utils \
+  tests/https/test_identity_store.cpp src/utils/httpsIdentityStore.cpp -o /tmp/obs-identity-store
+/tmp/obs-identity-store
+```
+
+The fake storage exercises legacy byte preservation, same-algorithm mismatches, bounded reads, partial files, short writes, retry and interruptions before and after each storage mutation. It models matching identities with test bytes. The SDK probes exercise actual DER and key matching.
+
+The store stages EC data in an inactive slot and reloads both files before publishing a generation marker. The next boot selects the highest committed generation. A detected error reading that generation is reported to the caller. The fake storage models publication as a single operation. On device, confirm that a reset during publication leaves either an absent destination or a complete marker and that the selected pair and settings survive. The production server still uses its legacy storage.
+
 Run the following cases first with fake storage, then on a disposable board with a verified backup. The RAM probe’s unchanged-SPIFFS check applies only to that probe. For persistence tests verify the intended credential changes while preserving all unrelated files. Compare fingerprints, public downloads and settings after each boot. Keep private keys and flash images off Git and CI artifacts.
 
 | Scenario | Expected result |
