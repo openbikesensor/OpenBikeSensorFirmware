@@ -50,11 +50,6 @@ All four tables matched byte for byte at `0x8000` (3,072 bytes, SHA-256 `de21d75
 
 [Espressif32 7.0.1](tests/https/platformio.ini), ESP-IDF 6.0.1 and Xtensa GCC 15.2.0 produced 4 MiB ESP32 images. Verify hashes and minimum v1.0 in both headers. The [revision script](tests/https/image_revision.py) also sets the legacy minimum. [Defaults](tests/https/sdkconfig.defaults) disable PSRAM and enable HTTPS, X.509 and key parsing/writing, P-256, SHA-256 and RSA.
 
-| Build path | Bootloader bytes | Application bytes | Minimum revision in both headers |
-| --- | ---: | ---: | --- |
-| `idf.py` | 26,128 | 861,424 | v1.0 |
-| PlatformIO | 26,128 | 861,616 | v1.0 |
-
 ### Application-only hardware acceptance
 
 Use a recoverable, unencrypted ESP32-D0WDQ6 revision 1 without PSRAM that is already running OBS with disposable settings and a legacy certificate. Confirm the installed bootloader is a known compatible OBS bootloader. Record the authenticated `/about` page showing `Current Partition` as `app`. Confirm the bootloader selects `ota_0` from the boot log or, for a quiet bootloader, by checking the boot selection in `otadata`. Save the settings and the public certificate fingerprint for comparison. Stop if the layout or active slot differs or if you cannot confirm the boot selection.
@@ -74,7 +69,12 @@ The target is also available for `https-idf` in `tests/https` and for `obs` and 
 
 The target prints the private backup directory, which contains `before.bin` and, after preflight passes, `original-app.bin`. It creates this directory under the system temporary directory or under the existing directory set by `OBS_APP_ONLY_BACKUP_DIR`. Save it for recovery. On a write or verification error, the target leaves the chip in the loader. Use the restore steps below with this backup directory after inspecting the error.
 
-On 2026-12-18, the Pro's flash backup, partition table and bootloader passed preflight, but one OTA record had sequence zero. The target stopped before writing the Arduino probe. The Pro's baseline results refer to the installed firmware.
+#### Pro upload preflight
+
+On 2026-12-18 the Pro passed backup, partition and bootloader checks. One OTA record had sequence zero. The [uploader](tools/upload_app_only.py) stopped before writing, so only the installed legacy firmware has Pro measurements.
+
+- [ ] Reproduce the two OTA records offline using a sanitized fixture. Check sequence, state and CRC against the installed bootloader’s slot selection. Include a second valid record and an ambiguous case.
+- [ ] Keep uploads blocked if the selected slot is uncertain. Only repeat the hardware test after confirming a stable `ota_0` selection. Verify protected regions and restore OBS.
 
 #### Offline upload checks
 
@@ -247,60 +247,45 @@ python3 tools/check_native_https.py "$fixture_parent/legacy"
 
 The client checks key type, self-signature, SHA-256 and dates. For P-256 it also checks the positive serial, CA flag, digital signature usage, server authentication and the DNS and AP IP SANs. The client pins the initial leaf, requires HTTP 400 for truncated, trailing or mismatched fixture data, then uploads the valid disposable pair. The app verifies the pair and replaces the listener with RSA on port 443. Save JSON and serial output. Compare both leaves with `/cert` and RSA with the supplied fixture. Finish the [protected-region checks and restore](#application-only-hardware-acceptance).
 
-### Revision 1 native handshake results
+### SDK differences
 
-On 2026-12-17 the PlatformIO app on ESP32-D0WDQ6 v1.0 without PSRAM generated a P-256 key in **1.686 ms**. Serialization, signing, parsing and verification took about **1.11 s** more. Check PSA key type and pair matching on reload.
-
-| Identity | TLS 1.2 cipher | Median TCP + TLS over five connections | Lowest observed internal heap | Lowest observed HTTPS task stack headroom |
-| --- | --- | ---: | ---: | ---: |
-| P-256 | `ECDHE-ECDSA-AES128-GCM-SHA256` | 1,642 ms | 164,512 bytes | 6,956 bytes |
-| Legacy RSA-2048 | `ECDHE-RSA-AES128-GCM-SHA256` | 1,688 ms | 158,240 bytes | 7,284 bytes |
-
-Both TLS leaves matched `/cert`. The RSA handshake also matched the original fixture byte for byte. Main task stack headroom after the EC round-trip was 3,676 bytes. The RSA import handler had 6,732 bytes of stack headroom. The [JSON report](tests/https/baseline/native-rev1.json) retains the samples and public certificate fingerprints.
-
-These are isolated probe measurements. Compare the integrated firmware under the same workload before setting release limits.
-
-### Production Arduino SDK probe
-
-Run `pio run -d tests/https/arduino -e https-arduino`. The [handshake probe](tests/https/main/handshake.c) builds against the [production toolchain](#legacy-build-baseline) and Mbed TLS 2.28.7. IDF 4.4 uses `cacert_pem` and `cacert_len` for the listener leaf and Mbed TLS for P-256 key generation. IDF 6 uses `servercert`, `servercert_len` and PSA Crypto. Both builds serve the same test routes and use the same host client.
-
-The Arduino build enters through the probe's `app_main` and leaves NVS uninitialized. This keeps PHY calibration in RAM on a precompiled SDK with PHY persistence enabled. The probe checks the running and configured slots before enabling Wi-Fi.
-
-On 2026-12-18, the 802,112-byte PlatformIO image ran on an ESP32-D0WDQ6 v1.0 with zero PSRAM heap and the SDK's default 160 MHz CPU clock. It reported ESP-IDF `v4.4.7-dirty`. The image SHA-256 was `4daa23c0fea1032a212a9c8c9b2efba765b928144b7dad0d3bef33f966816993`.
-
-| Identity | TLS 1.2 cipher | Median TCP + TLS over five connections | Lowest observed internal heap | Lowest observed HTTPS task stack headroom |
-| --- | --- | ---: | ---: | ---: |
-| P-256 | `ECDHE-ECDSA-AES128-GCM-SHA256` | 2,600 ms | 59,108 bytes | 6,504 bytes |
-| Legacy RSA-2048 | `ECDHE-RSA-AES128-GCM-SHA256` | 2,806 ms | 54,844 bytes | 7,608 bytes |
-
-P-256 key generation took 642 ms and the probe task had 3,592 bytes of stack headroom after the DER round-trip. Both TLS leaves matched `/cert`, and the RSA leaf matched the disposable fixture byte for byte. The [JSON report](tests/https/baseline/arduino-rev1.json) retains the samples and public certificate fingerprints.
-
-All bytes outside `ota_0` matched the verified flash backup. Restoring `ota_0` recovered normal OBS boot, the original settings and TLS identity. Measure heap and TLS latency again when the configuration server runs in the full firmware.
+The Arduino ESP32 2.0.17 probe uses the [production SDK](#legacy-build-baseline), Mbed TLS 2.28.7 and `cacert_pem` / `cacert_len` for the listener leaf. Its `app_main` skips NVS initialization to keep PHY calibration in RAM. ESP-IDF 6.0.1 uses PSA Crypto and `servercert` / `servercert_len`.
 
 ### Shared credential backend on Classic
 
 On 2026-12-18, both probes used the [shared credential backend](src/utils/httpsCredentials.c) on the same Classic ESP32-D0WDQ6 v1.0. Both SDKs were configured for 160 MHz and served the same AP on channel 1. The host verified P-256 certificate attributes, confirmed that the device rejected three invalid RSA uploads, and matched each TLS leaf to `/cert`. Both SDKs served the same disposable RSA certificate byte for byte.
 
-| SDK | P-256 TCP + TLS median | RSA TCP + TLS median |
-| --- | ---: | ---: |
-| Arduino ESP32 2.0.17 | 2,448 ms | 2,823 ms |
-| ESP-IDF 6.0.1 | 1,007 ms | 1,581 ms |
+| SDK | Image bytes | P-256 TCP + TLS median | RSA TCP + TLS median |
+| --- | ---: | ---: | ---: |
+| Arduino ESP32 2.0.17 | 802,528 | 2,448 ms | 2,823 ms |
+| ESP-IDF 6.0.1 | 861,984 | 1,007 ms | 1,581 ms |
 
 The [report](tests/https/baseline/classic-shared-credentials.json) contains five fresh connections per identity, firmware hashes and public fingerprints. The Arduino probe took longer at the same configured CPU frequency. Repeat the comparison under the configuration server workload before setting latency and heap limits.
 
 After each probe boot, all 524,288 bytes outside `ota_0` matched the backup. Restoring the original application passed verification against the full 4 MiB backup in both runs.
 
+### Earlier probe measurements
+
+These runs predate the shared backend. Retain them for comparison with future memory measurements. The heap and stack columns give the lowest observed values across both identities.
+
+| Earlier run | P-256 key generation | Free internal heap | HTTPS task stack headroom |
+| --- | ---: | ---: | ---: |
+| [Arduino](tests/https/baseline/arduino-rev1.json) | 642 ms | 54,844 bytes | 6,504 bytes |
+| [ESP-IDF 6](tests/https/baseline/native-rev1.json) | 1.686 ms | 158,240 bytes | 6,956 bytes |
+
+Measure key generation separately from the full DER round-trip. In the earlier ESP-IDF 6 run, serialization, signing, parsing and verification took an additional 1.11 s.
+
 ## SPIFFS persistence tests
 
-These are planned tests for the integrated firmware. The RAM probes above leave SPIFFS unchanged. Use disposable storage with a verified backup. Compare fingerprints, public downloads and settings after each boot. Keep private keys and flash images off Git and CI artifacts.
+Run the following cases first with fake storage, then on a disposable board with a verified backup. The RAM probe’s unchanged-SPIFFS check applies only to that probe. For persistence tests verify the intended credential changes while preserving all unrelated files. Compare fingerprints, public downloads and settings after each boot. Keep private keys and flash images off Git and CI artifacts.
 
 | Scenario | Expected result |
 | --- | --- |
 | Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | DER files and TLS fingerprint remain identical. |
 | First boot without credentials | New P-256 pair in SPIFFS, separate from the RSA paths. Reboot preserves the leaf. A second device has a different key. |
 | Explicit regeneration or deletion | Regeneration changes the fingerprint. Deletion invalidates all saved generations. No retired identity returns after reboot. |
-| Power loss during each write or switch | Recover one complete pair or report an error if none exists. Never combine generations. |
-| Mount failure, short read, corrupt DER or full filesystem | Report the failure without formatting SPIFFS or overwriting a valid pair. Verify settings survive. |
+| Short write or reset after each staging, verification, activation and cleanup step | Recover one complete pair or report an error if none exists. Never combine generations. |
+| Mount failure, missing half of a pair, short read, oversized or corrupt DER, mismatched keys, full filesystem or failed generation | Report the failure without formatting SPIFFS or overwriting a valid pair. Verify settings survive. |
 | Downgrade and upgrade again | Test RSA-only and EC-provisioned devices. Legacy firmware must never read EC bytes as RSA. If it generates RSA, record the temporary fingerprint change. The new firmware must resume the committed EC identity unless explicitly retired. |
 
 ## Every pull request
@@ -308,7 +293,7 @@ These are planned tests for the integrated firmware. The RAM probes above leave 
 [CI](.github/workflows/ci.yml) builds Classic, Pro and both probes, checks native revision headers and partition limits, and runs [offline upload checks](#offline-upload-checks). Keep `platformio ci` independent of the checkout’s `tools/` directory via [the extra configuration](tools/upload-app-only.ini).
 
 - [ ] Check the separate flashApp image against ota_1.
-- [ ] Run host C++ tests with fake storage, clock and random sources. Cover missing files, truncated reads, oversized lengths, short writes, mismatched pairs, invalid DER and failed generation.
+- [ ] Run the [SPIFFS matrix](#spiffs-persistence-tests) in host C++ tests with injectable storage, clock and randomness. Include two different RSA pairs to test same-algorithm mismatches.
 - [ ] Test validity boundaries with no clock, build time, corrected GPS time, expiry and dates beyond 2030. Keep legacy acceptance rules separate from new certificate requirements.
 - [ ] Test the route and authentication policy as a table of method, path, listener, network trust, opt-in and login state. Include unknown paths and wrong methods.
 
@@ -316,7 +301,7 @@ These are planned tests for the integrated firmware. The RAM probes above leave 
 
 - [ ] Add ESP-IDF Unity tests for the actual crypto and storage backend. Generate, serialize, reload, sign and verify on the ESP32. Exercise the legacy RSA fixtures and the new EC format.
 - [ ] Use pytest with pytest-embedded for flashing, serial capture and resets on a dedicated board. Use a host connected to the test network for HTTPS requests. Keep hardware jobs separate from ordinary hosted CI.
-- [ ] Parse the public certificate independently with Python cryptography. Verify self-signature, curve, serial, SAN types, key usage and validity. Compare the peer certificate with the downloaded certificate and the fingerprint reported over serial.
+- [ ] Reuse the [probe client](tools/check_native_https.py) certificate checks against the integrated server. Use the configured AP address instead of the probe IP. Compare the peer leaf, public download and OLED fingerprint.
 - [ ] Trust the test certificate explicitly in a Python SSL context. Connect to the device IP with server name `obs.local`. Require success for the expected name and failure for a wrong name or unrelated trust anchor. Test the AP IP separately.
 - [ ] Run the route matrix over the network. Assert response status, redirect destination, authentication and absence of protected content on denied requests. Verify rejected writes leave settings unchanged.
 - [ ] Stream a known SD fixture in both directions and compare hashes. Interrupt uploads, disconnect slow clients and retry. Verify cleanup and continued access from a second client.
@@ -325,7 +310,7 @@ These are planned tests for the integrated firmware. The RAM probes above leave 
 ## Hardware release checklist
 
 - [ ] Record chip model and revision from the boot log or esptool. Require **ESP32-D0WDQ6 revision 1 without PSRAM**. Include Classic and Pro coverage and identify which board exercised the minimum chip.
-- [ ] Run the same workload on the baseline and candidate. Compare RSA and P-256 in the full firmware. Record firmware commit, toolchain, board, CPU frequency, clock state, sample count, client and network conditions.
+- [ ] Run the same workload on the baseline and candidate. Compare RSA and P-256 in the full firmware at matching CPU frequencies with 20 fresh connections per network. Include the 160 MHz probe configuration. Record firmware commit, toolchain, board, CPU frequency, clock state, sample count, client and network conditions.
 - [ ] Measure cold key generation time, reboot-to-ready time, handshake latency, minimum free internal heap, largest free internal block and task stack high-water marks. Include concurrent requests during a large transfer.
 - [ ] Repeat connections and server restarts after warm-up. Check for declining available memory, watchdog resets, task failures and stalled clients. Compare against agreed limits from the baseline.
 - [ ] Upgrade a legacy installation without erasing flash. Verify identity, settings, SD access and update capability. Test interrupted credential writes and recovery on the minimum chip.
