@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import http.client
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import ssl
@@ -15,7 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 
-def request(host, auth, method, path, *, leaf=None, body=None):
+def request(host, auth, method, path, *, leaf=None, body=None, expected_status=200):
     if leaf is None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
@@ -38,7 +39,7 @@ def request(host, auth, method, path, *, leaf=None, body=None):
         connection.request(method, path, body=body)
         response = connection.getresponse()
         payload = response.read()
-        if response.status != 200:
+        if response.status != expected_status:
             raise ValueError(f"{method} {path}: HTTP {response.status}")
         return elapsed_ms, actual_leaf, protocol, cipher, payload
     finally:
@@ -61,6 +62,21 @@ def verify_identity(host, auth, leaf, kind):
         correct_key = isinstance(public_key, rsa.RSAPublicKey) and public_key.key_size == 2048
     if not correct_key or cert.signature_hash_algorithm.name != "sha256":
         raise ValueError(f"Unexpected {kind} key or certificate signature algorithm")
+
+    if auth == "ECDSA":
+        extensions = cert.extensions
+        if cert.serial_number <= 0 or extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            raise ValueError("Invalid P-256 serial or CA flag")
+        usage = extensions.get_extension_for_class(x509.KeyUsage).value
+        if not usage.digital_signature or usage.key_cert_sign:
+            raise ValueError("Unexpected P-256 key usage")
+        if list(extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) != [
+            x509.oid.ExtendedKeyUsageOID.SERVER_AUTH
+        ]:
+            raise ValueError("Unexpected P-256 extended key usage")
+        san = extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        if list(san) != [x509.DNSName("obs.local"), x509.IPAddress(IPv4Address("192.168.4.1"))]:
+            raise ValueError("Unexpected P-256 subject alternative names")
 
     samples = []
     for _ in range(5):
@@ -93,6 +109,10 @@ def main():
     ec_report = verify_identity(args.host, "ECDSA", ec_leaf, "P-256")
 
     payload = len(rsa_cert).to_bytes(2, "big") + rsa_cert + rsa_key
+    for invalid in (payload[:-1], payload + b"\0",
+                    len(ec_leaf).to_bytes(2, "big") + ec_leaf + rsa_key):
+        request(args.host, "ECDSA", "POST", "/legacy", leaf=ec_leaf,
+                body=invalid, expected_status=400)
     request(args.host, "ECDSA", "POST", "/legacy", leaf=ec_leaf, body=payload)
     deadline = time.monotonic() + 10
     while True:
