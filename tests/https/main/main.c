@@ -17,13 +17,21 @@
 #include "freertos/task.h"
 #endif
 
+#ifdef OBS_TLS_PERSISTENCE_PROBE
+void run_persistence_test(void);
+#else
 void run_handshake_test(void);
+#endif
 
 #if ESP_IDF_VERSION_MAJOR < 6
-static void handshake_task(void *arg)
+static void probe_task(void *arg)
 {
     (void)arg;
+#ifdef OBS_TLS_PERSISTENCE_PROBE
+    run_persistence_test();
+#else
     run_handshake_test();
+#endif
     vTaskDelete(NULL);
 }
 #endif
@@ -58,10 +66,10 @@ void app_main(void)
 #if ESP_IDF_VERSION_MAJOR >= 6
     run_handshake_test();
 #else
-    // Use the prebuilt SDK without Arduino startup, which initializes NVS.
-    // Give crypto the same stack budget as the standalone IDF test.
-    if (xTaskCreate(handshake_task, "obs_tls_test", 8192, NULL, 5, NULL) != pdPASS) {
-        ESP_LOGE("obs_https_test", "Could not create handshake task");
+    // Let each probe decide whether to initialize NVS. Use the same crypto
+    // stack budget as the standalone IDF test.
+    if (xTaskCreate(probe_task, "obs_tls_test", 8192, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE("obs_https_test", "Could not create HTTPS probe task");
     }
 #endif
 }

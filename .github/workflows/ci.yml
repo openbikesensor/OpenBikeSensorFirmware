@@ -63,13 +63,15 @@ jobs:
           --sdkconfig tests/https/sdkconfig.https-idf \
           --factory-csv "$partition_tools/partitions_singleapp.csv" --negative-tests
 
-    - name: Build and verify the production SDK handshake probe
+    - name: Build and verify the production SDK probes
       run: |
-        pio run -d tests/https/arduino -e https-arduino
-        image_dir=tests/https/arduino/.pio/build/https-arduino
+        pio run -d tests/https/arduino -e https-arduino -e https-persistence
         generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table/gen_esp32part.py"
-        python tools/check_obs_partitions.py "$generator" \
-          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
+        for variant in https-arduino https-persistence; do
+          image_dir="tests/https/arduino/.pio/build/$variant"
+          python tools/check_obs_partitions.py "$generator" \
+            "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
+        done
 
     - name: Test application-only upload without a device
       run: |
