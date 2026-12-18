@@ -43,6 +43,10 @@ bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity) 
     result = provision(storage);
     if (result == Result::Ok) result = loadHttpsIdentity(storage, identity);
   }
+  if (result == Result::Retired) {
+    std::printf("obs_tls: identity retired, explicit recovery required\n");
+    return false;
+  }
   if (result == Result::MissingGeneration) {
     std::printf("obs_tls: EC files present without obs_tls/generation\n");
     return false;

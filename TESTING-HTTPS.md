@@ -331,6 +331,30 @@ The [host tests](tests/https/test_identity_store.cpp) inject errors before and a
 
 **Pro check, 2026-12-18.** A temporary serial probe required a disposable fixture marker before changing credentials. The fixture held two different P-256 pairs with generation 2 active, placeholder files at the RSA paths and a settings file. Two consecutive retirements succeeded. After cleanup only the fixture marker and settings remained. After reset the probe confirmed ordinary provisioning was blocked, explicitly recovered with a newly generated pair and rebooted again. The new key matched its certificate and differed from both original public keys. Extracted files matched across the last reset. After restoration, all 4 MiB matched the original backup before reset and OBS booted normally. This run exercised the store directly and did not simulate a physical power cut.
 
+### Retirement snapshots
+
+[Generate test images](tools/generate_https_recovery_fixtures.py) separately for each board. The generator works offline and creates private keys. Use a private temporary directory outside the repository. Install `cryptography` in the Python environment. The ESP-IDF 6 wrapper also needs `esp-idf-nvs-partition-gen` (tested with 0.4.0). Adjust the package paths for the installed SDK.
+
+```sh
+packages="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages"
+work=$(mktemp -d)
+python3 tools/generate_https_recovery_fixtures.py "$work/cases" \
+  --mkspiffs "$packages/tool-mkspiffs/mkspiffs_espressif32_arduino" \
+  --nvs-generator "$packages/framework-espidf/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py"
+```
+
+Use the serial `https-persistence` probe with a verified [full backup](#application-only-hardware-acceptance). On disposable data, follow `cases.json` in order. Each entry names the NVS and SPIFFS images and expected serial output. Use the verified OBS layout (NVS at `0x9000`, SPIFFS at `0x3d0000`). Change only partitions whose images differ. Boot once per case, then compare both partitions with the input images before advancing. Restore the original app, NVS and SPIFFS together and verify the full backup before resetting.
+
+| State at boot | Expected result |
+| --- | --- |
+| Two EC pairs and RSA, generation 2 | Slot 1 fingerprint |
+| Same files with generation zero, then each of six successive removals | Retired at all seven boundaries |
+| Empty formatted SPIFFS, then a valid RSA pair reintroduced by a simulated downgrade | Retired in both cases |
+| Truncated replacement key, complete key alone, complete unpublished pair | Retired in all three cases |
+| Same staged files with generation 1 | New slot 0 fingerprint |
+
+**Classic and Pro, 2026-12-18.** Both passed all 14 snapshots with the ESP-IDF 5.1.2 NVS generator. Both partitions remained byte-identical to their inputs after each boot. All 12 retired states per device reported `identity retired, explicit recovery required` without provisioning or selecting a certificate. The two positive controls returned their expected distinct fingerprints. Both full flash backups matched after restoration and both devices booted normally. These snapshots simulate completed storage operations at reset boundaries. Physical power cuts during flash writes remain a separate check.
+
 ## SPIFFS persistence tests
 
 When NVS lacks `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cpp) checks both EC slots before loading RSA or staging a new identity. Any EC file, even empty or oversized, yields `MissingGeneration`. The serial probe reports `EC files present without obs_tls/generation`. Preserve the files and recover from a matching SPIFFS and NVS backup. A complete unpublished pair alone cannot establish which generation was active.

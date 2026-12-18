@@ -27,9 +27,13 @@ Prioritize [browser compatibility](TESTING-HTTPS.md#browser-compatibility) over 
 
 - [x] [Retire both EC slots and RSA](TESTING-HTTPS.md#identity-retirement) before intentional deletion or factory reset. Test interrupted retirement and explicit recovery in fake storage. The store API is available without enabling configuration server writes.
 
-## Next commit — recovery checks
+## Recovery checks
 
-- [ ] Verify interrupted cleanup and replacement on disposable partition images. Cover the retired marker with recreated RSA files, formatting SPIFFS while retaining NVS and an interrupted recovery before activation. Keep physical power-cut tests separate.
+- [x] [Retirement snapshots](TESTING-HTTPS.md#retirement-snapshots) passed on Classic and Pro, including recreated RSA, formatted SPIFFS and interrupted replacement. Physical power cuts remain untested.
+
+## Next commit — provisioning probe
+
+- [ ] Exercise first provisioning after Wi-Fi startup with the actual AP address and the UTC validity policy. Check the IP SAN, DNS SAN, reboot fingerprint and preservation of existing credentials on both devices. Keep the configuration listener read-only.
 
 ## Finish the migration
 
