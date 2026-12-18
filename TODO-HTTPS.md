@@ -4,23 +4,23 @@ Keep PlatformIO for builds, uploads, tests and releases. Use ESP-IDF for new HTT
 
 Keep the TLS migration in [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). Use buildable commits with tests for each step. Start with the existing Arduino SDK and retain the ESP-IDF 6 probe for compatibility testing.
 
-## Verified baseline
+## Verified milestones
 
-- [Flash layout and recovery](TESTING-HTTPS.md#revision-1-application-only-test-run) passed on Classic. The legacy server passed 208 checks each on [Classic](TESTING-HTTPS.md#verified-classic-baseline) and [Pro](TESTING-HTTPS.md#verified-pro-baseline).
-- Both [Classic RAM probes](TESTING-HTTPS.md#shared-credential-backend-on-classic) use the [shared backend](src/utils/httpsCredentials.c) for P-256 generation, self-signing, DER reload and RSA pair checks. The production server still uses [the legacy implementation](src/utils/https.cpp). Persistence and renewal remain open.
+- The legacy server passed 208 checks each on [Classic](TESTING-HTTPS.md#verified-classic-baseline) and [Pro](TESTING-HTTPS.md#verified-pro-baseline). Both boards passed RAM handshakes with both SDKs. [Pro](TESTING-HTTPS.md#shared-credential-backend-on-pro) also passed the P-256 name and trust checks.
+- [Classic uploads](TESTING-HTTPS.md#revision-1-application-only-test-run) and the [Pro bootloader exception](TESTING-HTTPS.md#pro-upload-preflight) preserved protected regions. Pro passed [storage and rollback tests](TESTING-HTTPS.md#pro-device-persistence) and [persistent HTTPS](TESTING-HTTPS.md#persistent-https-probe) with RSA and P-256.
+- Production still uses [legacy HTTPS](src/utils/https.cpp). The new [store](src/utils/httpsIdentityStore.cpp) uses two SPIFFS slots for P-256 DER and NVS `obs_tls/generation` for activation. Reserve `/key.der` and `/cert.der` for RSA so legacy firmware can boot.
 
-## Next commit — SPIFFS storage and recovery
+## Next commit — handle lost activation metadata
 
-Use the existing SPIFFS partition for certificates and private keys. The legacy server calls `SSL_CTX_use_RSAPrivateKey_ASN1` for `/key.der`. Reserve `/key.der` and `/cert.der` for legacy RSA. Store new P-256 pairs as DER in separate files. Keep the [partition layout](src/sd-partition-table.csv) unchanged.
+- [ ] Add host regression tests for missing NVS metadata with EC files present, both with and without legacy RSA. Cover loss after a successful commit separately from an interrupted first write. See [recovery cases](TESTING-HTTPS.md#spiffs-persistence-tests).
+- [ ] Define how to recognize a committed identity after NVS loss. If activation cannot be established, report a recovery error and preserve all files. Prevent implicit RSA fallback, automatic key replacement and activation of staged or retired pairs.
+- [ ] Review Arduino startup paths that erase NVS. Coordinate factory reset, deletion, regeneration, existence checks and export across both stores. Test rollback and re-upgrade after each operation.
 
-- [x] Separate file access and identity selection from crypto. Use the [shared API](src/utils/httpsCredentials.h) with caller-owned buffers and explicit errors. Add [host tests with fake storage](TESTING-HTTPS.md#spiffs-persistence-tests) before connecting the server.
-- [x] Implement the [SPIFFS adapter](src/utils/httpsSpiffsStorage.cpp) with bounded reads, checked writes and close, and a single active-generation value in existing NVS. Build the [serial persistence probe](TESTING-HTTPS.md#spiffs-persistence-tests) with the production SDK.
-- [ ] Run the persistence probe on Classic and Pro. Verify bounded reads, write completion and reset recovery across SPIFFS writes and NVS activation before wiring in the native server.
-- [ ] On upgrade, reuse a valid legacy pair byte for byte. Generate EC on first provision or explicit regeneration. Prefer a committed EC pair on subsequent boots, including after a downgrade created an RSA pair.
-- [x] Bound reads and verify that each key matches its certificate in the storage-independent layer. Distinguish absent credentials from incomplete, oversized, invalid or unreadable data.
-- [ ] Verify on Classic and Pro that [startup](src/OpenBikeSensorFirmware.cpp) formats an erased partition for first boot and preserves data on other mount errors. Startup now checks every byte of the SPIFFS partition before formatting.
-- [x] Stage and reload both files in the inactive slot before committing a generation. Host tests cover interruptions and retry.
-- [ ] Update existence, deletion, regeneration and export together. Check the Arduino startup path that can erase NVS. Coordinate factory reset with NVS activation state and removal of the legacy RSA files. Ensure a retired key cannot become active again after a reset or downgrade. Document fingerprint changes and run the [rollback tests](TESTING-HTTPS.md#spiffs-persistence-tests).
+## Hardware checks before integration
+
+- [ ] Repeat Pro storage, startup, downgrade and persistent HTTPS tests on Classic revision 1. Include erased and corrupt SPIFFS images. Verify fingerprints against a saved value across boots.
+- [ ] Cut power during each file write and NVS activation on both boards. Check unrelated settings, recovery and retry. Simulated interrupted states alone do not cover flash recovery.
+- [ ] Investigate [heap use across listener restarts](TESTING-HTTPS.md#persistent-https-probe) before adding handlers. Measure after idle periods and tune stack, socket and timeout settings. Agree on limits and compare both SDKs at 160 MHz under the full workload.
 
 ## Certificate policy and device controls
 
@@ -28,21 +28,10 @@ Use the existing SPIFFS partition for certificates and private keys. The legacy 
 - [ ] Call the backend after Wi-Fi starts with the actual AP address and calculated dates. Check validity separately from key matching. Keep test fixture uploads exclusive to the probes.
 - [ ] Provide explicit regeneration, public-only export and OLED fingerprint comparison. Clear temporary key buffers, show failures and never silently enable HTTP on TLS failure. Measure generation time before deciding whether to keep a worker task.
 
-## Parallel checks
-
-- [x] Reproduce the [Pro OTA sequence zero](TESTING-HTTPS.md#pro-upload-preflight) from the backup and verify the bootloader's selection rule. Cover the observed records and ambiguous selections offline.
-- [x] Verify on Pro that the narrowed upload guard accepts the observed records and preserves protected regions. Restore OBS before the Pro persistence tests.
-- [ ] Agree on memory and latency limits for both boards. Repeat the [160 MHz comparison](TESTING-HTTPS.md#shared-credential-backend-on-classic) with the full server workload and investigate the slower Arduino handshakes.
-
-## Connection tests
-
-- [ ] Keep credential buffers alive until server shutdown. Verify the served leaf survives reboot and matches `/cert`.
-- [ ] Exercise two clients, idle connections, reconnects and repeated start/stop. Tune stacks, sockets, timeouts and heap use on revision 1 before porting handlers.
-- [ ] Automate the [remaining host and device checks](TESTING-HTTPS.md#every-pull-request), including hostname verification and interrupted transfers.
-
 ## Integrate with the existing firmware
 
 - [ ] Integrate native HTTPS into the PlatformIO `obs` and `obspro` environments using the framework configuration verified on hardware. Reproduce board defines, build number, embedded trust bundle, filesystem and [partition table](src/sd-partition-table.csv). Verify the existing updater and flashApp still work.
+- [ ] Keep DER buffers alive until the listener stops. Run the [integrated device checks](TESTING-HTTPS.md#automated-device-tests) for both identities, including hostname checks, concurrent clients and interrupted transfers.
 - [ ] Introduce thin request and response adapters for query parameters, forms, headers, authentication, streaming and error handling. Size the URI handler table for all routes.
 - [ ] Register shared handlers on native HTTP and HTTPS according to the baseline access rules. Give each listener a distinct control port. Apply authentication before protected operations.
 - [ ] Replace polling with native server tasks. Define ownership and synchronization for configuration, display, SD access and updates. Ensure slow clients cannot block unrelated device work.
