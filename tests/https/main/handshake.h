@@ -8,6 +8,8 @@
 extern "C" {
 #endif
 
+// Start Wi-Fi with NVS disabled and return the active AP address in network order.
+void start_test_ap(uint8_t ap_ipv4[4]);
 void run_handshake_test(void);
 
 #ifdef OBS_TLS_PERSISTENT_HTTPS

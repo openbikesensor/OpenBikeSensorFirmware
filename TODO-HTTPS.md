@@ -4,7 +4,7 @@ Keep [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398
 
 ## Current scope
 
-The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro serve only PIN-protected `GET /about` and `GET /cert` on port 443 using [read-only identity selection](src/utils/httpsIdentityStore.cpp). A positive generation selects P-256. Zero blocks identity selection after retirement. RSA is eligible only when both the marker and all EC files are absent. Both passed the [AP reboot check](TESTING-HTTPS.md#first-integration-check). P-256 persistence has been demonstrated on the [Pro probe](TESTING-HTTPS.md#persistent-https-probe).
+The legacy server remains the default. With `OBS_NATIVE_HTTPS`, Classic and Pro serve only PIN-protected `GET /about` and `GET /cert` on port 443 using [read-only identity selection](src/utils/httpsIdentityStore.cpp). A positive generation selects P-256. Zero blocks identity selection after retirement. RSA is eligible only when both the marker and all EC files are absent. Both passed the [AP reboot check](TESTING-HTTPS.md#first-integration-check). The [persistent probe](TESTING-HTTPS.md#persistent-https-probe) passed on both devices.
 
 ## Missing NVS activation
 
@@ -29,11 +29,15 @@ Prioritize [browser compatibility](TESTING-HTTPS.md#browser-compatibility) over 
 
 ## Recovery checks
 
-- [x] [Retirement snapshots](TESTING-HTTPS.md#retirement-snapshots) passed on Classic and Pro, including recreated RSA, formatted SPIFFS and interrupted replacement. Physical power cuts remain untested.
+- [x] [Retirement snapshots](TESTING-HTTPS.md#retirement-snapshots) passed on Classic and Pro, including recreated RSA, formatted SPIFFS and interrupted replacement. Physical power cuts are excluded from this migration.
 
-## Next commit — provisioning probe
+## Provisioning probe
 
-- [ ] Exercise first provisioning after Wi-Fi startup with the actual AP address and the UTC validity policy. Check the IP SAN, DNS SAN, reboot fingerprint and preservation of existing credentials on both devices. Keep the configuration listener read-only.
+- [x] Generate P-256 after Wi-Fi startup using the active AP address and offline UTC policy. Classic and Pro verified both SANs, distinct keys, stable reboot fingerprints and preservation of existing credentials.
+
+## Next commit — fingerprint comparison
+
+- [ ] Show the active certificate SHA-256 fingerprint on the OLED before users establish trust. Preserve access to the PIN and network details. Compare the display with the TLS peer, About and `/cert` for RSA and P-256 on both devices.
 
 ## Finish the migration
 

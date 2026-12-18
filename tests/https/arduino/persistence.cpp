@@ -1,7 +1,11 @@
 #include <cstdio>
 #include <cstdlib>
 
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+#include "esp_wifi.h"
+#else
 #include "bootloader_random.h"
+#endif
 #include "esp_spiffs.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
@@ -19,28 +23,32 @@ using Result = HttpsStoreResult;
 uint8_t key[2048];
 uint8_t cert[2048];
 
-Result provision(HttpsSpiffsStorage &storage) {
+Result provision(HttpsSpiffsStorage &storage, const uint8_t apIp[4]) {
   // The standalone probe has no synchronized clock.
   HttpsValidity validity;
   if (!makeHttpsValidity(nullptr, std::atoi(__DATE__ + 7), validity)) return Result::Invalid;
   obs_tls_ec_identity generated;
   obs_tls_ec_identity scratch;
-  const uint8_t testIp[] = {192, 168, 4, 1};
+#ifndef OBS_TLS_PERSISTENT_HTTPS
   bootloader_random_enable();
+#endif
   const int generatedResult = obs_tls_generate_ec(&generated, validity.notBefore,
-                                                   validity.notAfter, testIp);
+                                                   validity.notAfter, apIp);
+#ifndef OBS_TLS_PERSISTENT_HTTPS
   bootloader_random_disable();
+#endif
   const Result result = generatedResult == 0 ? commitHttpsIdentity(storage, generated, scratch)
                                              : Result::Invalid;
   obs_tls_clear_ec(&generated);
   return result;
 }
 
-bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity) {
+bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity,
+                   const uint8_t apIp[4]) {
   Result result = loadHttpsIdentity(storage, identity);
   if (result == Result::Absent) {
     std::printf("obs_tls: provisioning P-256\n");
-    result = provision(storage);
+    result = provision(storage, apIp);
     if (result == Result::Ok) result = loadHttpsIdentity(storage, identity);
   }
   if (result == Result::Retired) {
@@ -80,18 +88,27 @@ extern "C" void run_persistence_test() {
 
   HttpsSpiffsStorage storage;
   HttpsIdentityBuffers identity{key, sizeof(key), cert, sizeof(cert)};
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+  uint8_t apIp[4];
+  start_test_ap(apIp);
+#else
+  // The serial-only storage test never starts a radio.
+  const uint8_t apIp[] = {192, 168, 4, 1};
+#endif
   error = nvs_flash_init();
   bool loaded = false;
   if (error == ESP_OK) {
-    loaded = checkIdentity(storage, identity);
+    loaded = checkIdentity(storage, identity, apIp);
   } else {
     std::printf("obs_tls: NVS init failed (%s)\n", esp_err_to_name(error));
   }
   esp_vfs_spiffs_unregister(mount.partition_label);
 #ifdef OBS_TLS_PERSISTENT_HTTPS
-  if (loaded && nvs_flash_deinit() == ESP_OK) {
+  if (error == ESP_OK && nvs_flash_deinit() == ESP_OK && loaded) {
     serve_persisted_identity(key, identity.keyLength, cert, identity.certLength,
                              identity.type == HttpsIdentityType::Rsa ? "RSA" : "P-256");
+  } else {
+    ESP_ERROR_CHECK(esp_wifi_stop());
   }
 #else
   (void)loaded;

@@ -8,7 +8,7 @@ See the [roadmap](TODO-HTTPS.md) for priorities. Follow [After testing](#after-t
 | --- | --- | --- |
 | Legacy server across three networks | [208 passed](#verified-classic-baseline) | [208 passed](#verified-pro-baseline) |
 | RAM probes, Arduino and ESP-IDF 6 | [RSA and P-256 passed](#shared-credential-backend) | [RSA and P-256 passed](#shared-credential-backend) |
-| [Persistent HTTPS probe](#persistent-https-probe) | Pending | RSA reuse, P-256 reboot and two clients passed with NVS intact |
+| [Persistent HTTPS probe](#persistent-https-probe) | RSA reuse and P-256 provisioning passed | RSA reuse and P-256 provisioning passed |
 | [Missing NVS activation](#spiffs-persistence-tests) | Pending | 8 serial probe cases passed, matching backup recovered |
 | [Opt-in HTTPS server](#first-integration-check) | RSA and P-256 AP reboot checks passed | RSA and P-256 AP reboot checks passed. Station retest pending |
 
@@ -373,7 +373,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Isrc/utils \
 
 The fake storage exercises legacy byte preservation, same-algorithm mismatches, bounded reads, partial files, short writes, retry and interruptions before and after each storage mutation. It models matching identities with test bytes. The SDK probes exercise actual DER and key matching.
 
-SPIFFS holds two EC slots. After reopening and validating both staged files, the adapter activates the slot by committing `obs_tls/generation` in NVS. Fake storage treats this commit as atomic. Test physical power cuts separately and back up and restore both partitions together. See [SPIFFS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/spiffs.html) and [NVS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html#security-tampering-and-robustness).
+SPIFFS holds two EC slots. After reopening and validating both staged files, the adapter activates the slot by committing `obs_tls/generation` in NVS. Fake storage treats this commit as atomic. Back up and restore both partitions together. See [SPIFFS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/spiffs.html) and [NVS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_flash.html#security-tampering-and-robustness).
 
 Build the serial probe with `pio run -d tests/https/arduino -e https-persistence`. Use the [application-only upload procedure](#application-only-hardware-acceptance) through candidate boot with a verified full backup. This probe mounts an existing SPIFFS image without formatting. Use a disposable board with either a formatted filesystem and no credentials, or the legacy RSA fixture. At 115200 baud, record the SHA-256 certificate fingerprint printed by the probe. Require matching fingerprints across resets and compare the RSA fingerprint to the original fixture when testing an upgrade. Provisioning writes both SPIFFS and NVS. After boot, compare the affected files and namespaces rather than expecting byte-identical partitions. If the test replaced the device’s data, restore SPIFFS and NVS together from the matching backup. Follow [After testing](#after-testing).
 
@@ -401,13 +401,13 @@ On 2026-12-18 the Pro serial probe passed these checks on revision 1.1. The orig
 | Production startup | `obspro` preserved all 192 KiB of a corrupt, non-erased SPIFFS image. On erased flash it formatted the partition and wrote a readable `/cfg.obs`. |
 | Downgrade and re-upgrade | Legacy OBS generated matching RSA files and preserved the EC files. The reinstalled probe resumed the original EC fingerprint with the NVS generation intact. |
 
-Physical power cuts during SPIFFS writes and NVS activation remain untested.
+The migration test scope excludes physical power cuts. Use the host failure cases and partition snapshots for interrupted writes.
 
 ### Persistent HTTPS probe
 
-Build the combined SPIFFS and HTTPS probe with `pio run -d tests/https/arduino -e https-persistent-server`. Use a disposable SPIFFS image and the backup and data checks in [SPIFFS persistence tests](#spiffs-persistence-tests). The probe starts the same test AP as the RAM probe. It reads a saved identity or provisions P-256 if both credential stores are empty, then closes SPIFFS and deinitializes NVS before starting the listener. It keeps both DER buffers until the final listener shutdown.
+Build the combined SPIFFS and HTTPS probe with `pio run -d tests/https/arduino -e https-persistent-server`. Use a disposable SPIFFS image and the backup and data checks in [SPIFFS persistence tests](#spiffs-persistence-tests). The persistent probe uses the RAM probe’s SSID and password on the OBS subnet. The RAM probe still defaults to `192.168.4.1`. The persistent probe starts Wi-Fi before initializing NVS, configures `172.20.0.1` and reads the active interface address. Confirm the serial AP address precedes provisioning. With empty storage the probe generates P-256 using this address, Wi-Fi entropy and the [offline UTC window](#p-256-validity). Existing credentials take precedence. It unmounts SPIFFS and deinitializes NVS before starting the listener. It keeps both DER buffers until the final listener shutdown.
 
-Run the client before and after a board reset. Use `--persisted RSA` for a disposable legacy RSA pair.
+Connect to the test AP and run the client before and after a board reset. Use `--persisted RSA` for a disposable legacy RSA pair. Override the expected IPv4 address with `--host` if the test subnet changes. For P-256, require the exact IP and `obs.local` SANs, successful name validation for both, and rejection of an incorrect name. The client connects by IP, so this does not exercise DNS resolution. Compare the reported UTC dates to the firmware build year on first provisioning.
 
 ```sh
 python3 tools/check_native_https.py --persisted P-256
@@ -415,7 +415,9 @@ python3 tools/check_native_https.py --persisted P-256
 
 Save each JSON report separately. The client pins the first leaf of each run independently. Compare both SHA-256 values with each other, the serial output and the original certificate DER. The client matches the peer to `/cert`, opens a second connection while the first is idle, checks that the first connection still works, and verifies three listener restarts. Confirm the restart count in the serial log. Follow [After testing](#after-testing).
 
-On the Pro ESP32 revision 1.1, the 837,504-byte production SDK probe provisioned P-256 on the first boot and presented the same TLS leaf after a board reset. The leaf matched the SPIFFS certificate and `/cert`. The two RSA boots presented the disposable input certificate byte-for-byte, and SPIFFS and NVS matched their pre-boot images. On all four boots, a TLS client remained connected while a second client opened a connection and fetched `/cert`. The idle client then completed its request on the original socket. Serial confirmed all twelve listener restarts, with the same leaf after each restart.
+**OBS subnet, 2026-12-18.** With the 838,960-byte probe, Classic and Pro each reused the installed RSA pair twice. On disposable SPIFFS with only a settings fixture, both reported the active AP address before generating P-256. The public keys differed between devices. The UTC validity window ran from January 1, 2025 through January 1, 2035 at midnight UTC. Both devices passed name verification for `obs.local` and `172.20.0.1` and rejected `other.invalid`. The P-256 leaf matched the key in SPIFFS, serial fingerprint, TLS peer and download across reboots. Settings were preserved. Reusing either identity left SPIFFS and NVS byte-identical. All eight runs passed the two-client checks and three listener restarts per run. Both complete flash images matched their backups after restoration and both devices booted normally.
+
+**Earlier SDK subnet check.** On the Pro ESP32 revision 1.1, the 837,504-byte production SDK probe provisioned P-256 on the first boot and presented the same TLS leaf after a board reset. The leaf matched the SPIFFS certificate and `/cert`. The two RSA boots presented the disposable input certificate byte-for-byte, and SPIFFS and NVS matched their pre-boot images. On all four boots, a TLS client remained connected while a second client opened a connection and fetched `/cert`. The idle client then completed its request on the original socket. Serial confirmed all twelve listener restarts, with the same leaf after each restart.
 
 The minimum free internal heap was 18,636 bytes in the P-256 runs and 10,052 bytes in the RSA runs. Between the first and third listener stops on each boot, free internal heap immediately after shutdown fell by 440–460 bytes. Three cycles cannot establish a leak. After restoration, the complete 4 MiB flash matched the original backup and serial confirmed the original firmware boot.
 
@@ -475,6 +477,6 @@ Test the integrated P-256 server in Safari on iOS, Chrome on Android and Firefox
 Run these checks on the integrated firmware before release. Include Classic **ESP32-D0WDQ6 revision 1 without PSRAM** and Pro. Record the commit, toolchain, board, CPU frequency, clock and network conditions.
 
 - [ ] Repeat the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection, OLED fingerprint and [browser compatibility](#browser-compatibility).
-- [ ] Complete the [persistence matrix](#spiffs-persistence-tests), including power loss during SPIFFS writes and NVS activation. Cover Classic startup on erased and corrupt storage, downgrade and re-upgrade. Verify settings and identity recovery.
+- [ ] Complete the [persistence matrix](#spiffs-persistence-tests), including the [retirement snapshots](#retirement-snapshots). Cover Classic startup on erased and corrupt storage, downgrade and re-upgrade. Verify settings and identity recovery.
 - [ ] Measure cold generation, boot time and TLS latency. With two clients, repeat listener restarts and large transfers. Record internal heap, largest free block and stack headroom after warm-up, immediately after shutdown and after a fixed idle delay. Investigate sustained losses against the [Pro observations](#persistent-https-probe).
 - [ ] Interrupt and retry SD transfers, compare hashes and check cleanup. Verify clean installation and upgrade without erasing existing data on a recoverable board. Check that `flashApp` fits `ota_1` and both update paths work.

@@ -166,11 +166,12 @@ static void stop_server(httpd_handle_t server)
 #endif
 }
 
-static void start_ap(void)
+void start_test_ap(uint8_t ap_ipv4[4])
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    if (esp_netif_create_default_wifi_ap() == NULL) {
+    esp_netif_t *ap = esp_netif_create_default_wifi_ap();
+    if (ap == NULL) {
         ESP_ERROR_CHECK(ESP_FAIL);
     }
 
@@ -189,13 +190,32 @@ static void start_ap(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &config));
     ESP_ERROR_CHECK(esp_wifi_start());
+    for (int i = 0; i < 100 && !esp_netif_is_netif_up(ap); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(20) + 1);
+    }
+    if (!esp_netif_is_netif_up(ap)) ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
+
+    esp_netif_ip_info_t info;
+#ifdef OBS_TLS_PERSISTENT_HTTPS
+    // Exercise the production OBS subnet instead of the SDK default.
+    ESP_ERROR_CHECK(esp_netif_dhcps_stop(ap));
+    info.ip.addr = ESP_IP4TOADDR(172, 20, 0, 1);
+    info.gw = info.ip;
+    info.netmask.addr = ESP_IP4TOADDR(255, 255, 255, 0);
+    ESP_ERROR_CHECK(esp_netif_set_ip_info(ap, &info));
+    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap));
+#endif
+    ESP_ERROR_CHECK(esp_netif_get_ip_info(ap, &info));
+    if (info.ip.addr == 0) ESP_ERROR_CHECK(ESP_ERR_INVALID_STATE);
+    memcpy(ap_ipv4, &info.ip.addr, 4);
+    printf("obs_tls: AP address " IPSTR "\n", IP2STR(&info.ip));
 }
 
 void run_handshake_test(void)
 {
-    start_ap();
+    uint8_t ap_ipv4[4];
+    start_test_ap(ap_ipv4);
     test_task = xTaskGetCurrentTaskHandle();
-    const uint8_t ap_ipv4[] = {192, 168, 4, 1};
     const int64_t start = esp_timer_get_time();
     int ret = obs_tls_generate_ec(&ec_der, "20250101000000", "20350101000000", ap_ipv4);
     printf("obs_tls: P-256 generation and DER round-trip: %lld us\n", esp_timer_get_time() - start);
@@ -232,7 +252,6 @@ void serve_persisted_identity(const uint8_t *key, size_t key_len, const uint8_t 
     identity_t identity = {
         .key = key, .key_len = key_len, .cert = cert, .cert_len = cert_len, .name = name,
     };
-    start_ap();
     test_task = xTaskGetCurrentTaskHandle();
     bool restart;
     do {

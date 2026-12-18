@@ -77,7 +77,7 @@ def verify_identity(host, auth, leaf, kind):
         ]:
             raise ValueError("Unexpected P-256 extended key usage")
         san = extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        if list(san) != [x509.DNSName("obs.local"), x509.IPAddress(IPv4Address("192.168.4.1"))]:
+        if list(san) != [x509.DNSName("obs.local"), x509.IPAddress(IPv4Address(host))]:
             raise ValueError("Unexpected P-256 subject alternative names")
 
     samples = []
@@ -92,6 +92,8 @@ def verify_identity(host, auth, leaf, kind):
         raise ValueError(f"{kind} /cert differs from the TLS peer certificate")
     return {
         "leaf_sha256": hashlib.sha256(leaf).hexdigest(),
+        "not_before_utc": cert.not_valid_before_utc.isoformat(),
+        "not_after_utc": cert.not_valid_after_utc.isoformat(),
         "protocol": protocol,
         "cipher": cipher,
         "tcp_tls_samples_ms": samples,
@@ -99,7 +101,7 @@ def verify_identity(host, auth, leaf, kind):
     }
 
 
-def verify_server_names(host, leaf, unrelated_leaf):
+def verify_server_names(host, leaf, unrelated_leaf=None):
     def connect(server_name, trusted_leaf):
         context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(trusted_leaf))
         context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -110,8 +112,11 @@ def verify_server_names(host, leaf, unrelated_leaf):
                     raise ValueError(f"{server_name} presented a different certificate")
 
     connect("obs.local", leaf)
-    connect("192.168.4.1", leaf)
-    for server_name, trusted_leaf in (("other.invalid", leaf), ("obs.local", unrelated_leaf)):
+    connect(host, leaf)
+    rejected = [("other.invalid", leaf)]
+    if unrelated_leaf is not None:
+        rejected.append(("obs.local", unrelated_leaf))
+    for server_name, trusted_leaf in rejected:
         try:
             connect(server_name, trusted_leaf)
         except ssl.SSLCertVerificationError:
@@ -119,9 +124,9 @@ def verify_server_names(host, leaf, unrelated_leaf):
         raise ValueError(f"Unexpected certificate acceptance for {server_name}")
     return {
         "dns": "obs.local",
-        "ip": "192.168.4.1",
+        "ip": host,
         "wrong_name_rejected": True,
-        "unrelated_leaf_rejected": True,
+        "unrelated_leaf_rejected": True if unrelated_leaf is not None else None,
     }
 
 
@@ -129,6 +134,8 @@ def verify_persisted(host, kind):
     auth = "ECDSA" if kind == "P-256" else "RSA"
     _, leaf, _, _, _ = request(host, auth, "GET", "/cert")
     report = verify_identity(host, auth, leaf, kind)
+    if kind == "P-256":
+        report["server_name_verification"] = verify_server_names(host, leaf)
 
     context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(leaf))
     context.check_hostname = False
@@ -173,10 +180,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path, nargs="?", help="directory with the disposable RSA pair")
     parser.add_argument("--persisted", choices=("P-256", "RSA"), help="test the persistent listener")
-    parser.add_argument("--host", default="192.168.4.1")
+    parser.add_argument("--host", help="AP IPv4 address to connect to and verify in the P-256 SAN")
     args = parser.parse_args()
     if bool(args.fixture) == bool(args.persisted):
         parser.error("Provide either an RSA fixture or --persisted")
+    if args.host is None:
+        args.host = "172.20.0.1" if args.persisted else "192.168.4.1"
     if args.persisted:
         print(json.dumps(verify_persisted(args.host, args.persisted), indent=2))
         return
