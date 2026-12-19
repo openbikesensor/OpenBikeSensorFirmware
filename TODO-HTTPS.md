@@ -6,13 +6,10 @@ Keep [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398
 
 Classic and Pro use the native ESP-IDF listeners by default. Build both with `pio run -e obs -e obspro`. The [test guide](TESTING-HTTPS.md#integrated-server) covers the hardware runs, remaining release checks and recovery. No physical power interruptions are part of this migration.
 
-## Resume after the interrupted Classic update on 2026-12-19
+## Classic update follow-up on 2026-12-19
 
-**Check the Classic before another update.** Both multipart uploads were acknowledged at 08:12 CET. The last observed log ended before confirmation of the application reboot. The temporary host directory with the flash snapshots and logs was gone when work resumed. The Pro had already passed a full 4 MiB comparison and normal boot.
-
-- [ ] Identify the Classic again. Four USB serial ports were present after the interruption. Preserve the current flash and SD contents in private, persistent storage before changing anything. Check the running application, helper, OTA selection and whether disposable Wi-Fi, PIN and TLS settings remain. Verify the original NVS and SPIFFS against a matching device backup if available.
-- [ ] Recover the original Classic SD file. It was moved from `/sdflash/app.bin` to `/ob7da30.tmp` and verified there byte for byte before the upload. It is 2,494,992 bytes with SHA-256 `f00775a186e838a20368e133bb18b0d5172b5c0dd83ed948af95b5268ab5ca3b`. Preserve any existing target separately. Restore the verified original to its old path once the board boots from `ota_0`, then verify it again.
-- [ ] Complete the [update and browser checks](TESTING-HTTPS.md#hardware-release-checklist). Keep both update paths open until boot selection, both installed images, configuration and TLS identity have been verified.
+- [x] Verify [Classic operation after the interrupted test](TESTING-HTTPS.md#classic-update-follow-up). Confirm the application, helper, boot slot, TLS identity, authentication and both SD images. Leave the current build in `/sdflash/app.bin` and the verified earlier image in `/ob7da30.tmp`. A full rollback was excluded from this follow-up.
+- [ ] Verify the URL update path in a separate run. The interrupted run confirmed both multipart responses. Its final log was lost.
 
 ## Missing NVS activation
 

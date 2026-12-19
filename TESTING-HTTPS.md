@@ -546,6 +546,16 @@ Test the integrated P-256 server in Safari on iOS, Chrome on Android and Firefox
 - Record first use without configured trust. A self-signed leaf can trigger a trust warning. Where supported, configure trust after verifying the OLED fingerprint and retry with full validation. Require correct names and dates. A warning bypass does not count as successful validation.
 - After intentional RSA replacement, verify that the old pin fails and the new fingerprint matches the TLS peer, OLED, About and `/cert`. Repeat after reboot.
 
+## Classic update follow-up
+
+Both multipart uploads returned success on 2026-12-19. The test log was interrupted before the reboot check. On reconnection, a fresh 4 MiB flash backup verified against the device. OTA metadata selected `ota_0` and About reported the running partition as `app`. The 2,279,280-byte application matched the local build byte for byte. The 256,912-byte flashApp identified itself as v0.3.111. Both embedded SHA-256 digests verified.
+
+The saved configuration contained no temporary station network. The RSA certificate in SPIFFS matched the serial OLED output, TLS peer, About and PEM download. Six HTTPS checks passed, including denial of missing and incorrect credentials on About and the certificate route. The earlier host backup was lost, so the original settings and NVS could not be compared byte for byte.
+
+Both SD images were downloaded and saved privately. The active update file `/sdflash/app.bin` matched the running build. The earlier 2,494,992-byte image remained at `/ob7da30.tmp` with SHA-256 `f00775a186e838a20368e133bb18b0d5172b5c0dd83ed948af95b5268ab5ca3b`. Neither staging file (`obsnew.tmp`, `obsold.tmp`) was present. The follow-up used the installed firmware and left both SD files in place.
+
+The final normal boot loaded the configuration and set the clock from GPS. No restart or configuration server startup occurred during 35 seconds of observation. GPS logged three ACK overruns and a failed send of `0x2406`. This check did not verify a position fix or a recorded ride.
+
 ## Hardware release checklist
 
 Run these checks on the integrated firmware before release. Include Classic **ESP32-D0WDQ6 revision 1 without PSRAM** and Pro. Record the commit, toolchain, board, CPU frequency, clock and network conditions.
@@ -555,6 +565,7 @@ Run these checks on the integrated firmware before release. Include Classic **ES
 - [x] Measure cold generation, boot time and TLS latency. Repeat simultaneous requests before and after SD operations and sample memory after a fixed delay.
 - [x] Interrupt and retry the Classic SD transfer, compare hashes and check partial upload cleanup on both devices. Verify both installed helpers fit `ota_1`.
 - [x] Compare [memory](#listener-shutdown-measurements) immediately after listener shutdown and five seconds later across repeated starts.
-- [ ] Verify successful updates through both multipart and URL paths on a recoverable device.
+- [x] Check [multipart responses and subsequent Classic operation](#classic-update-follow-up).
+- [ ] Verify successful helper and application updates by URL on a recoverable device, including reboot and configuration checks.
 - [ ] Inspect the OLED physically, including PIN, fingerprint and recovery prompt. Verify the short tap and the deliberate six-second hold with a disposable invalid store.
 - [ ] Complete [browser tests](#browser-compatibility) on iOS Safari and Android Chrome. Check desktop Firefox over station Wi-Fi and after certificate replacement.
