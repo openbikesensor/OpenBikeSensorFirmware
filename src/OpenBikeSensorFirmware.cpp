@@ -404,9 +404,8 @@ void setup() {
 }
 
 void serverLoop() {
-#ifdef OBS_NATIVE_HTTPS
+  processCertificateAction();
   std::lock_guard<std::mutex> lock(configServerMutex());
-#endif
   gps.handle();
   configServerHandle();
   sensorManager->pollDistancesAlternating();
@@ -416,10 +415,8 @@ void serverLoop() {
 void handleButtonInServerMode() {
   button.handle();
   const bool released = button.gotPressed();
-#ifdef OBS_NATIVE_HTTPS
   if (released && button.getPreviousStateMillis() < LONG_BUTTON_PRESS_TIME_MS &&
       toggleCertificateDisplay()) return;
-#endif
   if (!configServerWasConnectedViaHttp()) {
     if (released) {
       obsDisplay->showTextOnGrid(0, 3, "Press the button for");

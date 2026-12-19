@@ -31,13 +31,12 @@
 // https://docs.platformio.org/en/latest/platforms/espressif32.html#embedding-binary-data
 extern const uint8_t x509_crt_bundle_start[] asm("_binary_src_truststore_x509_crt_bundle_start");
 
-static const String FLASH_APP_FILENAME("/sdflash/app.bin");
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
 static const size_t APP_PARTITION_SIZE = 0x380000; // read from part?
 static const int SHA256_HASH_LEN = 32;
 
-// todo: error handling
-void Firmware::downloadToSd(String url, String filename, bool unsafe) {
+bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
+  bool success = false;
   WiFiClientSecure client;
   if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
   else client.setInsecure();
@@ -52,12 +51,15 @@ void Firmware::downloadToSd(String url, String filename, bool unsafe) {
     log_i("Will access Stream:, free heap %dkb", ESP.getFreeHeap() / 1024);
     if (status == 200) {
       File newFile = SD.open(filename, FILE_WRITE);
-      int written = http.writeToStream(&newFile);
+      const int expected = http.getSize();
+      const int written = newFile ? http.writeToStream(&newFile) : -1;
+      success = written > 0 && (expected < 0 || written == expected);
       newFile.close();
       log_i("Got %d bytes", written);
     }
   }
   http.end();
+  return success;
 }
 
 bool Firmware::downloadToFlash(String url,
@@ -149,43 +151,35 @@ String Firmware::getFlashAppVersion() {
   return version;
 }
 
-static void calculateSha256(File &f, uint8_t *shaResult, int32_t bytes) {
+static bool calculateSha256(File &f, uint8_t *shaResult, size_t remaining) {
   mbedtls_md_context_t ctx;
-  mbedtls_md_type_t md_type = MBEDTLS_MD_SHA256;
   mbedtls_md_init(&ctx);
-  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(md_type), 0);
-  mbedtls_md_starts(&ctx);
-
-  const uint16_t bufferSize = 8192;
-  uint8_t *buffer = static_cast<uint8_t *>(malloc(bufferSize));
-  uint32_t toRead = bufferSize;
-  uint32_t read;
-  uint32_t readFromFile = 0;
-  while ((read = f.read(buffer, toRead)) > 0) {
-    mbedtls_md_update(&ctx, buffer, read);
-    readFromFile += read;
-    if (readFromFile + toRead > bytes) {
-      toRead = bytes - readFromFile;
-    }
+  bool ok = mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0 &&
+            mbedtls_md_starts(&ctx) == 0;
+  uint8_t buffer[1024];
+  while (ok && remaining) {
+    const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    ok = f.read(buffer, count) == count && mbedtls_md_update(&ctx, buffer, count) == 0;
+    remaining -= count;
   }
-  free(buffer);
-  mbedtls_md_finish(&ctx, shaResult);
+  ok = ok && mbedtls_md_finish(&ctx, shaResult) == 0;
   mbedtls_md_free(&ctx);
+  return ok;
 }
 
-String Firmware::checkSdFirmware() {
+String Firmware::checkSdFirmware(const char *filename) {
   String error;
-  File f = SD.open(FLASH_APP_FILENAME, FILE_READ);
+  File f = SD.open(filename, FILE_READ);
   if (!f) {
-    error = "Failed to find '" + FLASH_APP_FILENAME + "' on sd card.";
+    error = String("Failed to find '") + filename + "' on sd card.";
     return error;
   }
-  const int32_t fileSize = f.size();
-  if (fileSize > APP_PARTITION_SIZE) {
-    error = "Firmware to flash is to large. ";
+  const size_t fileSize = f.size();
+  if (fileSize <= SHA256_HASH_LEN || fileSize > APP_PARTITION_SIZE) {
+    error = "Invalid firmware size.";
   } else {
     uint8_t shaResult[SHA256_HASH_LEN];
-    calculateSha256(f, shaResult, fileSize - SHA256_HASH_LEN);
+    if (!calculateSha256(f, shaResult, fileSize - SHA256_HASH_LEN)) return "Read failed.";
 
     for (int i = 0; i < SHA256_HASH_LEN; i++) {
       int c = f.read();
