@@ -37,30 +37,39 @@ static const size_t APP_PARTITION_SIZE = 0x380000; // read from part?
 static const int SHA256_HASH_LEN = 32;
 
 bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
-  bool success = false;
-  WiFiClientSecure client;
-  if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
-  else client.setInsecure();
-  HTTPClient http;
-  http.setUserAgent(mUserAgent);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (attempt) {
+      delay(500);
+      const uint32_t started = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - started < 10000) delay(100);
+    }
 
-  if (http.begin(client, url)) {
-    int status = http.GET();
-    log_i("Opening %s got %d.", url.c_str(), status);
-    log_i("http size: %d. ", http.getSize());
-    log_i("Will access Stream:, free heap %dkb", ESP.getFreeHeap() / 1024);
-    if (status == 200) {
-      File newFile = SD.open(filename, FILE_WRITE);
+    WiFiClientSecure client;
+    if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
+    else client.setInsecure();
+    HTTPClient http;
+    http.setUserAgent(mUserAgent);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setReuse(false);
+
+    if (!http.begin(client, url)) return false;
+    const int status = http.GET();
+    log_i("Firmware download attempt %d got HTTP result %d", attempt + 1, status);
+    if (status > 0 && status != HTTP_CODE_OK) return false;
+    if (status == HTTP_CODE_OK) {
       const int expected = http.getSize();
-      const int written = newFile ? http.writeToStream(&newFile) : -1;
-      success = written > 0 && (expected < 0 || written == expected);
+      if (expected == 0 || expected > int(APP_PARTITION_SIZE)) return false;
+      File newFile = SD.open(filename, FILE_WRITE);
+      if (!newFile) return false;
+      const int written = http.writeToStream(&newFile);
       newFile.close();
-      log_i("Got %d bytes", written);
+      log_i("Firmware download wrote %d bytes, expected %d", written, expected);
+      if (written > 0 && (expected < 0 || written == expected)) return true;
+      // Start over with a new HTTP connection and an empty staging file.
+      if (!SD.remove(filename)) return false;
     }
   }
-  http.end();
-  return success;
+  return false;
 }
 
 bool Firmware::downloadToFlash(String url,

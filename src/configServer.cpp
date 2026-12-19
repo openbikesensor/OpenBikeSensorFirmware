@@ -76,6 +76,13 @@ static CertificateAction pendingAction;
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
+struct FirmwareDownload {
+  String url;
+  bool unsafe;
+  bool flashApp;
+};
+static FirmwareDownload pendingFirmwareDownload;
+static String firmwareDownloadStatus;
 static String OBS_ID;
 static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
@@ -138,12 +145,13 @@ static const char* const footer = "</form></body></html>";
 // #########################################
 
 static const char* const xhrUpload =
+  "</form><form id='upload-form' action='{method}' method='POST' enctype='multipart/form-data'>"
   "<input type='file' name='upload' id='file' accept='{accept}'>"
   "<label id='file-input' for='file'>Choose file...</label>"
   "<input id='btn' type='submit' class=btn value='Upload'>"
   "<br><br>"
   "<div id='prg'></div>"
-  "<br><div id='prgbar'><div id='bar'></div></div><br>" // </form>"
+  "<br><div id='prgbar'><div id='bar'></div></div><br>"
   "<script>"
   ""
   "function hide(x) { x.style.display = 'none'; }"
@@ -161,12 +169,12 @@ static const char* const xhrUpload =
   "document.getElementById('file-input').innerHTML = fileName;"
   "});"
   ""
-  "document.getElementById('btn').addEventListener('click', function(e){"
+  "const form = document.getElementById('upload-form');"
+  "form.addEventListener('submit', function(e){"
   "e.preventDefault();"
   "if (fileName == '') { alert('No file chosen'); return; }"
   "console.log('Start upload...');"
   ""
-  "var form = document.getElementsByTagName('form')[0];"
   "var data = new FormData(form);"
   "console.log(data);"
   //https://developer.mozilla.org/en-US/docs/Web/API/FormData/values
@@ -178,7 +186,7 @@ static const char* const xhrUpload =
   "show(document.getElementById('prg'));"
   ""
   "var xhr = new XMLHttpRequest();"
-  "xhr.open( 'POST', '{method}', true );"
+  "xhr.open(form.method, form.action, true);"
   "xhr.onreadystatechange = function(s) {"
   "console.log(xhr.responseText);"
   "if (xhr.readyState == 4 && xhr.status == 200) {"
@@ -198,7 +206,7 @@ static const char* const xhrUpload =
   "}"
   "}, false);"
   "xhr.send( data );"
-  "});" // btn click
+  "});"
   ""
   "</script>";
 
@@ -322,6 +330,16 @@ static const char* const updateSdIndex =
   "<input type='hidden' name='downloadUrl' id='downloadUrl' value=''/>\n"
   "<input type='hidden' name='unsafe' id='unsafe' value='0'/>\n"
   "<input type='submit' name='version' id='version' class=btn value='Update' />\n"
+  "<script>"
+  "const updateButton = document.getElementById('version');"
+  "updateButton.form.addEventListener('submit', function() {"
+  "  updateButton.value = 'Starting download...';"
+  "  updateButton.disabled = true;"
+  "});"
+  "window.addEventListener('pageshow', function(event) {"
+  "  if (event.persisted && availableReleases) selectFirmware();"
+  "});"
+  "</script>"
   "If the upgrade via the button above does not work<br/><a id=\"directlink\" href=\"\">download firmware.bin</a><br/> and upload manually below.\n"
   "<h3>File Upload</h3>";
 
@@ -483,6 +501,7 @@ static void handleConfigSave(Request * req, Response * res);
 static void handleFirmwareUpdateSd(Request * req, Response * res);
 static void handleFirmwareUpdateSdAction(Request * req, Response * res);
 static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res);
+static void handleFirmwareDownloadStatus(Request *, Response * res);
 static void handleFlashUpdate(Request * req, Response * res);
 static void handleFlashFileUpdateAction(Request * req, Response * res);
 static void handleFlashUpdateUrlAction(Request * req, Response * res);
@@ -614,6 +633,7 @@ static const Route routes[] = {
   {"/updatesd", HTTP_GET, handleFirmwareUpdateSd},
   {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction},
   {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction},
+  {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
   {"/delete", HTTP_GET, handleDelete},
   {"/delete", HTTP_POST, handleDeleteAction},
   {"/privacy_action", HTTP_POST, handlePrivacyAction},
@@ -1825,24 +1845,46 @@ void updateProgress(size_t pos, size_t all) {
   obsDisplay->drawProgressBar(4, pos, all);
 }
 
-static void handleFlashUpdateUrlAction(Request * req, Response * res) {
-  const auto &params = req->fields;
-  const auto url = getParameter(params, "downloadUrl");
-  const auto unsafe = getParameter(params,"unsafe");
-
-  log_i("Flash App Url is '%s'", url.c_str());
-
-  Firmware f(String("OBS/") + String(OBSVersion));
-  sensorManager->detachInterrupts();
-  if (f.downloadToFlash(url, updateProgress, unsafe[0] == '1')) {
-    obsDisplay->showTextOnGrid(0, 3, "Success!");
-    sendRedirect(res, "/updatesd");
-  } else {
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, f.getLastMessage());
-    sendRedirect(res, "/about");
+static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
+  auto url = getParameter(req->fields, "downloadUrl");
+  if (url.isEmpty()) {
+    res->setStatusCode(400);
+    sendPlainText(res, "Missing firmware download URL.");
+    return;
   }
-  sensorManager->attachInterrupts();
+  res->setStatusCode(202);
+  res->setStatusText("Accepted");
+  sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
+<p id="status" role="status">Downloading firmware. The web interface will reconnect when the update finishes.</p>
+<p><a href="/about">About</a> · <a href="/updatesd">Update Firmware</a></p>
+<script>
+function checkStatus() {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', '/updateStatus');
+  xhr.timeout = 4000;
+  xhr.onloadend = function() {
+    if (xhr.status === 200) document.getElementById('status').textContent = xhr.responseText;
+    else setTimeout(checkStatus, 2000);
+  };
+  xhr.send();
+}
+setTimeout(checkStatus, 2000);
+</script>)HTML");
+  if (res->finalize() == ESP_OK) {
+    touchConfigServerHttp();
+    pendingFirmwareDownload = {std::move(url), getParameter(req->fields, "unsafe") == "1", flashApp};
+  }
+}
+
+static void handleFirmwareDownloadStatus(Request *, Response *res) {
+  res->setHeader("Cache-Control", "no-store");
+  sendPlainText(res, firmwareDownloadStatus.isEmpty()
+                     ? "The device is online. Open About to check the running firmware version."
+                     : firmwareDownloadStatus);
+}
+
+static void handleFlashUpdateUrlAction(Request *req, Response *res) {
+  queueFirmwareDownload(req, res, true);
 }
 
 static void handleFlashFileUpdateAction(Request *req, Response *res) {
@@ -2244,30 +2286,7 @@ static String activateSdFirmware(bool received) {
 }
 
 static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
-  const auto &params = req->fields;
-  const auto url = getParameter(params, "downloadUrl");
-  const auto unsafe = getParameter(params, "unsafe");
-
-  log_i("OBS Firmware URL is '%s'", url.c_str());
-
-  if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
-    sendRedirect(res, "/");
-    return;
-  }
-  // TODO: Progress bar display && http!
-  Firmware f(String("OBS/") + String(OBSVersion));
-  const String firmwareError = activateSdFirmware(f.downloadToSd(url, stagedFirmware, unsafe[0] == '1'));
-  if (firmwareError.isEmpty()) {
-    obsDisplay->showTextOnGrid(0, 3, "Success...");
-    sendRedirect(res, "/reboot");
-  } else {
-    log_e("Abort update action %s.", firmwareError.c_str());
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, firmwareError);
-    sendRedirect(res, "/");
-  }
+  queueFirmwareDownload(req, res, false);
 }
 
 static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
@@ -2329,7 +2348,8 @@ bool matches(const char *uri, size_t pathLength, const char *path) {
 
 esp_err_t dispatch(httpd_req_t *request) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
-  if (!nativeHttpsReady || pendingAction != CertificateAction::None) return ESP_FAIL;
+  if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
+      !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
   Request req(request);
   Response res(request);
   const char *uri = request->uri;
@@ -2415,6 +2435,53 @@ static void stopListeners() {
   nativeCertLength = 0;
   activeFingerprint.clear();
   showingFingerprint = false;
+}
+
+void processFirmwareDownload() {
+  FirmwareDownload download;
+  {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    if (pendingFirmwareDownload.url.isEmpty()) return;
+    download = std::move(pendingFirmwareDownload);
+    pendingFirmwareDownload = {};
+    nativeHttpsReady = false;
+  }
+  // Stop from the Arduino loop, where no HTTP request owns this task.
+  // Reclaim the server TLS buffers and prevent new handshakes during the download.
+  stopListeners();
+  obsDisplay->showTextOnGrid(0, 3, "Downloading...");
+  log_i("Firmware download started, free heap %u, largest internal block %u",
+        unsigned(ESP.getFreeHeap()), unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+
+  Firmware firmware(String("OBS/") + OBSVersion);
+  String error;
+  if (download.flashApp) {
+    sensorManager->detachInterrupts();
+    if (!firmware.downloadToFlash(download.url, updateProgress, download.unsafe)) {
+      error = firmware.getLastMessage();
+    }
+    sensorManager->attachInterrupts();
+    obsDisplay->clearProgressBar(4);
+  } else if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
+    error = "SD staging unavailable.";
+  } else if (Firmware::getFlashAppVersion().isEmpty()) {
+    error = "Flash App not installed!";
+  } else {
+    error = activateSdFirmware(firmware.downloadToSd(download.url, stagedFirmware, download.unsafe));
+    if (error.isEmpty()) {
+      obsDisplay->showTextOnGrid(0, 3, "Success...");
+      delay(1000);
+      ESP.restart();
+    }
+  }
+
+  if (error.isEmpty()) {
+    firmwareDownloadStatus = "Flash App update successful.";
+  } else {
+    log_e("Firmware update failed: %s", error.c_str());
+    firmwareDownloadStatus = "Update failed. " + error;
+  }
+  createNativeHttpsServer();
 }
 
 void processCertificateAction() {

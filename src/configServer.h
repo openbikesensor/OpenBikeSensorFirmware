@@ -48,6 +48,7 @@ void uploadTracks(obshttp::Response *res = nullptr);
 void configServerHandle();
 
 void processCertificateAction();
+void processFirmwareDownload();
 // Share device state between the Arduino loop and the native server task.
 std::mutex &configServerMutex();
 bool toggleCertificateDisplay();

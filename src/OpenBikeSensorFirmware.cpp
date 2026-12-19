@@ -405,6 +405,7 @@ void setup() {
 
 void serverLoop() {
   processCertificateAction();
+  processFirmwareDownload();
   std::lock_guard<std::mutex> lock(configServerMutex());
   gps.handle();
   configServerHandle();
