@@ -1241,9 +1241,6 @@ static void printAbout(Print *res, const String &userAgent, const String &host,
   page += keyValue("Request Host", ObsUtils::encodeForXmlText(host));
   page += keyValue("Client IP", clientIp.toString());
   page += keyValue("Language", ObsUtils::encodeForXmlText(language));
-#ifdef HTTPS_LOGLEVEL
-  page += keyValue("Https log level", String(HTTPS_LOGLEVEL));
-#endif
 
   res->print(page);
   page.clear();
