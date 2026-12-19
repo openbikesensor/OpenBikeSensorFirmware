@@ -48,9 +48,11 @@
 #include <new>
 
 #include <esp_https_server.h>
+#include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
 #include "utils/httpsSpiffsStorage.h"
+#include "utils/httpsRecordBuffers.h"
 #include "utils/httpsValidity.h"
 
 using obshttp::Request;
@@ -459,14 +461,10 @@ static String getParameter(Request *req, const String& name, const String&  def 
   return req->query(name, def);
 }
 
-static String replacePlain(const String &body, const String &key, const String &value) {
-  String str(body);
-  str.replace(key, value);
-  return str;
-}
-
-static String replaceHtml(const String &body, const String &key, const String &value) {
-  return replacePlain(body, key, ObsUtils::encodeForXmlAttribute(value));
+// Two live TLS sessions leave little contiguous heap. Avoid copying the
+// complete page for each placeholder, especially on the Classic.
+static void replaceHtml(String &body, const String &key, const String &value) {
+  body.replace(key, ObsUtils::encodeForXmlAttribute(value));
 }
 
 static void handleNotFound(Request * req, Response * res);
@@ -644,6 +642,8 @@ void touchConfigServerHttp() {
 String createPage(const String& content, const String& additionalContent = "") {
   configServerWasConnectedViaHttpFlag = true;
   String result;
+  const size_t size = strlen(header) + content.length() + additionalContent.length() + strlen(footer);
+  if (!result.reserve(size + 128)) return {};
   result += header;
   result += content;
   result += additionalContent;
@@ -652,14 +652,19 @@ String createPage(const String& content, const String& additionalContent = "") {
   return result;
 }
 
-String replaceDefault(String html, const String& subTitle, const String& action = "#") {
+static void replaceDefault(String &html, const String& subTitle, const String& action = "#") {
   configServerWasConnectedViaHttpFlag = true;
-  html = replaceHtml(html, "{title}",OBS_ID_SHORT + " - " + subTitle);
-  html = replaceHtml(html, "{version}", OBSVersion);
-  html = replaceHtml(html, "{subtitle}", subTitle);
-  html = replaceHtml(html, "{action}", action);
+  replaceHtml(html, "{title}",OBS_ID_SHORT + " - " + subTitle);
+  replaceHtml(html, "{version}", OBSVersion);
+  replaceHtml(html, "{subtitle}", subTitle);
+  replaceHtml(html, "{action}", action);
   obsDisplay->clear();
   updateDisplay(obsDisplay, "Menu: " + subTitle);
+}
+
+static String pageHeader(const String &title) {
+  String html(header);
+  replaceDefault(html, title);
   return html;
 }
 
@@ -690,7 +695,7 @@ static void handleNotFound(Request * req, Response * res) {
   res->setStatusCode(404);
   res->setStatusText("Not Found");
 
-  sendHtml(res, replaceDefault(header, "Not Found"));
+  sendHtml(res, pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
   res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
   res->print(footer);
@@ -900,7 +905,7 @@ static void handleIndex(Request *, Response * res) {
 // ### Index ###
 // ###############################################################
   String html = createPage(navigationIndex);
-  html = replaceDefault(html, "Navigation");
+  replaceDefault(html, "Navigation");
   sendHtml(res, html);
 }
 
@@ -1074,7 +1079,7 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
 static void printAbout(Print *res, const String &userAgent, const String &host,
                        const IPAddress &clientIp, const String &language,
                        const uint8_t *cert, size_t certLength) {
-  res->print(replaceDefault(header, "About"));
+  res->print(pageHeader("About"));
   String page;
   gps.pollStatistics(); // takes ~100ms!
 
@@ -1084,6 +1089,10 @@ static void printAbout(Print *res, const String &userAgent, const String &host,
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));
+  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internal))));
+  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internal))));
+  res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
   String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
   chipId.toUpperCase();
   res->print(keyValue("Chip id", chipId));
@@ -1257,7 +1266,7 @@ static void handleAbout(Request *req, Response *res) {
 
 static void handleReboot(Request *, Response * res) {
   String html = createPage(rebootIndex);
-  html = replaceDefault(html, "Reboot");
+  replaceDefault(html, "Reboot");
   sendHtml(res, html);
   res->finalize();
   delay(1000);
@@ -1266,7 +1275,7 @@ static void handleReboot(Request *, Response * res) {
 
 static void handleColdStartGPS(Request *, Response * res) {
   String html = createPage(gpsColdIndex);
-  html = replaceDefault(html, "Navigation");
+  replaceDefault(html, "Navigation");
   sendHtml(res, html);
   gps.coldStartGps();
   res->finalize();
@@ -1275,9 +1284,9 @@ static void handleColdStartGPS(Request *, Response * res) {
 
 static void handleBackup(Request *, Response * res) {
   String html = createPage(backupIndex, xhrUpload);
-  html = replaceDefault(html, "Backup & Restore");
-  html = replaceHtml(html, "{method}", "/settings/restore");
-  html = replaceHtml(html, "{accept}", ".json");
+  replaceDefault(html, "Backup & Restore");
+  replaceHtml(html, "{method}", "/settings/restore");
+  replaceHtml(html, "{accept}", ".json");
   sendHtml(res, html);
 }
 
@@ -1341,9 +1350,7 @@ static void handleWifi(Request *, Response * res) {
           "control your device. Allows direct, unencrypted access to the device.</small>";
 
   String html = createPage(page, wifiSettingsIndexPostfix);
-  html = replaceDefault(html, "WiFi Settings", "/settings/wifi/action");
-
-  log_i("Page %s", page.c_str());
+  replaceDefault(html, "WiFi Settings", "/settings/wifi/action");
 
   sendHtml(res, html);
 }
@@ -1476,18 +1483,18 @@ static void handleConfigSave(Request * req, Response * res) {
 
 static void handleConfig(Request *, Response * res) {
   String html = createPage(configIndex);
-  html = replaceDefault(html, "General", "/settings/general/action");
+  replaceDefault(html, "General", "/settings/general/action");
 
 // Form data
   const std::vector<int> offsets
     = theObsConfig->getIntegersProperty(ObsConfig::PROPERTY_OFFSET);
-  html = replaceHtml(html, "{offset1}", String(offsets[LEFT_SENSOR_ID]));
-  html = replaceHtml(html, "{offset2}", String(offsets[RIGHT_SENSOR_ID]));
-  html = replaceHtml(html, "{hostname}",
+  replaceHtml(html, "{offset1}", String(offsets[LEFT_SENSOR_ID]));
+  replaceHtml(html, "{offset2}", String(offsets[RIGHT_SENSOR_ID]));
+  replaceHtml(html, "{hostname}",
                theObsConfig->getProperty<String>(ObsConfig::PROPERTY_PORTAL_URL));
-  html = replaceHtml(html, "{userId}",
+  replaceHtml(html, "{userId}",
                theObsConfig->getProperty<String>(ObsConfig::PROPERTY_PORTAL_TOKEN));
-  html = replaceHtml(html, "{confirmationTimeWindow}",
+  replaceHtml(html, "{confirmationTimeWindow}",
                String(theObsConfig->getProperty<String>(ObsConfig::PROPERTY_CONFIRMATION_TIME_SECONDS)));
 
   const uint displayConfig = (uint) theObsConfig->getProperty<uint>(
@@ -1503,18 +1510,18 @@ static void handleConfig(Request *, Response * res) {
   bool displayNumConfirmed = displayConfig & DisplayNumConfirmed;
   bool displayDistanceDetail = displayConfig & DisplayDistanceDetail;
 
-  html = replaceHtml(html, "{displaySimple}", displaySimple ? "checked" : "");
-  html = replaceHtml(html, "{displayGPS}", displayGPS ? "checked" : "");
-  html = replaceHtml(html, "{displayVELO}", displayVelo ? "checked" : "");
-  html = replaceHtml(html, "{displayLeft}", displayLeft ? "checked" : "");
-  html = replaceHtml(html, "{displayRight}", displayRight ? "checked" : "");
-  html = replaceHtml(html, "{displaySwapSensors}", displaySwapSensors ? "checked" : "");
-  html = replaceHtml(html, "{displayInvert}", displayInvert ? "checked" : "");
-  html = replaceHtml(html, "{displayFlip}", displayFlip ? "checked" : "");
-  html = replaceHtml(html, "{displayNumConfirmed}", displayNumConfirmed ? "checked" : "");
-  html = replaceHtml(html, "{displayDistanceDetail}", displayDistanceDetail ? "checked" : "");
+  replaceHtml(html, "{displaySimple}", displaySimple ? "checked" : "");
+  replaceHtml(html, "{displayGPS}", displayGPS ? "checked" : "");
+  replaceHtml(html, "{displayVELO}", displayVelo ? "checked" : "");
+  replaceHtml(html, "{displayLeft}", displayLeft ? "checked" : "");
+  replaceHtml(html, "{displayRight}", displayRight ? "checked" : "");
+  replaceHtml(html, "{displaySwapSensors}", displaySwapSensors ? "checked" : "");
+  replaceHtml(html, "{displayInvert}", displayInvert ? "checked" : "");
+  replaceHtml(html, "{displayFlip}", displayFlip ? "checked" : "");
+  replaceHtml(html, "{displayNumConfirmed}", displayNumConfirmed ? "checked" : "");
+  replaceHtml(html, "{displayDistanceDetail}", displayDistanceDetail ? "checked" : "");
 
-  html = replaceHtml(html, "{bluetooth}",
+  replaceHtml(html, "{bluetooth}",
                theObsConfig->getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH) ? "checked" : "");
 
   const uint privacyConfig = (uint) theObsConfig->getProperty<int>(
@@ -1524,10 +1531,10 @@ static void handleConfig(Request *, Response * res) {
   const bool noPrivacy = privacyConfig & NoPrivacy;
   const bool overridePrivacy = privacyConfig & OverridePrivacy;
 
-  html = replaceHtml(html, "{absolutePrivacy}", absolutePrivacy ? "checked" : "");
-  html = replaceHtml(html, "{noPosition}", noPosition ? "checked" : "");
-  html = replaceHtml(html, "{noPrivacy}", noPrivacy ? "checked" : "");
-  html = replaceHtml(html, "{overridePrivacy}", overridePrivacy ? "checked" : "");
+  replaceHtml(html, "{absolutePrivacy}", absolutePrivacy ? "checked" : "");
+  replaceHtml(html, "{noPosition}", noPosition ? "checked" : "");
+  replaceHtml(html, "{noPrivacy}", noPrivacy ? "checked" : "");
+  replaceHtml(html, "{overridePrivacy}", overridePrivacy ? "checked" : "");
 
   sendHtml(res, html);
 }
@@ -1558,7 +1565,7 @@ void uploadTracks(Response *res) {
     return;
   }
 
-  String html = replaceDefault(header, "Upload Tracks");
+  String html = pageHeader("Upload Tracks");
   html += "<h3>Uploading tracks...</h3>";
   html += "<div>";
   if (res) {
@@ -1702,7 +1709,7 @@ static void handlePrivacy(Request *, Response *res) {
   privacyPage += "Radius (m)<input name='newradius' placeholder='radius' value='500' />";
 
   String html = createPage(privacyPage, privacyIndexPostfix);
-  html = replaceDefault(html, "Privacy Zones", "/privacy_action");
+  replaceDefault(html, "Privacy Zones", "/privacy_action");
   html.replace("{gps}", getGpsStatusString());
   sendHtml(res, html);
 }
@@ -1800,18 +1807,18 @@ static void handleGps(Request * req, Response * res) {
 
 static void handleFlashUpdate(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
-  html = replaceDefault(html, "Update Flash App", "/updateFlashUrl");
+  replaceDefault(html, "Update Flash App", "/updateFlashUrl");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
-    html = replaceHtml(html, "{description}",
+    replaceHtml(html, "{description}",
                        "Installed Flash App version is " + flashAppVersion + ".");
   } else {
-    html = replacePlain(html, "{description}",
+    html.replace("{description}",
                         "Flash App not installed.");
   }
-  html = replaceHtml(html, "{method}", "/updateFlash");
-  html = replaceHtml(html, "{accept}", ".bin");
-  html = replaceHtml(html, "{releaseApiUrl}",
+  replaceHtml(html, "{method}", "/updateFlash");
+  replaceHtml(html, "{accept}", ".bin");
+  replaceHtml(html, "{releaseApiUrl}",
                      "https://api.github.com/repos/openbikesensor/OpenBikeSensorFlash/releases");
   sendHtml(res, html);
 }
@@ -1873,12 +1880,12 @@ static void handleDeleteFiles(Request *req, Response * res) {
 
   String html;
   if (moveToRoot) {
-    html = replaceDefault(header, "Move to /");
+    html = pageHeader("Move to /");
     html += "<h3>Moving files</h3>";
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
   } else {
-    html = replaceDefault(header, "Delete Files");
+    html = pageHeader("Delete Files");
     html += "<h3>Deleting files</h3>";
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
@@ -1943,7 +1950,7 @@ static void handleSd(Request *req, Response *res) {
 
   if (file.isDirectory()) {
     String html = header;
-    html = replaceDefault(html, "SD Card Contents " + String(file.name()), "/deleteFiles");
+    replaceDefault(html, "SD Card Contents " + String(file.name()), "/deleteFiles");
 
     html += "<input type='hidden' name='path' value='" + ObsUtils::encodeForXmlAttribute(path) + "'/>";
     html += "<ul class=\"directory-listing\">";
@@ -2124,7 +2131,7 @@ static bool checkHttpPin(const String &incomingPassword) {
     theObsConfig->saveConfig();
   }
 
-  if (incomingPassword == httpPin) {
+  if (httpPin.length() && incomingPassword == httpPin) {
     obsDisplay->cleanGridCell(1, 3);
     return true;
   }
@@ -2144,12 +2151,12 @@ static std::string httpAuthChallenge() {
 
 static void handleHttpsRedirect(Request *req, Response *res) {
   String html = createPage(httpsRedirect);
-  html = replaceDefault(html, "Https Redirect", "/http");
+  replaceDefault(html, "Https Redirect", "/http");
   String host(req->header("host").c_str());
   if (!host || host == "") {
     host = getIp();
   }
-  html = replaceHtml(html, "{host}", host);
+  replaceHtml(html, "{host}", host);
   sendHtml(res, html);
 }
 
@@ -2175,20 +2182,20 @@ void configServerHandle() {
 
 static void handleFirmwareUpdateSd(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
-  html = replaceDefault(html, "Update Firmware", "/updateSdUrl");
-  html = replaceHtml(html, "{releaseApiUrl}",
+  replaceDefault(html, "Update Firmware", "/updateSdUrl");
+  replaceHtml(html, "{releaseApiUrl}",
                      "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
-    html = replaceHtml(html, "{description}",
+    replaceHtml(html, "{description}",
                        "Update Firmware, device reboots after download. "
                        "Current Flash App version is " + flashAppVersion + ".");
   } else {
-    html = replacePlain(html, "{description}",
+    html.replace("{description}",
                        "<a href='/updateFlash'>Install Flash App 1st!</a>");
   }
-  html = replaceHtml(html, "{method}", "/updatesd");
-  html = replaceHtml(html, "{accept}", ".bin");
+  replaceHtml(html, "{method}", "/updatesd");
+  replaceHtml(html, "{accept}", ".bin");
 
   sendHtml(res, html);
 }
@@ -2322,6 +2329,7 @@ static esp_err_t dispatch(httpd_req_t *request) {
   Request req(request);
   Response res(request);
   res.setHeader("Server", String("OBS/") + OBSVersion);
+  if (request->handle == secureServer) res.setHeader("Connection", "close");
   if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
     if (request->method == HTTP_GET && matches(request, "/cert")) handleDownloadCert(&req, &res);
     else if (request->method == HTTP_POST && matches(request, "/http")) handleHttpAction(&req, &res);
@@ -2355,9 +2363,17 @@ static esp_err_t dispatch(httpd_req_t *request) {
   return res.finalize();
 }
 
+static esp_err_t serveHttps(httpd_req_t *request) {
+  const int socket = httpd_req_to_sockfd(request);
+  const esp_err_t result = dispatch(request);
+  if (result != ESP_OK) return result;
+  // Release the TLS buffers after the last chunk, even for keep-alive clients.
+  return httpd_sess_trigger_close(request->handle, socket);
+}
+
 static esp_err_t registerRoutes(httpd_handle_t listener) {
   for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
-    const httpd_uri_t handler = {"/*", method, dispatch, nullptr};
+    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : dispatch, nullptr};
     esp_err_t result = httpd_register_uri_handler(listener, &handler);
     if (result != ESP_OK) return result;
   }
@@ -2382,6 +2398,7 @@ static void stopListeners() {
   if (plainServer) httpd_stop(plainServer);
   if (secureServer) httpd_ssl_stop(secureServer);
   plainServer = secureServer = nullptr;
+  releaseHttpsRecordBuffers();
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
   nativeCertLength = 0;
   activeFingerprint.clear();
@@ -2434,7 +2451,9 @@ static void createNativeHttpsServer() {
   auto status = loadHttpsIdentity(storage, identity);
   if (status == HttpsStoreResult::Absent) {
     obsDisplay->showTextOnGrid(0, 4, "Creating TLS key...");
+    const uint32_t started = millis();
     status = generateIdentity(storage, false);
+    log_i("TLS provisioning took %u ms", unsigned(millis() - started));
     if (status == HttpsStoreResult::Ok) status = loadHttpsIdentity(storage, identity);
   }
   if (status != HttpsStoreResult::Ok) {
@@ -2468,10 +2487,12 @@ static void createNativeHttpsServer() {
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
-  config.httpd.max_open_sockets = 2;
-  config.httpd.lru_purge_enable = true;
+  // A second pair of 16 KiB TLS record buffers can exhaust internal RAM.
+  // Queue concurrent connections in the TCP backlog until this response ends.
+  config.httpd.max_open_sockets = 1;
+  config.httpd.lru_purge_enable = false;
 
-  config.httpd.stack_size = 12288;
+  // Use the SDK HTTPS task stack size on both listeners (10 KiB).
   config.httpd.uri_match_fn = httpd_uri_match_wildcard;
   httpd_config_t plain = HTTPD_DEFAULT_CONFIG();
   plain.server_port = 80;
@@ -2481,6 +2502,10 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
+  if (!reserveHttpsRecordBuffers()) {
+    nativeHttpsError("TLS memory low");
+    return;
+  }
   esp_err_t result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
   if (result == ESP_OK) {
@@ -2517,8 +2542,8 @@ static void handleDownloadCert(Request *req, Response * res) {
 
 static void handleDelete(Request *, Response * res) {
   String html = createPage(deleteIndex);
-  html = replaceDefault(html, "Danger: Delete", "/delete");
-  html = replaceHtml(html, "{description}",
+  replaceDefault(html, "Danger: Delete", "/delete");
+  replaceHtml(html, "{description}",
                        "Warning there is not safety question!");
   sendHtml(res, html);
 }
@@ -2609,8 +2634,8 @@ static void handleDeleteAction(Request *req, Response * res) {
 
 static void handleSettingSecurity(Request *, Response * res) {
   String html = createPage(settingsSecurityIndex);
-  html = replaceDefault(html, "Settings Security", "/settings/security");
-  html = replaceHtml(html, "{pin}",
+  replaceDefault(html, "Settings Security", "/settings/security");
+  replaceHtml(html, "{pin}",
       theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN));
   sendHtml(res, html);
 }

@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import getpass
 import hashlib
 import http.client
@@ -47,6 +48,7 @@ class Device:
         self.handshakes_ms = []
         self.tls = {}
         self.about = {}
+        self.parallel = []
 
     def request(self, listener, method, path, *, status, marker=None, location=None,
                 challenge=False, pin=None, headers=None, body=None, measure=False):
@@ -153,9 +155,46 @@ class Device:
         _, restored = self.request("https", "GET", "/settings/backup.json", status=200, pin=pin)
         require(json.loads(restored) == json.loads(backup), "Restored configuration differs from backup")
 
+    def native_checks(self, pin):
+        for path in ("/gps", "/delete", "/updatesd", "/updateFlash", "/settings/backup", "/sd"):
+            self.request("https", "GET", path, status=200, pin=pin)
+        self.request("https", "GET", "/sd?" + urlencode({"path": NOT_FOUND}), status=404, pin=pin)
+        for path in ("/updatesd", "/updateFlash", "/settings/restore"):
+            self.request("https", "POST", path, status=401, challenge=True, body=b"")
+        # A form with a valid first field and malformed suffix must be rejected as a unit.
+        _, before = self.request("https", "GET", "/settings/backup.json", status=200, pin=pin)
+        self.request("https", "POST", "/settings/security", status=400, pin=pin,
+                     headers={"Content-Type": "application/x-www-form-urlencoded"},
+                     body=b"pin=12345678&extra=%xx")
+        self.request("https", "POST", "/settings/restore", status=500, pin=pin,
+                     headers={"Content-Type": "multipart/form-data; boundary=obs"},
+                     body=b'--obs\r\nContent-Disposition: form-data; name="upload"\r\n\r\n{}')
+        _, after = self.request("https", "GET", "/settings/backup.json", status=200, pin=pin)
+        require(json.loads(before) == json.loads(after), "Rejected POST changed the configuration")
+
+    def parallel_about(self, pin, rounds):
+        # Use independent clients and fresh TLS sessions. The server previously
+        # ran out of heap while rendering About with two sessions open.
+        def sample():
+            peer = Device(self.args, self.cert)
+            _, page = peer.request("https", "GET", "/about", status=200, pin=pin,
+                                   marker=b"HTTPS certificate", measure=True)
+            peer.check_about(page)
+            require(peer.about.get("Certificate SHA-256") == hashlib.sha256(self.cert).hexdigest(),
+                    "Incomplete or incorrect About response during parallel test")
+            return {"tcp_tls_ms": round(peer.handshakes_ms[0], 3), "about": peer.about}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _ in range(rounds):
+                requests = [pool.submit(sample) for _ in range(2)]
+                self.parallel.append([request.result() for request in requests])
+        time.sleep(5)
+        self.parallel.append([sample()])
+
     def check_about(self, about):
         for field in ("Chip Model", "Chip Revision", "IDF Version", "Arduino Version",
-                      "Heap size", "Free heap", "Min. free heap", "Certificate SHA-256",
+                      "Heap size", "Free heap", "Min. free heap", "Free internal bytes",
+                      "Largest internal block", "Server stack low water (bytes)", "Certificate SHA-256",
                       "Public key", "Valid from", "Valid until"):
             match = re.search(rb"<b>" + re.escape(field.encode()) + rb":</b> ([^<]+)", about)
             if match:
@@ -189,6 +228,8 @@ class Device:
             self.request("https", "GET", "/", status=200, pin=pin, measure=True)
         _, about = self.request("https", "GET", "/about", status=200, pin=pin, marker=b"ESP32")
         self.check_about(about)
+        if getattr(self.args, "native_checks", False):
+            self.native_checks(pin)
         if self.args.sd_fixture:
             remote, local = self.args.sd_fixture
             query = urlencode({"path": remote})
@@ -197,6 +238,8 @@ class Device:
             self.checks[-1]["download_bytes"] = len(data)
         if self.args.restore_backup:
             self.restore_backup(pin)
+        if getattr(self.args, "parallel_rounds", 0):
+            self.parallel_about(pin, self.args.parallel_rounds)
 
 
 def main():
@@ -210,11 +253,17 @@ def main():
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--http-opt-in", action="store_true", help="enable port 80 config until restart")
     parser.add_argument("--sd-fixture", nargs=2, metavar=("REMOTE_PATH", "LOCAL_FILE"))
+    parser.add_argument("--native-checks", action="store_true",
+                        help="check additional pages and rejected POSTs on a disposable native server")
+    parser.add_argument("--parallel-rounds", type=int, default=0,
+                        help="run pairs of concurrent HTTPS About requests, then sample after five seconds")
     parser.add_argument("--restore-backup", action="store_true",
                         help="upload and restore a copy of the current disposable configuration")
     parser.add_argument("--firmware", required=True, help="firmware commit or build identifier")
     parser.add_argument("--board", required=True, help="board variant and chip revision")
     args = parser.parse_args()
+    if args.parallel_rounds < 0:
+        parser.error("--parallel-rounds cannot be negative")
     if args.samples < 1 or args.timeout <= 0:
         parser.error("--samples and --timeout must be positive")
     if args.http_opt_in and args.network == "trusted":
@@ -245,6 +294,7 @@ def main():
         "leaf_sha256": hashlib.sha256(device.cert).hexdigest(),
         "tls": device.tls,
         "about": device.about,
+        "parallel_about": device.parallel,
         "tcp_tls_samples_ms": [round(sample, 3) for sample in samples],
         "tcp_tls_median_ms": round(statistics.median(samples), 3) if samples else None,
         "checks": device.checks,
