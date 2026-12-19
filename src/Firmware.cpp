@@ -22,6 +22,7 @@
  */
 #include "Arduino.h"
 #include "Firmware.h"
+#include <algorithm>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <SD.h>
@@ -65,54 +66,51 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
 bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
-  bool success = false;
   WiFiClientSecure client;
   if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
   else client.setInsecure();
   HTTPClient http;
   http.setUserAgent(mUserAgent);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  if (http.begin(client, url)) {
-    progress(0, 999);
-    int status = http.GET();
-    log_i("Opening %s got %d.", url.c_str(), status);
-    size_t size = http.getSize();
-    log_i("http size: %d. ", size);
-    log_i("Will access Stream:, free heap %dkb", ESP.getFreeHeap() / 1024);
-    if (status == HTTP_CODE_OK) {
-      Update.begin();
-      Update.onProgress([progress, size](size_t pos, size_t all) {
-        progress(pos, size);
-      });
+  progress(0, 999);
+  if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
+    http.end();
+    mLastMessage = "Download failed";
+    return false;
+  }
 
-      Stream& stream = http.getStream();
-      byte buffer[256];
-      size_t read;
-      size_t written = 0;
-      while ((read = stream.readBytes(&buffer[0], sizeof(buffer))) > 0) {
-        Update.write(buffer, read);
-        written += read;
+  const int expected = http.getSize();
+  bool ok = expected != 0 && Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN);
+  if (ok) {
+    Update.onProgress(progress);
+    Stream &stream = http.getStream();
+    byte buffer[1024];
+    size_t written = 0;
+    while (expected < 0 || written < size_t(expected)) {
+      const size_t wanted = expected < 0 ? sizeof(buffer) : std::min(sizeof(buffer), size_t(expected) - written);
+      const size_t count = stream.readBytes(buffer, wanted);
+      if (!count) break;
+      if (Update.write(buffer, count) != count) {
+        ok = false;
+        break;
       }
-      log_i("Got %d bytes", written);
-    } else {
-      log_e("Got http status: %d", status);
-      http.end();
-      return false;
+      written += count;
     }
+    ok = ok && written && (expected < 0 || written == size_t(expected));
   }
   http.end();
-  if (Update.end(true)) { //true to set the size to the current progress
-    mLastMessage = "Success";
-
-    // Suppress the ota Firmware switch!
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_set_boot_partition(running);
-    success = true;
-  } else {
-    mLastMessage = Update.errorString();
-    log_e("Update: %s", mLastMessage.c_str());
+  // Installing the helper must leave OBS selected for the next boot.
+  if (!ok || !Update.end(expected < 0)) {
+    if (Update.isRunning()) Update.abort();
+    mLastMessage = Update.hasError() ? Update.errorString() : "Incomplete download";
+    return false;
   }
-  return success;
+  if (esp_ota_set_boot_partition(esp_ota_get_running_partition()) != ESP_OK) {
+    mLastMessage = "Boot selection failed";
+    return false;
+  }
+  mLastMessage = "Success";
+  return true;
 }
 
 String Firmware::getLastMessage() {
@@ -142,6 +140,7 @@ const esp_partition_t* Firmware::findEspFlashAppPartition() {
 
 String Firmware::getFlashAppVersion() {
   const esp_partition_t *part = findEspFlashAppPartition();
+  if (!part) return {};
   esp_app_desc_t app_desc;
   esp_err_t ret = ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_get_partition_description(part, &app_desc));
   String version;
