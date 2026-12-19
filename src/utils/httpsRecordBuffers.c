@@ -24,10 +24,12 @@ static Record records[] = {
     {NULL, MBEDTLS_SSL_OUT_BUFFER_LEN, ATOMIC_FLAG_INIT},
 };
 
+#define RECORD_COUNT (sizeof(records) / sizeof(records[0]))
+
 static void *recordCalloc(size_t count, size_t size)
 {
     if (count == 1) {
-        for (size_t i = 0; i < 2; ++i) {
+        for (size_t i = 0; i < RECORD_COUNT; ++i) {
             Record *slot = &records[i];
             if (size == slot->size && !atomic_flag_test_and_set(&slot->busy))
                 return slot->data;
@@ -39,7 +41,7 @@ static void *recordCalloc(size_t count, size_t size)
 static void recordFree(void *data)
 {
     if (!data) return;
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < RECORD_COUNT; ++i) {
         Record *slot = &records[i];
         if (slot->data == data) {
             mbedtls_platform_zeroize(data, slot->size);
@@ -53,7 +55,7 @@ static void recordFree(void *data)
 void releaseHttpsRecordBuffers(void)
 {
     mbedtls_platform_set_calloc_free(MBEDTLS_PLATFORM_STD_CALLOC, MBEDTLS_PLATFORM_STD_FREE);
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < RECORD_COUNT; ++i) {
         MBEDTLS_PLATFORM_STD_FREE(records[i].data);
         records[i].data = NULL;
     }
@@ -61,7 +63,7 @@ void releaseHttpsRecordBuffers(void)
 
 bool reserveHttpsRecordBuffers(void)
 {
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < RECORD_COUNT; ++i) {
         records[i].data = MBEDTLS_PLATFORM_STD_CALLOC(1, records[i].size);
         if (!records[i].data) {
             releaseHttpsRecordBuffers();

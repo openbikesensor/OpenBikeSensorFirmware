@@ -2318,9 +2318,8 @@ static void printCertificatePem(Print *out, const uint8_t *der, size_t length) {
 
 namespace {
 
-static bool matches(const httpd_req_t *request, const char *path) {
-  const size_t length = strcspn(request->uri, "?");
-  return length == strlen(path) && !memcmp(request->uri, path, length);
+static bool matches(const char *uri, size_t pathLength, const char *path) {
+  return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
 static esp_err_t dispatch(httpd_req_t *request) {
@@ -2328,12 +2327,18 @@ static esp_err_t dispatch(httpd_req_t *request) {
   if (!nativeHttpsReady || pendingAction != CertificateAction::None) return ESP_FAIL;
   Request req(request);
   Response res(request);
+  const char *uri = request->uri;
+  const size_t pathLength = strcspn(uri, "?");
   res.setHeader("Server", String("OBS/") + OBSVersion);
   if (request->handle == secureServer) res.setHeader("Connection", "close");
   if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
-    if (request->method == HTTP_GET && matches(request, "/cert")) handleDownloadCert(&req, &res);
-    else if (request->method == HTTP_POST && matches(request, "/http")) handleHttpAction(&req, &res);
-    else handleHttpsRedirect(&req, &res);
+    if (request->method == HTTP_GET && matches(uri, pathLength, "/cert")) {
+      handleDownloadCert(&req, &res);
+    } else if (request->method == HTTP_POST && matches(uri, pathLength, "/http")) {
+      handleHttpAction(&req, &res);
+    } else {
+      handleHttpsRedirect(&req, &res);
+    }
     return res.finalize();
   }
 
@@ -2347,11 +2352,12 @@ static esp_err_t dispatch(httpd_req_t *request) {
   }
 
   for (const Route &route : routes) {
-    if (request->method != route.method || !matches(request, route.path)) continue;
-    const bool multipart = route.handle == handleBackupRestore ||
-                           route.handle == handleFlashFileUpdateAction ||
-                           route.handle == handleFirmwareUpdateSdAction;
-    if (route.method == HTTP_POST && !multipart && !req.readForm()) {
+    if (request->method != route.method || !matches(uri, pathLength, route.path)) continue;
+    const bool expectsForm = route.method == HTTP_POST &&
+                             route.handle != handleBackupRestore &&
+                             route.handle != handleFlashFileUpdateAction &&
+                             route.handle != handleFirmwareUpdateSdAction;
+    if (expectsForm && !req.readForm()) {
       res.setStatusCode(400);
       res.print("Invalid or oversized form.");
     } else {
