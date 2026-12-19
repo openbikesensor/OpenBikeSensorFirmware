@@ -2,15 +2,15 @@
 
 See the [roadmap](TODO-HTTPS.md) for priorities. Follow [After testing](#after-testing) after every hardware run.
 
-## Results as of 2026-12-18
+## Results as of 2026-12-19
 
 | Scope | Classic | Pro |
 | --- | --- | --- |
 | Legacy server across three networks | [208 passed](#verified-classic-baseline) | [208 passed](#verified-pro-baseline) |
 | RAM probes, Arduino and ESP-IDF 6 | [RSA and P-256 passed](#shared-credential-backend) | [RSA and P-256 passed](#shared-credential-backend) |
 | [Persistent HTTPS probe](#persistent-https-probe) | RSA reuse and P-256 provisioning passed | RSA reuse and P-256 provisioning passed |
-| [Missing NVS activation](#spiffs-persistence-tests) | Pending | 8 serial probe cases passed, matching backup recovered |
-| [Opt-in HTTPS server](#first-integration-check) | RSA and P-256 AP reboot checks passed | RSA and P-256 AP reboot checks passed. Station retest pending |
+| [Missing NVS activation](#spiffs-persistence-tests) | 8 firmware cases passed, matching backup recovered | 8 serial probe cases passed, matching backup recovered |
+| [Integrated server](#integrated-server) | RSA and P-256 AP reboot checks passed | RSA and P-256 AP reboot checks passed |
 
 The probe results cover isolated components. Use the [release checklist](#hardware-release-checklist) for the complete server.
 
@@ -184,7 +184,7 @@ Use the installed commit and actual board. Repeat with the station IP and separa
 
 ## Legacy route baseline
 
-These expectations come from [configServer.cpp](src/configServer.cpp) and the resolved HTTPS fork. The runner samples the access policy on read-only pages, a denied settings POST, an unknown path and a wrong method. Run operations that reboot the device, modify storage or contact the portal separately on a disposable setup.
+These expectations describe the previous implementation at `2f89221`. Compare the [native route table](src/configServer.cpp) against them. The runner samples the access policy on read-only pages, a denied settings POST, an unknown path and a wrong method. Run operations that reboot the device, modify storage or contact the portal separately on a disposable setup.
 
 | Listener and network state | Request | Expected result |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ These expectations come from [configServer.cpp](src/configServer.cpp) and the re
 | Settings actions | POST `/settings/restore` returns 200 on success or 500 for invalid data. POST `/settings/wifi/action` redirects to `/settings/wifi` or `/`, GET `/settings/wifi/delete` redirects to `/settings/wifi`, POST `/settings/general/action` redirects to `/settings/general`, POST `/settings/security` redirects to `/settings/security`, and POST `/privacy_action` and GET `/privacy_delete` redirect to `/settings/privacy` or `/` as applicable. Redirects use 302. |
 | SD and portal | GET `/sd` returns directory HTML or a file attachment, or returns 404 for a missing path. GET `/delete` renders the delete form. POST `/delete` redirects to `/`. POST `/deleteFiles` renders the selected file operations. GET `/upload` sends tracks to the portal and can return 500 on SD failure. |
 | Device operations | GET `/reboot` and `/cold` render HTML and trigger a reboot or GPS cold start. |
-| Updates | GET `/updateFlash` and `/updatesd` render forms. POST `/updateFlash` and `/updatesd` accept multipart firmware and can return 500 on failure. POST `/updateFlashUrl` redirects to `/updatesd` on failure or `/about` on success. POST `/updateSdUrl` redirects to `/` on failure or `/reboot` on success. |
+| Updates | GET `/updateFlash` and `/updatesd` render forms. POST `/updateFlash` and `/updatesd` accept multipart firmware and can return 500 on failure. POST `/updateFlashUrl` redirects to `/updatesd` on success or `/about` on failure. POST `/updateSdUrl` redirects to `/` on failure or `/reboot` on success. |
 
 The legacy client uses `Connection: keep-alive` to receive header-only redirects. Run state-changing and portal operations separately on a disposable setup.
 
@@ -304,9 +304,9 @@ Measure key generation separately from the full DER round-trip. In the earlier E
 
 [The policy](src/utils/httpsValidity.cpp) uses UTC calendar seconds. With a set clock, issue from the current second through the same time 824 days later. The end second is inclusive. Reject malformed dates. Calendar addition avoids overflowing a 32-bit Unix timestamp when the end falls beyond January 2038. It does not extend the range of the device clock itself.
 
-For first provisioning without a clock, the persistence probe uses January 1 at 00:00 UTC of the year before the firmware build through January 1 at 00:00 UTC nine years after the build year. This ten-year window follows the build instead of ending in 2030. An old build can still issue an expired leaf. Test this longer window separately on target browsers before enabling production writes. The RAM handshake benchmark keeps fixed dates for reproducibility.
+For first provisioning without a clock, both OBS and the persistence probe use January 1 at 00:00 UTC of the year before the firmware build through January 1 at 00:00 UTC nine years after the build year. This ten-year window follows the build instead of ending in 2030. An old build can still issue an expired leaf. Test this longer window separately on target browsers before release. The RAM handshake benchmark keeps fixed dates for reproducibility.
 
-The native `/about` page uses the device clock only to report P-256 validity. When the clock is unset, it shows `Clock not set`. After a correction, refresh the page to evaluate the same leaf again. The warning starts exactly 30 days before expiry. Check the clock first if the certificate is expired or not yet valid. Plan explicit renewal with a set clock when the warning appears or the corrected time lies outside the interval. Verify the new fingerprint and update saved trust after replacement. Clock changes, reboots and warning thresholds never rotate keys or change the selected slot. Renewal is advisory and the listener has no write path.
+The native `/about` page uses the device clock only to report P-256 validity. When the clock is unset, it shows `Clock not set`. After a correction, refresh the page to evaluate the same leaf again. The warning starts exactly 30 days before expiry. Check the clock first if the certificate is expired or not yet valid. Plan explicit renewal with a set clock when the warning appears or the corrected time lies outside the interval. Verify the new fingerprint and update saved trust after replacement. Clock changes, reboots and warning thresholds never rotate keys or change the selected slot. To renew, select the P-256 checkbox in Security and save. This restarts OBS.
 
 **2026-12-18 AP check.** Classic and Pro passed all 48 authenticated and unauthenticated route checks with disposable P-256 and existing RSA certificates across reboots. Classic showed the 30-day warning for a short-lived EC leaf and then `Clock not set` for the same leaf after reboot. Pro showed the unset clock on both boots. RSA had no extra status row. SPIFFS remained byte-identical in each case. Both boards booted normally after NVS and SPIFFS restoration. These fixtures test the display separately from issuance.
 
@@ -320,7 +320,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitiz
 
 ## Identity retirement
 
-The [store](src/utils/httpsIdentityStore.cpp) distinguishes an absent marker, a positive generation selecting one EC slot and generation zero (`Retired`). Zero persists across reboots. Both loading and ordinary provisioning stop at this marker, even if a downgrade recreated a valid RSA pair. The native listener remains read-only. These operations are not exposed by the configuration server.
+The [store](src/utils/httpsIdentityStore.cpp) distinguishes an absent marker, a positive generation selecting one EC slot and generation zero (`Retired`). Zero persists across reboots. Both loading and ordinary provisioning stop at this marker, even if a downgrade recreated a valid RSA pair. The Delete page offers separate actions to delete the TLS keys or format SPIFFS. Both actions provision a fresh identity and restart OBS.
 
 1. For a confirmed identity deletion or factory reset, stop the listener, clear its key buffers and serialize storage access. Call `retireHttpsIdentity` before resetting settings or formatting SPIFFS. This deliberately discards rollback credentials. Normal migration and rotation preserve them.
 2. Commit zero before removing any file. Delete the RSA key and certificate first, then both EC pairs. Missing paths are harmless. On error, report failure and inspect the marker. If the commit did not take effect, the previous selection remains. With zero committed, retry cleanup even if all files appear absent. An ordinary boot never resumes destructive cleanup.
@@ -361,6 +361,8 @@ When NVS lacks `obs_tls/generation`, [the store](src/utils/httpsIdentityStore.cp
 
 The [host suite](tests/https/test_identity_store.cpp) checks that neither loading nor retrying a commit mutates this state. If a valid marker survives an interrupted rotation, the previous identity remains available and rotation can be retried.
 
+**Classic integrated firmware, 2026-12-19.** With the generation missing, both EC slots were tested individually with a complete P-256 pair or just ten bytes of its private key, each with and without legacy RSA. All eight boots stopped before starting listeners and reported the missing marker. SPIFFS matched each fixture byte for byte. Restoring the matching NVS and SPIFFS images recovered the same fingerprint. The ESP32 Wi-Fi stack also uses NVS, so the integrated run compared SPIFFS and checked activation by its behavior. The serial probe below checks byte identity of both partitions.
+
 **Pro serial probe, 2026-12-18.** After verifying the original RSA fingerprint, the probe provisioned a P-256 pair on disposable data. We saved the matching SPIFFS and NVS images. With an NVS image lacking the marker, we tested each slot with either that complete pair or the first 10 bytes of its key alone, each with and without the original RSA files. All eight boots reported the missing generation. Flash verification after each boot confirmed unchanged SPIFFS and NVS bytes. Restoring the matching images recovered the P-256 fingerprint. The partial files simulated interrupted writes. Physical power cuts remain untested. After restoration, all 4 MiB matched the original backup before reset and the normal OBS boot banner appeared.
 
 Run the storage-independent tests from the repository root. CI runs the same cases with an undefined-behavior sanitizer.
@@ -381,7 +383,7 @@ Run the following cases first with fake storage, then on a disposable board with
 
 | Scenario | Expected result |
 | --- | --- |
-| Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | Read-only RSA mode preserves the fingerprint. After intentional migration, verify the new P-256 fingerprint across reboots. Keep RSA files unchanged for rollback. |
+| Upgrade with [legacy RSA files](#generate-a-legacy-upgrade-fixture) | Existing RSA files preserve the fingerprint. After intentional migration, verify the new P-256 fingerprint across reboots. Keep RSA files unchanged for rollback. |
 | First boot without credentials | New P-256 pair in SPIFFS, separate from the RSA paths. Reboot preserves the leaf. A second device has a different key. |
 | NVS generation lost after EC activation | Remove the marker in a copy. Test each slot with and without old RSA files. Require an explicit error, no RSA fallback and no writes to either store. |
 | First EC write interrupted before activation | Repeat with a partial slot and a complete unpublished pair. Require the same error and unchanged data. Test explicit recovery separately from factory reset. |
@@ -423,13 +425,13 @@ The minimum free internal heap was 18,636 bytes in the P-256 runs and 10,052 byt
 
 ## First integration check
 
-Build the opt-in configuration server for Classic and Pro.
+Build the configuration server for Classic and Pro.
 
 ```sh
-PLATFORMIO_BUILD_SRC_FLAGS=-DOBS_NATIVE_HTTPS pio run -e obs -e obspro
+pio run -e obs -e obspro
 ```
 
-Select one board for the [application-only upload](#application-only-hardware-acceptance) and pass the same build flag to the upload target. Enter configuration mode over USB serial and wait for `Native HTTPS ready on port 443`. This build serves `/about` and `/cert` over HTTPS. Open `https://<device-ip>/about` directly.
+Select one board for the [application-only upload](#application-only-hardware-acceptance). Enter configuration mode over USB serial and wait for `Native HTTPS ready on port 443`. This build serves `/about` and `/cert` over HTTPS. Open `https://<device-ip>/about` directly.
 
 1. Without a PIN or with an incorrect PIN, both HTTPS routes must return 401 with the OBS challenge.
 2. Pin the saved pre-upgrade public certificate before sending the PIN. With the correct PIN, verify that `/about` renders and its SHA-256 fingerprint matches the TLS peer and the downloaded `/cert`.
@@ -442,20 +444,90 @@ Repeat on disposable copies of SPIFFS and NVS with the following fixtures. Prese
 | RSA only | Absent | Six requests pass with the original certificate before and after reboot. |
 | RSA and valid P-256 in slot 0 | `obs_tls/generation` set to 1 | Same requests pass with the EC certificate before and after reboot. |
 | Same files | Absent | Serial reports missing generation. OLED shows `TLS marker lost`. |
-| No identity files | Absent | OLED shows `No TLS identity`. |
+| No identity files | Absent | Generate P-256 after Wi-Fi starts. Reboot with the committed pair. |
 | RSA key and malformed certificate | Absent | OLED shows `TLS load failed`. |
 
-For every error case, connect to the device AP and require TCP connection refusal on both ports 80 and 443. A connection timeout is inconclusive.
+The original read-only build also rejected an empty store. For every error case on the current build, connect to the device AP and require TCP connection refusal on both ports 80 and 443. A connection timeout is inconclusive.
 
 **Read-only listener, 2026-12-18.** Classic and Pro each passed 24 HTTPS checks on temporary AP configurations (six requests per boot, two boots per algorithm). Each board served its own disposable P-256 certificate with the marker set. The same SPIFFS image without activation triggered the missing-generation error. All three failure cases on each board produced the expected serial errors and refused TCP connections on both ports. SPIFFS matched the fixture byte for byte after each case. We restored and verified the original NVS and SPIFFS images and confirmed normal startup with the updated application on both boards.
 
-An earlier Pro RSA test passed once on configured Wi-Fi, then TLS handshakes timed out. The AP tests do not resolve that issue.
+## Integrated server
 
-### Remaining integration checks
+Build both standard environments. Use the [application-only procedure](#application-only-hardware-acceptance) and a private, verified backup. Keep the NVS and SPIFFS images together. Restore both after each test series.
 
-- [ ] Visually verify the three OLED error messages on both boards.
-- [ ] Repeat the six requests on Pro station Wi-Fi before and after reboot. Record handshake timings and serial logs for any timeout.
-- [ ] Run the [full baseline client](#run-the-configuration-server-baseline) once the remaining routes are available.
+1. In configuration mode, compare all four 16-character rows of the OLED SHA-256 value with the TLS peer before entering the PIN. A short press switches between the fingerprint and the network details. Network details return after ten seconds. An authentication challenge displays the PIN.
+2. On AP or untrusted Wi-Fi, download the public certificate from `http://<device-ip>/cert` and check its fingerprint with `openssl x509 -in obs.crt -noout -fingerprint -sha256`. Compare with the OLED independently. The HTTP copy alone cannot establish trust. On trusted Wi-Fi use a known backup or inspect the TLS peer before authentication.
+3. Run the [baseline](#run-the-configuration-server-baseline) with `--native-checks --restore-backup --parallel-rounds 3` on a disposable AP configuration. The extra checks include SD and updater pages, denied POSTs, a malformed form and an interrupted restore. They compare the configuration before and after the rejected writes. The parallel test opens two fresh connections per round, verifies both complete About responses and samples again after five idle seconds. Each result includes internal memory and the stack low-water mark in bytes. Repeat the baseline on trusted and untrusted Wi-Fi.
+4. Save Security with certificate renewal selected. Verify a different P-256 leaf and unchanged RSA files. Remove old saved trust and compare the new fingerprint before trusting the replacement. P-256 covers `obs.local` and the AP address. A changing station IP is intentionally outside the SANs.
+5. On test copies only, try Delete TLS keys and Format flash separately. Require a new leaf and removal of the old credentials. Format also resets settings. If a pair cannot be selected, both listeners stay closed. Prefer restoring matching NVS and SPIFFS backups. When the display offers recovery, release the button and hold it again for six seconds to **erase all TLS keys** and provision a new pair.
+
+The native listeners use independent control ports. HTTPS accepts one TLS session at a time and queues concurrent connections in the TCP backlog. It closes the session after the final response chunk, so clients need a fresh handshake per request. A shared lock serializes handlers and the Arduino configuration loop. Multipart requests stream into a bounded parser. Configuration backups are limited to 16 KiB, URL-encoded forms to 8 KiB and 128 fields. Both SD update paths validate a staged image before replacing `/sdflash/app.bin`. A pre-existing `obsnew.tmp` blocks staging. Inspect leftover files before retrying.
+
+### Two-client regression
+
+The first parallel test caused a Pro restart in Arduino `String::move` during template expansion. In-place replacement reduced the peak allocation. A second simultaneous TLS session still exhausted memory during `mbedtls_ssl_setup` on Classic and on a warmed-up Pro. The production SDK allocates two 16 KiB TLS record buffers per session. Queueing the second connection alone still left Classic vulnerable to fragmentation after an interrupted SD download. The Arduino 2.0.17 build now reserves the two [Mbed TLS record buffers](src/utils/httpsRecordBuffers.c) before opening the listeners. They are cleared on return and released after shutdown. The allocator forwards all other sizes and concurrent requests for busy buffers to the normal SDK allocator. Other SDKs keep their own memory management.
+
+Test both a fresh server and a server that has just handled settings, Firefox and SD transfers. Require complete pages, matching certificate fingerprints and no TLS allocation errors or resets in the serial log.
+
+**2026-12-19.** Both boards completed three pairs of parallel requests on a fresh server and three more after 70 AP checks, Firefox and SD operations. Every client received the matching fingerprint. No resets or TLS allocation errors occurred. The range for TCP + TLS over the paired requests was 2.084–5.574 s on Classic and 2.119–5.583 s on Pro, including queueing. Each series ended with one additional request after five idle seconds. The table shows those requests, with memory sampled inside About while TLS was active.
+
+| Device and series | TCP + TLS | Free internal bytes | Largest block in bytes | Minimum free stack in bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Classic, first | 12.016 s | 52,348 | 47,092 | 6,392 |
+| Classic, second | 2.205 s | 51,836 | 45,044 | 5,976 |
+| Pro, first | 2.218 s | 60,716 | 57,332 | 6,356 |
+| Pro, second | 2.204 s | 58,196 | 51,188 | 5,968 |
+
+The 12-second Classic connection succeeded. Its delay remains unexplained. These two samples per board cannot establish long-term memory stability or quantify free memory after shutdown. The Classic SD test interrupted a download, then compared SHA-256 on two complete 105,100-byte downloads of `/current_14d.alp`. The hashes matched. Pro lacked that fixture. Both boards rejected incomplete and invalid SD uploads and removed the staged file.
+
+### Listener shutdown measurements
+
+A temporary diagnostic build replaced the renewal and reboot step with a stop, a five-second pause and a restart using the same P-256 identity. Each of three AP cycles included two concurrent About requests and a follow-up request. The table gives free internal 8-bit heap in bytes. The two shutdown samples matched in every cycle.
+
+| Board | Cycle | Before stop | Stopped and five seconds later | Restarted | Largest block while stopped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Classic | 1 | 56,344 | 128,448 | 64,996 | 61,428 |
+| Classic | 2 | 55,644 | 127,776 | 64,320 | 61,428 |
+| Classic | 3 | 54,732 | 126,856 | 63,380 | 61,428 |
+| Pro | 1 | 61,780 | 133,916 | 70,440 | 65,524 |
+| Pro | 2 | 60,872 | 133,008 | 69,532 | 65,524 |
+| Pro | 3 | 59,812 | 131,948 | 68,472 | 65,524 |
+
+Between cycles 1 and 3, free memory after shutdown fell by 1,592 bytes on Classic and 1,968 on Pro. The largest free block stayed constant. Three cycles cannot distinguish transient network allocations from persistent growth. Minimum HTTPS task stack headroom across the paired requests was 6,368 and 6,472 bytes respectively. Both boards served the same certificate after the third restart. Production firmware reboots after renewal.
+
+### Hardware run on 2026-12-19
+
+Classic ESP32-D0WDQ6 revision 1 without PSRAM and Pro revision 1.1 used PlatformIO Espressif32 6.9.0, Arduino 2.0.17 and ESP-IDF 4.4.7 at 240 MHz. USB resets kept power connected. The isolated WPA2 station tests used a temporary 2.4 GHz hotspot on channel 6. Tests used disposable PINs and Wi-Fi settings.
+
+Each device passed 154 RSA baseline checks (55 AP, 55 untrusted and 44 trusted, with two handshake samples per mode). Including the additional routes and form checks, the respective totals were 68, 62 and 51 per device. The Pro station timeout observed on the earlier read-only server did not recur. Its two trusted station TCP + TLS samples were 1.984 and 2.003 seconds. All six authentication, About and PEM checks passed again after reboot. These samples are too few to rule out intermittent timeouts.
+
+Both devices passed RSA reuse, P-256 first provisioning and reboot, renewal, deletion and format on disposable images. The four fingerprint lines sent to the OLED matched the TLS certificate, About and PEM download. The serial comparison cannot establish physical legibility. Malformed RSA left SPIFFS byte-identical and refused TCP connections on both ports. Renewal preserved both RSA files byte for byte. Deletion and format each produced a new P-256 pair without RSA files.
+
+With P-256, each device passed 171 baseline checks, including three fresh handshake samples per mode. The same leaf survived the change from AP to both station networks. In station mode `obs.local` resolved to the device and validated. The numeric station IP failed name verification as expected. Renewal on trusted Wi-Fi shut down the servers, wrote a different certificate to slot 1 and preserved the original slot 0 certificate on both devices.
+
+| Board | Network | Checks | Median TCP + TLS | Free / minimum heap |
+| --- | --- | ---: | ---: | ---: |
+| Classic | AP | 70 | 2.209 s | 62 / 47 KiB |
+| Classic | Untrusted | 56 | 2.028 s | 68 / 54 KiB |
+| Classic | Trusted | 45 | 2.054 s | 68 / 53 KiB |
+| Pro | AP | 70 | 2.178 s | 66 / 52 KiB |
+| Pro | Untrusted | 56 | 2.119 s | 73 / 58 KiB |
+| Pro | Trusted | 45 | 2.117 s | 74 / 59 KiB |
+
+The builds with queued TLS connections measured 2,279,280 bytes on Classic (SHA-256 prefix `53dba479f82d2f`) and 2,276,912 on Pro (`b0387dd44d4dc1`). The 256,912-byte Classic flashApp v0.3.111 and 215,488-byte Pro flashApp v0.2.82 fit the 262,144-byte helper slot. The Classic RSA route run preceded the final SD staging and instrumentation changes. Both application-only uploads verified the 524,288 bytes outside the application slot before boot.
+
+| Cold AP boot | P-256 generation and storage | Listener ready after reset |
+| --- | ---: | ---: |
+| Classic, erased SPIFFS | 1.759 s | 12.366 s |
+| Pro, settings only | 1.553 s | 6.796 s |
+
+These are single observations from the firmware log. The starting storage and GPS state differ.
+
+On Classic, a non-erased corrupt SPIFFS partition stayed byte-identical. An erased partition received readable settings and a P-256 pair. Downgrading the application alone to the legacy default at `2f89221` generated a separate RSA pair. Reinstalling the native application selected the original P-256 fingerprint. The settings and both EC files were unchanged.
+
+## Local CI and CodeQL
+
+On 2026-12-19 the host suites, the four PlatformIO probes, revision and partition checks, both isolated production builds and twelve offline upload tests passed. CodeQL 2.27.7 reported no results in the default C++ or Actions code scanning suites after workflow permissions were narrowed. The build jobs have read access. Only the draft-release job on a push to main can write repository contents. Local actionlint and a six-file release staging check passed. The hosted workflows, SonarCloud and release publication were outside the local run.
 
 ## Checks during migration
 
@@ -465,6 +537,8 @@ An earlier Pro RSA test passed once on configured Wi-Fi, then TLS handshakes tim
 - With each handler group, check the relevant [route matrix](#legacy-route-baseline) entries. Denied requests must leave settings unchanged and disclose no protected content.
 
 ## Browser compatibility
+
+**Firefox 162.0 on Ubuntu 26.04.1 LTS, 2026-12-19.** On each device, headless WebDriver reported `insecure certificate` on first use of `https://172.20.0.1/about`. In a separate temporary profile with the verified test certificate imported into NSS, authenticated About loaded with certificate verification enabled. This covered both clock-based and build-year P-256 validity. The profiles were removed. The TLS client separately verified `obs.local`, the AP IP, wrong-name rejection and unrelated trust rejection.
 
 Test the integrated P-256 server in Safari on iOS, Chrome on Android and Firefox on desktop. Record browser and OS versions, URL and exact warnings.
 
@@ -476,7 +550,11 @@ Test the integrated P-256 server in Safari on iOS, Chrome on Android and Firefox
 
 Run these checks on the integrated firmware before release. Include Classic **ESP32-D0WDQ6 revision 1 without PSRAM** and Pro. Record the commit, toolchain, board, CPU frequency, clock and network conditions.
 
-- [ ] Repeat the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection, OLED fingerprint and [browser compatibility](#browser-compatibility).
-- [ ] Complete the [persistence matrix](#spiffs-persistence-tests), including the [retirement snapshots](#retirement-snapshots). Cover Classic startup on erased and corrupt storage, downgrade and re-upgrade. Verify settings and identity recovery.
-- [ ] Measure cold generation, boot time and TLS latency. With two clients, repeat listener restarts and large transfers. Record internal heap, largest free block and stack headroom after warm-up, immediately after shutdown and after a fixed idle delay. Investigate sustained losses against the [Pro observations](#persistent-https-probe).
-- [ ] Interrupt and retry SD transfers, compare hashes and check cleanup. Verify clean installation and upgrade without erasing existing data on a recoverable board. Check that `flashApp` fits `ota_1` and both update paths work.
+- [x] Run the [baseline](#run-the-configuration-server-baseline) for RSA and P-256 in all three network modes. Check certificate names, wrong-name and unrelated-trust rejection. Compare the OLED input, TLS peer, About and PEM fingerprints.
+- [x] Exercise [persistence](#spiffs-persistence-tests) with host failure injection, [retirement snapshots](#retirement-snapshots), Classic erased and corrupt storage, downgrade, re-upgrade and identity recovery. Physical power cuts are excluded.
+- [x] Measure cold generation, boot time and TLS latency. Repeat simultaneous requests before and after SD operations and sample memory after a fixed delay.
+- [x] Interrupt and retry the Classic SD transfer, compare hashes and check partial upload cleanup on both devices. Verify both installed helpers fit `ota_1`.
+- [x] Compare [memory](#listener-shutdown-measurements) immediately after listener shutdown and five seconds later across repeated starts.
+- [ ] Verify successful updates through both multipart and URL paths on a recoverable device.
+- [ ] Inspect the OLED physically, including PIN, fingerprint and recovery prompt. Verify the short tap and the deliberate six-second hold with a disposable invalid store.
+- [ ] Complete [browser tests](#browser-compatibility) on iOS Safari and Android Chrome. Check desktop Firefox over station Wi-Fi and after certificate replacement.
