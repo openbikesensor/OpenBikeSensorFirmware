@@ -14,6 +14,7 @@ using Fields = std::vector<std::pair<String, String>>;
 class Request {
 public:
   explicit Request(httpd_req_t *req) : req(req), remaining(req->content_len) {}
+  bool isOnListener(httpd_handle_t listener) const { return req->handle == listener; }
   String header(const char *name) const;
   IPAddress clientIp() const;
   String basicPassword() const;

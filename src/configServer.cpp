@@ -1078,7 +1078,7 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
 
 static void printAbout(Print *res, const String &userAgent, const String &host,
                        const IPAddress &clientIp, const String &language,
-                       const uint8_t *cert, size_t certLength) {
+                       bool secure, const uint8_t *cert, size_t certLength) {
   res->print(pageHeader("About"));
   String page;
   gps.pollStatistics(); // takes ~100ms!
@@ -1141,7 +1141,8 @@ static void printAbout(Print *res, const String &userAgent, const String &host,
   }
   dir.close();
   page += keyValue("SPIFFS files", files);
-  page += keyValue("System date time", TimeUtils::dateTimeToString(file.getLastWrite()));
+  page += keyValue("System date time",
+                   TimeUtils::systemTimeIsSet() ? TimeUtils::dateTimeToString() : String("Clock not set"));
   page += keyValue("System millis", String(millis()));
 
   if (voltageMeter) {
@@ -1246,6 +1247,7 @@ static void printAbout(Print *res, const String &userAgent, const String &host,
   page += keyValue("Channel", WiFi.channel());
 
   page += "<h3>HTTP</h3>";
+  page += keyValue("Connection protocol", secure ? "HTTPS" : "HTTP");
   page += keyValue("User Agent", ObsUtils::encodeForXmlText(userAgent));
   page += keyValue("Request Host", ObsUtils::encodeForXmlText(host));
   page += keyValue("Client IP", clientIp.toString());
@@ -1261,7 +1263,7 @@ static void handleAbout(Request *req, Response *res) {
   res->setHeader("Content-Type", "text/html");
   printAbout(res, req->header("user-agent").c_str(), req->header("host").c_str(),
              req->clientIp(), req->header("Accept-Language").c_str(),
-             nativeCert, nativeCertLength);
+             req->isOnListener(secureServer), nativeCert, nativeCertLength);
 }
 
 static void handleReboot(Request *, Response * res) {

@@ -60,7 +60,7 @@ On the hosted `5c16d2f` revision, the build, native HTTPS and CodeQL checks pass
 
 ## Regression reference
 
-Use the relevant section below only when investigating a failure or changing that component. Earlier probe logs and detailed measurements are in Git at `7d518b5:TESTING-HTTPS.md` and in the [baseline reports](tests/https/baseline). The legacy server passed 208 checks per board. Both boards also passed RSA and P-256 probes on Arduino and ESP-IDF 6.
+Use the relevant section below only when investigating a failure or changing that component. Earlier probe logs and detailed measurements are in Git at `7d518b5:TESTING-HTTPS.md` and `362f34c:tests/https/baseline`. The legacy server passed 208 checks per board. Both boards also passed RSA and P-256 probes on Arduino and ESP-IDF 6.
 
 ### After testing
 
@@ -121,6 +121,13 @@ c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitiz
 ```
 
 ## SPIFFS persistence tests
+
+For targeted hardware checks, build the serial-only persistence probe or the persistence probe with HTTPS.
+
+```sh
+pio run -d tests/https/arduino -e https-persistence
+pio run -d tests/https/arduino -e https-persistent-server
+```
 
 The [store](src/utils/httpsIdentityStore.cpp) selects a verified EC slot via a positive NVS `obs_tls/generation`. Without a marker, any EC file blocks RSA fallback and provisioning. All eight missing-marker cases passed on Classic firmware and the Pro serial probe. Restoring matching NVS and SPIFFS recovered the original fingerprint. Never guess the active slot from files alone.
 
