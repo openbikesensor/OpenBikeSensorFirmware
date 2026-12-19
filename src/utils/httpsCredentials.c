@@ -151,18 +151,24 @@ int obs_tls_generate_ec(obs_tls_ec_identity *id, const char *not_before,
     memcpy(san + sizeof(san) - 4, ap_ipv4, 4);
     // DER SEQUENCE containing id-kp-serverAuth (1.3.6.1.5.5.7.3.1).
     const uint8_t eku[] = {0x30, 10, 0x06, 8, 0x2b, 6, 1, 5, 5, 7, 3, 1};
-    if ((ret = set_random_serial(&writer)) != 0 ||
-        (ret = mbedtls_x509write_crt_set_subject_name(&writer, "CN=obs.local")) != 0 ||
-        (ret = mbedtls_x509write_crt_set_issuer_name(&writer, "CN=obs.local")) != 0 ||
-        (ret = mbedtls_x509write_crt_set_validity(&writer, not_before, not_after)) != 0 ||
-        (ret = mbedtls_x509write_crt_set_basic_constraints(&writer, 0, -1)) != 0 ||
-        (ret = mbedtls_x509write_crt_set_key_usage(&writer, MBEDTLS_X509_KU_DIGITAL_SIGNATURE)) != 0 ||
-        (ret = mbedtls_x509write_crt_set_extension(&writer, MBEDTLS_OID_SUBJECT_ALT_NAME,
-                  MBEDTLS_OID_SIZE(MBEDTLS_OID_SUBJECT_ALT_NAME), 0, san, sizeof(san))) != 0 ||
-        (ret = mbedtls_x509write_crt_set_extension(&writer, MBEDTLS_OID_EXTENDED_KEY_USAGE,
-                  MBEDTLS_OID_SIZE(MBEDTLS_OID_EXTENDED_KEY_USAGE), 0, eku, sizeof(eku))) != 0) {
-        goto cleanup;
-    }
+    ret = set_random_serial(&writer);
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_subject_name(&writer, "CN=obs.local");
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_issuer_name(&writer, "CN=obs.local");
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_validity(&writer, not_before, not_after);
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_basic_constraints(&writer, 0, -1);
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_key_usage(&writer, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_extension(&writer, MBEDTLS_OID_SUBJECT_ALT_NAME,
+              MBEDTLS_OID_SIZE(MBEDTLS_OID_SUBJECT_ALT_NAME), 0, san, sizeof(san));
+    if (ret != 0) goto cleanup;
+    ret = mbedtls_x509write_crt_set_extension(&writer, MBEDTLS_OID_EXTENDED_KEY_USAGE,
+              MBEDTLS_OID_SIZE(MBEDTLS_OID_EXTENDED_KEY_USAGE), 0, eku, sizeof(eku));
+    if (ret != 0) goto cleanup;
 #if ESP_IDF_VERSION_MAJOR >= 6
     ret = mbedtls_x509write_crt_der(&writer, id->cert, sizeof(id->cert));
 #else

@@ -2278,14 +2278,17 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   File file = SD.open(stagedFirmware, FILE_WRITE);
   size_t written = 0;
-  bool received = file && req->upload([&](const uint8_t *data, size_t count) {
-    if (file.write(data, count) != count) return false;
-    written += count;
-    if (written / 16384 != (written - count) / 16384) {
-      obsDisplay->drawWaitBar(4, written / 16384);
-    }
-    return true;
-  });
+  bool received = false;
+  if (file) {
+    received = req->upload([&](const uint8_t *data, size_t count) {
+      if (file.write(data, count) != count) return false;
+      written += count;
+      if (written / 16384 != (written - count) / 16384) {
+        obsDisplay->drawWaitBar(4, written / 16384);
+      }
+      return true;
+    });
+  }
   file.close();
   obsDisplay->clearProgressBar(4);
   const String error = activateSdFirmware(received && written);
@@ -2318,11 +2321,11 @@ static void printCertificatePem(Print *out, const uint8_t *der, size_t length) {
 
 namespace {
 
-static bool matches(const char *uri, size_t pathLength, const char *path) {
+bool matches(const char *uri, size_t pathLength, const char *path) {
   return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
-static esp_err_t dispatch(httpd_req_t *request) {
+esp_err_t dispatch(httpd_req_t *request) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None) return ESP_FAIL;
   Request req(request);
@@ -2369,7 +2372,7 @@ static esp_err_t dispatch(httpd_req_t *request) {
   return res.finalize();
 }
 
-static esp_err_t serveHttps(httpd_req_t *request) {
+esp_err_t serveHttps(httpd_req_t *request) {
   const int socket = httpd_req_to_sockfd(request);
   const esp_err_t result = dispatch(request);
   if (result != ESP_OK) return result;
@@ -2377,7 +2380,7 @@ static esp_err_t serveHttps(httpd_req_t *request) {
   return httpd_sess_trigger_close(request->handle, socket);
 }
 
-static esp_err_t registerRoutes(httpd_handle_t listener) {
+esp_err_t registerRoutes(httpd_handle_t listener) {
   for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
     const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : dispatch, nullptr};
     esp_err_t result = httpd_register_uri_handler(listener, &handler);
@@ -2386,7 +2389,7 @@ static esp_err_t registerRoutes(httpd_handle_t listener) {
   return ESP_OK;
 }
 
-static void nativeHttpsError(const char *message) {
+void nativeHttpsError(const char *message) {
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
   nativeCertLength = 0;
   updateDisplay(obsDisplay, "HTTPS error");
@@ -2403,7 +2406,8 @@ static void stopListeners() {
   // No state lock here. A server task can still be waiting for the lock.
   if (plainServer) httpd_stop(plainServer);
   if (secureServer) httpd_ssl_stop(secureServer);
-  plainServer = secureServer = nullptr;
+  plainServer = nullptr;
+  secureServer = nullptr;
   releaseHttpsRecordBuffers();
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
   nativeCertLength = 0;

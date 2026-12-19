@@ -21,14 +21,14 @@ std::string parameter(const std::string &header, const char *name) {
   size_t pos = header.find(';');
   while (pos != std::string::npos) {
     pos = header.find_first_not_of(" \t", pos + 1);
-    if (pos == std::string::npos) break;
+    if (pos == std::string::npos) return {};
     size_t eq = header.find('=', pos);
-    if (eq == std::string::npos) break;
+    if (eq == std::string::npos) return {};
     size_t start = eq + 1;
     bool quoted = start < header.size() && header[start] == '"';
     if (quoted) ++start;
     size_t end = header.find(quoted ? '"' : ';', start);
-    if (quoted && end == std::string::npos) break;
+    if (quoted && end == std::string::npos) return {};
     if (eq - pos == strlen(name) && !strncasecmp(header.data() + pos, name, eq - pos)) {
       return header.substr(start, end - start);
     }
@@ -88,7 +88,9 @@ private:
       if (begin == end && !fill()) return false;
       char c = buffer[begin++];
       if (c == '\r') {
-        return (begin < end || fill()) && buffer[begin++] == '\n';
+        if (begin == end && !fill()) return false;
+        const char next = buffer[begin++];
+        return next == '\n';
       }
       if (c == '\n' || c == 0) return false;
       line += c;

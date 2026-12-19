@@ -10,7 +10,7 @@ constexpr int renewalDays = 30;
 int monthDays(int year, int month) {
   constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
   const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-  return days[month - 1] + (month == 2 && leap);
+  return month == 2 && leap ? 29 : days[month - 1];
 }
 
 bool valid(const HttpsUtc &t) {
