@@ -526,7 +526,16 @@ String getIp() {
   }
 }
 
+#ifdef OBS_NATIVE_HTTPS
+static String activeFingerprint;
+static bool showingFingerprint;
+static uint32_t fingerprintSince;
+#endif
+
 void updateDisplay(DisplayDevice * const display, String action = "") {
+#ifdef OBS_NATIVE_HTTPS
+  showingFingerprint = false;
+#endif
   if (action.isEmpty()) {
     display->showTextOnGrid(0, 0, "Ver.:");
     display->showTextOnGrid(1, 0, OBSVersion);
@@ -562,6 +571,33 @@ void updateDisplay(DisplayDevice * const display, String action = "") {
   }
 }
 
+
+#ifdef OBS_NATIVE_HTTPS
+static void showNetworkDetails() {
+  obsDisplay->clear();
+  updateDisplay(obsDisplay);
+  obsDisplay->showTextOnGrid(0, 5, "Tap: TLS fingerprint");
+}
+
+bool toggleCertificateDisplay() {
+  if (activeFingerprint.length() != 64) return false;
+  if (showingFingerprint) {
+    showNetworkDetails();
+  } else {
+    obsDisplay->clear();
+    obsDisplay->showTextOnGrid(0, 0, "TLS SHA-256");
+    for (unsigned row = 0; row < 4; ++row) {
+      const String line = activeFingerprint.substring(row * 16, (row + 1) * 16);
+      obsDisplay->showTextOnGrid(0, row + 1, line);
+      log_i("TLS fingerprint %u/4 %s", row + 1, line.c_str());
+    }
+    obsDisplay->showTextOnGrid(0, 5, "Tap: network");
+    showingFingerprint = true;
+    fingerprintSince = millis();
+  }
+  return true;
+}
+#endif
 
 void registerPages(HTTPServer * httpServer) {
   httpServer->setDefaultNode(new ResourceNode("", LEGACY_HTTP_GET, handleNotFound));
@@ -2161,6 +2197,9 @@ static uint16_t countFilesInRoot() {
 
 static bool checkHttpPin(const String &incomingPassword) {
   configServerWasConnectedViaHttpFlag = true;
+#ifdef OBS_NATIVE_HTTPS
+  if (showingFingerprint) showNetworkDetails();
+#endif
 
   String httpPin = theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN);
 
@@ -2180,7 +2219,6 @@ static bool checkHttpPin(const String &incomingPassword) {
     return true;
   }
 
-  log_i("HTTP password: %s", httpPin.c_str());
   obsDisplay->clearProgressBar(5);
   obsDisplay->cleanGridCell(0, 3);
   obsDisplay->cleanGridCell(0, 4);
@@ -2232,6 +2270,8 @@ void configServerHandle() {
 #ifndef OBS_NATIVE_HTTPS
   server->loop();
   insecureServer->loop();
+#else
+  if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
 #endif
   if (dnsServer) {
     dnsServer->processNextRequest();
@@ -2610,6 +2650,12 @@ static void createNativeHttpsServer() {
     log_e("Native HTTPS startup failed: %s", esp_err_to_name(result));
     nativeHttpsError("Server failed");
     return;
+  }
+  uint8_t digest[32];
+  if (mbedtls_sha256_ret(nativeCert, nativeCertLength, digest, 0) == 0) {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    activeFingerprint = ObsUtils::sha256ToString(digest);
+    toggleCertificateDisplay();
   }
   log_i("Native HTTPS ready on port 443");
 }

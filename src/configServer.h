@@ -56,6 +56,7 @@ void configServerHandle();
 #include <mutex>
 // Share device state between the Arduino loop and the native server task.
 std::mutex &configServerMutex();
+bool toggleCertificateDisplay();
 #endif
 
 

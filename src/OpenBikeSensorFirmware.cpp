@@ -415,8 +415,13 @@ void serverLoop() {
 
 void handleButtonInServerMode() {
   button.handle();
+  const bool released = button.gotPressed();
+#ifdef OBS_NATIVE_HTTPS
+  if (released && button.getPreviousStateMillis() < LONG_BUTTON_PRESS_TIME_MS &&
+      toggleCertificateDisplay()) return;
+#endif
   if (!configServerWasConnectedViaHttp()) {
-    if (button.gotPressed()) {
+    if (released) {
       obsDisplay->showTextOnGrid(0, 3, "Press the button for");
       obsDisplay->showTextOnGrid(0, 4, "automatic track upload.");
       obsDisplay->clearProgressBar(5);
