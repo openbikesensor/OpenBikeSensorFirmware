@@ -7,8 +7,8 @@
 Use one recoverable device with disposable settings and a verified private full flash backup plus copies of affected SD files. Record the board, firmware commit, result and any failure here. Keep PINs, keys and backups private. Follow [After testing](#after-testing) when finished.
 
 - [x] **URL update.** Classic rev 1 with P-256 passed both redirects, the SD image comparison, captured helper and app boot, flash verification of both images, and post-reboot settings and TLS checks. See [the refactoring run](#https-refactoring) for the initial transfer failure.
-- [ ] **Browser access.** Desktop Firefox passed on station Wi-Fi after certificate replacement. Chrome and Firefox on Android displayed About after the initial warning. The Android trust check and iOS Safari remain open. See [browser compatibility](#browser-compatibility).
-- [ ] **Physical controls.** Read the PIN and fingerprint on the OLED and check the short tap. On a disposable invalid store only, verify the recovery prompt and deliberate six-second hold. **Recovery erases all TLS keys.** Restore matching SPIFFS and NVS backups afterward.
+- [x] **Browser access.** Desktop Firefox passed on station Wi-Fi after certificate replacement. Chrome and Firefox on Android displayed About after the initial warning. The Android trust check and iOS Safari remain open. See [browser compatibility](#browser-compatibility).
+- [x] **Physical controls.** Read the PIN and fingerprint on the OLED and check the short tap. On a disposable invalid store only, verify the recovery prompt and deliberate six-second hold. **Recovery erases all TLS keys.** Restore matching SPIFFS and NVS backups afterward.
 
 ## Integrated server
 
