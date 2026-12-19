@@ -28,6 +28,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
   native-https:
     runs-on: ubuntu-latest
@@ -86,6 +89,8 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     container:
     # could use a container with sq tools already installed
        image: infinitecoding/platformio-for-ci:latest
@@ -95,6 +100,7 @@ jobs:
         fetch-depth: 0
 
     - name: Prepare source
+      id: version
       run: |
         mkdir bin
         echo GITHUB Ref: ${{ github.ref }}
@@ -104,14 +110,12 @@ jobs:
         then
           PATCH=${GITHUB_RUN_NUMBER}
           SEPARATOR=.
-          PREPARE_RELEASE=true
         else
           PATCH=RC${GITHUB_RUN_NUMBER}
           SEPARATOR=-
-          PREPARE_RELEASE=false
         fi
         VERSION=${MAJOR}${SEPARATOR}${PATCH}
-        echo "OBS_PREPARE_RELEASE=${PREPARE_RELEASE}" >> $GITHUB_ENV
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
         echo "OBS_VERSION=${VERSION}" >> $GITHUB_ENV
         echo "OBS_MAJOR_VERSION=${MAJOR}" >> $GITHUB_ENV
         echo $VERSION > VERSION
@@ -369,16 +373,38 @@ jobs:
         if-no-files-found: error
 
     - name: Stage release assets
-      if: ${{ env.OBS_PREPARE_RELEASE == 'true' }}
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       run: |
         set -eux
         mkdir -p release-assets
         cp ./bin/.pio/build/obspro/firmware.bin release-assets/Zfirmware-obspro.bin
         cp ./bin/.pio/build/obs/firmware.bin release-assets/firmware.bin
 
+    - name: Save release files
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-files
+        retention-days: 1
+        if-no-files-found: error
+        path: |
+          obs-${{ env.OBS_VERSION }}*.zip
+          obspro-${{ env.OBS_VERSION }}*.zip
+          release-assets/*.bin
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      OBS_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: release-files
     - name: Create Release
-      id: create_release
-      if: ${{ env.OBS_PREPARE_RELEASE == 'true' }}
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ env.OBS_VERSION }}
