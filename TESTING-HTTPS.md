@@ -6,8 +6,8 @@
 
 Use one recoverable device with disposable settings and a verified private full flash backup plus copies of affected SD files. Record the board, firmware commit, result and any failure here. Keep PINs, keys and backups private. Follow [After testing](#after-testing) when finished.
 
-- [ ] **URL update.** Install known compatible helper and application images through `POST /updateFlashUrl` and `POST /updateSdUrl`. Expect redirects to `/updatesd` and `/reboot` respectively. Capture the reboot log, verify both installed images, boot into `app` and confirm settings, TLS fingerprint and authenticated About. Multipart uploads are already covered.
-- [ ] **Browser access.** Check [P-256 compatibility](#browser-compatibility) on iOS Safari and Android Chrome. Use desktop Firefox for station Wi-Fi and certificate replacement.
+- [x] **URL update.** Classic rev 1 with P-256 passed both redirects, the SD image comparison, captured helper and app boot, flash verification of both images, and post-reboot settings and TLS checks. See [the refactoring run](#https-refactoring) for the initial transfer failure.
+- [ ] **Browser access.** Desktop Firefox passed on station Wi-Fi after certificate replacement. Check [P-256 compatibility](#browser-compatibility) on iOS Safari and Android Chrome.
 - [ ] **Physical controls.** Read the PIN and fingerprint on the OLED and check the short tap. On a disposable invalid store only, verify the recovery prompt and deliberate six-second hold. **Recovery erases all TLS keys.** Restore matching SPIFFS and NVS backups afterward.
 
 ## Integrated server
@@ -43,6 +43,18 @@ For the remaining browsers, record OS, version, URL and warnings. Use the actual
 ## Local CI and CodeQL
 
 On 2026-12-19 the host suites, the four PlatformIO probes, revision and partition checks, both isolated production builds and twelve offline upload tests passed. CodeQL 2.27.7 reported no results in the default C++ or Actions code scanning suites after workflow permissions were narrowed. The build jobs have read access. Only the draft-release job on a push to main can write repository contents. Local actionlint and a six-file release staging check passed. The hosted workflows, SonarCloud and release publication were outside the local run.
+
+### HTTPS refactoring
+
+Commit `0693f9d` passed the three UBSan host suites and twelve offline app-only upload tests. Clean PlatformIO builds and partition checks passed for Classic and Pro. Compared with `5c16d2f`, static RAM stayed at 70,844 bytes (Classic) and 70,356 bytes (Pro). Flash usage fell by 20 and 8 bytes respectively. The Classic compiler emitted the same stack frame sizes for request dispatch and multipart upload. Local CodeQL 2.27.7 reported zero results with the default C++ code scanning suite.
+
+On Classic rev 1, the app-only upload verified a private 4 MiB backup and all 524,288 bytes outside the app partition. The candidate then served the existing RSA leaf and matching PEM, challenged unauthenticated HTTPS, served the HTTP landing page, resolved an About URL with a query string, and returned 404 for POST to About. The existing SD application was backed up before testing the URL updater.
+
+The Security form renewed the RSA certificate to P-256. After reboot on station Wi-Fi, authenticated About and the certificate download agreed with the serial fingerprint, and the previous certificate pin rejected the connection. Returning to the AP preserved the new fingerprint. Firefox 162.0.1 on Ubuntu returned `insecure certificate` at `https://obs.local/about` when the verified leaf was imported into a temporary NSS profile with SSL peer trust (`P,,`). In the same profile, SSL trust-anchor import (`C,,`) allowed authenticated About with WebDriver certificate verification enabled.
+
+With the RSA leaf active, the helper request reached the local HTTPS fixture but redirected to `/about` after the transfer ended early. With P-256 active and the fixture serving HTTP/1.1 in 2 KiB writes, `/updateFlashUrl` redirected to `/updatesd` and `/updateSdUrl` redirected to `/reboot`. The latter wrote an SD image identical to the Classic build. The certificate and fixture changed between runs, so the first failure has no isolated cause. The captured reboot ran `flashApp`, found the SD image, then booted `app`. The configuration JSON, authenticated About and P-256 fingerprint matched after reboot.
+
+On the hosted `5c16d2f` revision, the build, native HTTPS and CodeQL checks passed. The [SonarCloud quality gate](https://sonarcloud.io/dashboard?id=openbikesensor_OpenBikeSensorFirmware&pullRequest=398) reported two `cpp:S5332` findings on the literal HTTP Referer comparisons in `handleHttpAction`. They implement the documented opt-in from the HTTP landing page. Both findings remain open for review.
 
 ## Regression reference
 

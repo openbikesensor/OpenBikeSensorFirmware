@@ -6,6 +6,6 @@ An empty store gets a device-specific P-256/SHA-256 certificate. Existing RSA de
 
 ## Next step
 
-Run the [three remaining acceptance checks](TESTING-HTTPS.md#hardware-release-checklist) once, starting with the URL updater. Record results there. Reopen completed checks only for a relevant code change or a reproducible failure.
+Complete the open browser and physical control checks in the [hardware release checklist](TESTING-HTTPS.md#hardware-release-checklist). The P-256 URL update and reboot passed on Classic. Reopen completed checks only for a relevant code change or a reproducible failure.
 
-Then review the hosted CI results and finish [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). The [hardware and local CI results](TESTING-HTTPS.md#integrated-server) already cover both boards. Further benchmarks, physical power cuts and an SDK upgrade are outside this migration.
+Review the hosted CI results for the final commit, including the [open SonarCloud findings](TESTING-HTTPS.md#https-refactoring), and finish [PR #398](https://github.com/openbikesensor/OpenBikeSensorFirmware/pull/398). The [hardware and local CI results](TESTING-HTTPS.md#integrated-server) already cover both boards. Further benchmarks, physical power cuts and an SDK upgrade are outside this migration.
