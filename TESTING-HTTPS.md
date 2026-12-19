@@ -7,7 +7,7 @@
 Use one recoverable device with disposable settings and a verified private full flash backup plus copies of affected SD files. Record the board, firmware commit, result and any failure here. Keep PINs, keys and backups private. Follow [After testing](#after-testing) when finished.
 
 - [x] **URL update.** Classic rev 1 with P-256 passed both redirects, the SD image comparison, captured helper and app boot, flash verification of both images, and post-reboot settings and TLS checks. See [the refactoring run](#https-refactoring) for the initial transfer failure.
-- [ ] **Browser access.** Desktop Firefox passed on station Wi-Fi after certificate replacement. Check [P-256 compatibility](#browser-compatibility) on iOS Safari and Android Chrome.
+- [ ] **Browser access.** Desktop Firefox passed on station Wi-Fi after certificate replacement. Chrome and Firefox on Android displayed About after the initial warning. The Android trust check and iOS Safari remain open. See [browser compatibility](#browser-compatibility).
 - [ ] **Physical controls.** Read the PIN and fingerprint on the OLED and check the short tap. On a disposable invalid store only, verify the recovery prompt and deliberate six-second hold. **Recovery erases all TLS keys.** Restore matching SPIFFS and NVS backups afterward.
 
 ## Integrated server
@@ -37,6 +37,8 @@ Both multipart requests succeeded. The original log ended before reboot. On reco
 ## Browser compatibility
 
 Firefox 162 on Ubuntu rejected the self-signed leaf on first use as expected. With the verified certificate imported into a temporary NSS profile, authenticated About loaded on both APs with validation enabled for both validity policies. The TLS client rejected wrong names and unrelated trust anchors.
+
+On the Classic P-256 AP, Firefox and Chrome on Android both showed a certificate warning and then loaded About. The reported fingerprint matched. The test confirmed browser access after the warning. A subsequent connection with saved trust and full validation is still unverified.
 
 For the remaining browsers, record OS, version, URL and warnings. Use the actual AP address or `https://obs.local/about` on station Wi-Fi. A numeric station IP is outside the SANs. Compare the OLED fingerprint before trusting a leaf. Where supported, enable trust and retry with validation enabled. Bypassing a warning does not demonstrate trust. After renewal, confirm the old pin fails and the new fingerprint matches About and `/cert` after reboot.
 
