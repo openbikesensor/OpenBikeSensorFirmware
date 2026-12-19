@@ -27,8 +27,10 @@
 #include "OpenBikeSensorFirmware.h"
 #include "variant.h"
 
-#include "SPIFFS.h"
+#include <algorithm>
+#include <esp_partition.h>
 #include <rom/rtc.h>
+#include "SPIFFS.h"
 
 #ifndef BUILD_NUMBER
 #define BUILD_NUMBER "local"
@@ -402,6 +404,8 @@ void setup() {
 }
 
 void serverLoop() {
+  processCertificateAction();
+  std::lock_guard<std::mutex> lock(configServerMutex());
   gps.handle();
   configServerHandle();
   sensorManager->pollDistancesAlternating();
@@ -410,8 +414,11 @@ void serverLoop() {
 
 void handleButtonInServerMode() {
   button.handle();
+  const bool released = button.gotPressed();
+  if (released && button.getPreviousStateMillis() < LONG_BUTTON_PRESS_TIME_MS &&
+      toggleCertificateDisplay()) return;
   if (!configServerWasConnectedViaHttp()) {
-    if (button.gotPressed()) {
+    if (released) {
       obsDisplay->showTextOnGrid(0, 3, "Press the button for");
       obsDisplay->showTextOnGrid(0, 4, "automatic track upload.");
       obsDisplay->clearProgressBar(5);
@@ -633,11 +640,27 @@ uint8_t batteryPercentage() {
   return result;
 }
 
+static bool isSpiffsErased() {
+  const esp_partition_t *partition = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+  if (!partition) return false;
+
+  uint8_t block[256];
+  for (size_t offset = 0; offset < partition->size; offset += sizeof(block)) {
+    const size_t length = std::min(sizeof(block), static_cast<size_t>(partition->size) - offset);
+    if (esp_partition_read(partition, offset, block, length) != ESP_OK) return false;
+    for (size_t i = 0; i < length; ++i) {
+      if (block[i] != 0xff) return false;
+    }
+  }
+  return true;
+}
+
 bool loadConfig(ObsConfig &cfg) {
   bool isNew = false;
   obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Config... ");
 
-  if (!SPIFFS.begin(true)) {
+  if (!SPIFFS.begin(false) && !(isSpiffsErased() && SPIFFS.format() && SPIFFS.begin(false))) {
     log_e("An Error has occurred while mounting SPIFFS");
     obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Config... error ");
     obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Please reboot!");

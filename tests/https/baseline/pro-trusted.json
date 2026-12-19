@@ -1,0 +1,673 @@
+{
+  "passed": true,
+  "failure": null,
+  "firmware": "v0.22-dev (ota_0 ELF SHA-256 prefix d49c2ef5e099ea6c69e97cfc)",
+  "board": "Pro ESP32-D0WDQ6 rev 1",
+  "network": "trusted",
+  "http_opt_in": false,
+  "client_openssl": "OpenSSL 3.5.5 27 Jan 2026",
+  "leaf_sha256": "c02b51d421e0784604fdbc89b9791028630db2933676e81123da995aae3e321c",
+  "tls": {
+    "version": "TLSv1.2",
+    "cipher": "ECDHE-RSA-AES256-GCM-SHA384"
+  },
+  "about": {
+    "Chip Model": "ESP32-D0WDQ6",
+    "Chip Revision": "1",
+    "IDF Version": "v4.4.7-dirty",
+    "Arduino Version": "2.0.17",
+    "Heap size": "258KiB",
+    "Free heap": "79KiB",
+    "Min. free heap": "66KiB"
+  },
+  "tcp_tls_samples_ms": [
+    1737.671,
+    1733.007,
+    1740.973,
+    1742.486,
+    1723.034,
+    1727.193,
+    1756.437,
+    1727.643,
+    1757.059,
+    1726.417,
+    1722.673,
+    1740.09,
+    1745.584,
+    1755.774,
+    1779.859,
+    1736.877,
+    1750.535,
+    1743.092,
+    1723.065,
+    1757.584
+  ],
+  "tcp_tls_median_ms": 1740.532,
+  "checks": [
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 93.848,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/wifi",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 98.624,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/general",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 88.878,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/privacy",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 93.104,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/security",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 92.057,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/cert",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 102.191,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/backup.json",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 95.223,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "POST",
+      "path": "/settings/security",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 104.932,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/__obs_baseline_missing__",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 98.349,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "POST",
+      "path": "/about",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 100.608,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 109.225,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 80.89,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/wifi",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 59.323,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/general",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 86.967,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/privacy",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 70.766,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/security",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 79.936,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/cert",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 62.903,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/backup.json",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 80.614,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "POST",
+      "path": "/settings/security",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 80.922,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/__obs_baseline_missing__",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 92.744,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "POST",
+      "path": "/about",
+      "authorization_sent": false,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 107.015,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 401,
+      "status": 401,
+      "request_ms": 72.441,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 119.958,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/wifi",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 223.756,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/general",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 333.034,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/privacy",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 116.887,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/security",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 93.764,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/__obs_baseline_missing__",
+      "authorization_sent": true,
+      "expected_status": 404,
+      "status": 404,
+      "request_ms": 117.211,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "POST",
+      "path": "/about",
+      "authorization_sent": true,
+      "expected_status": 404,
+      "status": 404,
+      "request_ms": 95.248,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/cert",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 51.32,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 105.218,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/wifi",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 219.668,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/general",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 166.369,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/privacy",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 105.033,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/settings/security",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 101.166,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/__obs_baseline_missing__",
+      "authorization_sent": true,
+      "expected_status": 404,
+      "status": 404,
+      "request_ms": 104.072,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "POST",
+      "path": "/about",
+      "authorization_sent": true,
+      "expected_status": 404,
+      "status": 404,
+      "request_ms": 103.253,
+      "passed": true
+    },
+    {
+      "listener": "http",
+      "method": "GET",
+      "path": "/cert",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 57.4,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 91.032,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 95.29,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 92.459,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 93.045,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 95.903,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 91.526,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 96.317,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 96.276,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 94.447,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 94.101,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 91.143,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 101.667,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 107.524,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 105.724,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 92.881,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 95.606,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 93.031,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 90.273,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 108.207,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 98.66,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/about",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 999.822,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/backup.json",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 78.686,
+      "passed": true
+    },
+    {
+      "listener": "https",
+      "method": "POST",
+      "path": "/settings/restore",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 174.256,
+      "passed": true,
+      "upload_bytes": 718
+    },
+    {
+      "listener": "https",
+      "method": "GET",
+      "path": "/settings/backup.json",
+      "authorization_sent": true,
+      "expected_status": 200,
+      "status": 200,
+      "request_ms": 77.995,
+      "passed": true
+    }
+  ],
+  "conditions": {
+    "network": "isolated WPA2 2.4 GHz test hotspot, channel 6",
+    "reset_to_first_pinned_tls_probe_s": 34.121
+  }
+}
