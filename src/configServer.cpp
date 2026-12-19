@@ -1076,9 +1076,12 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   res->print("<a href='/cert'>Download certificate</a>");
 }
 
-static void printAbout(Print *res, const String &userAgent, const String &host,
-                       const IPAddress &clientIp, const String &language,
-                       bool secure, const uint8_t *cert, size_t certLength) {
+static void handleAbout(Request *req, Response *res) {
+  // ESP-IDF discards request headers when the response starts.
+  const String userAgent = req->header("user-agent");
+  const String host = req->header("host");
+  const String language = req->header("Accept-Language");
+  res->setHeader("Content-Type", "text/html");
   res->print(pageHeader("About"));
   String page;
   gps.pollStatistics(); // takes ~100ms!
@@ -1247,23 +1250,16 @@ static void printAbout(Print *res, const String &userAgent, const String &host,
   page += keyValue("Channel", WiFi.channel());
 
   page += "<h3>HTTP</h3>";
-  page += keyValue("Connection protocol", secure ? "HTTPS" : "HTTP");
+  page += keyValue("Connection protocol", req->isOnListener(secureServer) ? "HTTPS" : "HTTP");
   page += keyValue("User Agent", ObsUtils::encodeForXmlText(userAgent));
   page += keyValue("Request Host", ObsUtils::encodeForXmlText(host));
-  page += keyValue("Client IP", clientIp.toString());
+  page += keyValue("Client IP", req->clientIp().toString());
   page += keyValue("Language", ObsUtils::encodeForXmlText(language));
 
   res->print(page);
   page.clear();
-  printCertificateInfo(res, cert, certLength);
+  printCertificateInfo(res, nativeCert, nativeCertLength);
   res->print(footer);
-}
-
-static void handleAbout(Request *req, Response *res) {
-  res->setHeader("Content-Type", "text/html");
-  printAbout(res, req->header("user-agent").c_str(), req->header("host").c_str(),
-             req->clientIp(), req->header("Accept-Language").c_str(),
-             req->isOnListener(secureServer), nativeCert, nativeCertLength);
 }
 
 static void handleReboot(Request *, Response * res) {
@@ -2165,6 +2161,10 @@ static void handleHttpsRedirect(Request *req, Response *res) {
 static void handleHttpAction(Request *req, Response *res) {
   const String host = req->header("Host");
   const String referer = req->header("Referer");
+  // The HTTP landing page offers an explicit fallback. Match its Referer
+  // with or without the default port. The opt-in lasts until reboot or Wi-Fi
+  // reconfiguration via Improv. The PIN is still required and travels in
+  // cleartext over HTTP.
   if (host.length() && (referer == "http://" + host + "/" ||
                         referer == "http://" + host + ":80/")) {
     httpOptIn = true;
