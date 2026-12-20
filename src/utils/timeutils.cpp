@@ -23,6 +23,8 @@
 
 #include "timeutils.h"
 
+#include <atomic>
+#include <esp_sntp.h>
 #include <time.h>
 #include <sys/time.h>
 
@@ -36,7 +38,7 @@ static const char TIMEZONE_UNKNOWN = 'X';
 
 // remember last timezone used, need to do it manually because GPS is not a
 // TimeZone in sense of linux supported time zones.
-static char timeZone = TIMEZONE_UNKNOWN;
+static std::atomic<char> timeZone{TIMEZONE_UNKNOWN};
 
 
 const uint32_t TimeUtils::SECONDS_PER_DAY = 60L * 60 * 24;
@@ -45,6 +47,8 @@ const uint32_t TimeUtils::SECONDS_PER_WEEK = SECONDS_PER_DAY * 7;
 /* GPS Start time is 1980-01-06T00:00:00Z  */
 const uint32_t TimeUtils::GPS_EPOCH_OFFSET = 315964800L;
 
+
+static constexpr time_t EARLIEST_SYSTEM_TIME = 1609681614;
 
 const time_t TimeUtils::PAST_TIME = 30 * 365 * 24 * 60 * 60;
 const char *TimeUtils::WEEK_DAYS[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
@@ -130,6 +134,7 @@ const char* TimeUtils::monthToString(uint8_t mon) {
 
 void TimeUtils::setClockByNtp(const char* ntpServer) {
   if (!systemTimeIsSet()) {
+    sntp_set_time_sync_notification_cb([](struct timeval *) { timeZone = TIMEZONE_UTC; });
     if (ntpServer) {
       log_d("Got additional NTP Server %s.", ntpServer);
       configTime(
@@ -141,7 +146,6 @@ void TimeUtils::setClockByNtp(const char* ntpServer) {
         "rustime01.rus.uni-stuttgart.de", "pool.ntp.org");
     }
   }
-  timeZone = TIMEZONE_UTC;
 }
 
 void TimeUtils::setClockByGps(uint32_t iTow, int32_t fTow, int16_t week, int8_t leapS) {
@@ -152,13 +156,25 @@ void TimeUtils::setClockByGps(uint32_t iTow, int32_t fTow, int16_t week, int8_t 
           dateTimeToString().c_str());
     return;
   }
-  const int32_t gpsTimeUsec = ((iTow % 1000) * 1000) + (fTow / 1000);
+  // fTow is a signed fraction (ns) and might be negative, normalize so that
+  // tv_usec is always in the range 0..999999.
+  time_t gpsTimeSec = gpsTime;
+  int32_t gpsTimeUsec = ((int32_t) (iTow % 1000) * 1000) + (fTow / 1000);
+  while (gpsTimeUsec < 0) {
+    gpsTimeUsec += 1000000;
+    gpsTimeSec--;
+  }
+  while (gpsTimeUsec >= 1000000) {
+    gpsTimeUsec -= 1000000;
+    gpsTimeSec++;
+  }
   const struct timeval now = {
-    .tv_sec = gpsTime,
+    .tv_sec = gpsTimeSec,
     .tv_usec = gpsTimeUsec
   };
-  settimeofday(&now, nullptr);
-  timeZone = TIMEZONE_GPS;
+  if (settimeofday(&now, nullptr) == 0) {
+    timeZone = TIMEZONE_GPS;
+  }
 }
 
 void TimeUtils::setClockByNtpAndWait(const char* ntpServer, uint32_t timeoutMs) {
@@ -180,7 +196,7 @@ void TimeUtils::setClockByNtpAndWait(const char* ntpServer, uint32_t timeoutMs) 
 bool TimeUtils::systemTimeIsSet() {
   time_t now = time(nullptr);
   log_v("time %s.", dateTimeToString(now).c_str());
-  return now > 1609681614;
+  return now > EARLIEST_SYSTEM_TIME;
 }
 
 /* Determine the number of leap seconds to be considered at the given GPS
@@ -208,10 +224,21 @@ time_t TimeUtils::toTime(uint16_t week, uint32_t weekTime) {
   return (time_t) GPS_EPOCH_OFFSET + (SECONDS_PER_WEEK * week) + weekTime;
 }
 
-uint32_t TimeUtils::utcTimeToTimeOfWeek(time_t t) {
-  return (t - GPS_EPOCH_OFFSET - getLeapSecondsGps(t)) % SECONDS_PER_WEEK;
-}
+bool TimeUtils::systemTimeToGpsWeek(uint16_t &week, uint32_t &towMs) {
+  const char source = timeZone;
+  const time_t now = time(nullptr);
+  if (source == TIMEZONE_UNKNOWN || source != timeZone || now <= EARLIEST_SYSTEM_TIME) {
+    return false;
+  }
 
-uint16_t TimeUtils::utcTimeToWeekNumber(time_t t) {
-  return (t - GPS_EPOCH_OFFSET - getLeapSecondsGps(t)) / SECONDS_PER_WEEK;
+  // setClockByGps stores GPS time with the Unix epoch. NTP stores UTC.
+  const int64_t gpsSeconds = static_cast<int64_t>(now) - GPS_EPOCH_OFFSET
+      + (source == TIMEZONE_UTC ? getLeapSecondsUtc(now) : 0);
+  const int64_t gpsWeek = gpsSeconds / SECONDS_PER_WEEK;
+  if (gpsWeek > UINT16_MAX) {
+    return false;
+  }
+  week = static_cast<uint16_t>(gpsWeek);
+  towMs = static_cast<uint32_t>(gpsSeconds % SECONDS_PER_WEEK) * 1000;
+  return true;
 }

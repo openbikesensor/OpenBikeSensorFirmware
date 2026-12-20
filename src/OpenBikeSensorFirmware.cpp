@@ -382,6 +382,7 @@ void setup() {
   while (!gps.hasFix(obsDisplay)) {
     currentTimeMillis = millis();
     gps.handle();
+    gps.superviseAcquisition();
     sensorManager->pollDistancesAlternating();
     reportBluetooth();
     gps.showWaitStatus(obsDisplay);
@@ -390,6 +391,9 @@ void setup() {
       obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "...skipped");
       break;
     }
+  }
+  if (gps.getCurrentGpsRecord().hasValidFix()) {
+    gps.superviseAcquisition();
   }
 
   // now we have a fix only rate updates, could be set to 0?
