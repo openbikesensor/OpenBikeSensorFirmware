@@ -28,10 +28,10 @@
 class Button {
   public:
     explicit Button(int pin) : mPin(pin) {}
-    void begin(bool activeLow);
+    void begin(bool activeLow, bool ignoreInitialPress = false);
     void handle();
     void handle(unsigned long millis);
-    int read() const;
+    int read();
     int getState() const;
     bool gotPressed();
     unsigned long getCurrentStateMillis() const;
@@ -41,6 +41,7 @@ class Button {
     static const int DEBOUNCE_DELAY_MS = 50;
     const int mPin;
     bool mActiveLow = false;
+    bool mIgnoreInitialPress = false;
     unsigned long mLastRawReadMillis;
     int mLastRawState;
     int mLastState;

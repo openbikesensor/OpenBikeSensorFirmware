@@ -34,7 +34,7 @@ DisplayDevice::DisplayDevice(ObsVariant variant) {
   }
   m_display->begin();
   m_display->setFlipMode(mFlipped);
-  m_display->setContrast(74);
+  m_display->setContrast(variant == ObsVariant::Pro21 ? 112 : 74);
   m_display->setFontPosTop();
   m_display->setFontMode(1);
   m_display->setDrawColor(WHITE);

@@ -103,7 +103,12 @@ class DisplayDevice {
       m_display->updateDisplay();
     }
 
+    void enterPowerSave() {
+      m_display->setPowerSave(1);
+    }
+
     void clear() {
+      mLastProgress = UINT8_MAX;
       m_display->clear();
       this->cleanGrid();
     }
