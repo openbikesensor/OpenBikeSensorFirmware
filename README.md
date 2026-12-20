@@ -132,7 +132,7 @@ You can find the OpenBikeSensor documentation under:
 3. Choose between developing with recommended [VSCode](https://www.openbikesensor.org/software/firmware/setup.html#vscode), 
    or [CLion](https://www.openbikesensor.org/software/firmware/setup.html#clion) (license required), 
    respectively [Arduino IDE](https://www.openbikesensor.org/software/firmware/setup.html#clion) (discouraged).
-4. While flashing with platformio use either `pio run -t upload -e obs` or `pio run -t upload -e obspro` matching the Hardware you work with.
+4. Flash with `pio run -t upload -e obs` or `pio run -t upload -e obspro`. Both environments detect OBS Classic, OBS Pro v2.1 and OBS Pro v2.2/v2.3 at startup. Choose the environment that has the correct upload port in your local configuration.
 5. Happy Coding! :tada: We are open for your pull request.
 
 

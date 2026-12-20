@@ -269,11 +269,7 @@ static const char* const updateSdIndex =
   "   version = \"\";\n"
   "   availableReleases.filter(r => displayPreReleases || !r.prerelease).forEach(release => {\n"
   "           release.assets.filter(asset => asset.name.endsWith(\"flash.bin\") "
-#ifdef OBSCLASSIC
-  "              || asset.name.endsWith(\"firmware.bin\") "
-#else
-  "              || asset.name.endsWith(\"firmware-obspro.bin\") "
-#endif
+  "{firmwareFilter}"
   "           ).forEach(\n"
   "                asset => {\n"
   "                  if (!url) {\n"
@@ -1102,6 +1098,7 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
 
   page += "<h3>Display / Button</h3>";
 
+  page += keyValue("Hardware", obsVariantName());
   page += keyValue("Button State", button.read());
   page += keyValue("Display i2c last error", Wire.getWriteError());
   page += keyValue("Display i2c speed", Wire.getClock() / 1000, "KHz");
@@ -1709,6 +1706,7 @@ static void handleGps(HTTPRequest * req, HTTPResponse * res) {
 static void handleFlashUpdate(HTTPRequest *, HTTPResponse * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   html = replaceDefault(html, "Update Flash App", "/updateFlashUrl");
+  html = replaceHtml(html, "{firmwareFilter}", "");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
     html = replaceHtml(html, "{description}",
@@ -2146,6 +2144,9 @@ std::vector<std::pair<String,String>> extractParameters(HTTPRequest *req) {
 static void handleFirmwareUpdateSd(HTTPRequest *, HTTPResponse * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   html = replaceDefault(html, "Update Firmware", "/updateSdUrl");
+  html = replaceHtml(html, "{firmwareFilter}", isObsPro()
+                     ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
+                     : " || asset.name.endsWith(\"firmware.bin\")");
   html = replaceHtml(html, "{releaseApiUrl}",
                      "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();

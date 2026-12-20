@@ -1,7 +1,5 @@
 #include "pgaSensor.h"
 
-#ifdef OBSPRO
-
 PGASensorManager::PGASensorManager()
 {
   for(int i = 0; i < NUMBER_OF_TOF_SENSORS; i++)
@@ -9,9 +7,36 @@ PGASensorManager::PGASensorManager()
   lastTriggerTimeMs = millis();
 }
 
-PGASensorManager::~PGASensorManager()
-{
+void PGASensorManager::beginBus(PgaPins pins) {
+  digitalWrite(pins.clock, LOW);
+  digitalWrite(pins.mosi, LOW);
+  pinMode(pins.clock, OUTPUT);
+  pinMode(pins.mosi, OUTPUT);
+  pinMode(pins.miso, INPUT);
+  delay(20); // Allow the PGA460 synchronous UART to synchronize.
+}
 
+bool PGASensorManager::responds(uint8_t sensorId) {
+  const int status = spiRegRead(sensorId, PGA_REG_DEV_STAT0);
+  // Register reads validate the checksum. DEV_STAT0 also identifies the PGA460.
+  return status >= 0 && (status & 0xF0) == 0x80;
+}
+
+bool PGASensorManager::probe(PgaPins pins) {
+  PGASensorManager sensor;
+  sensor.m_sensors[0].pins = pins;
+  beginBus(pins);
+  bool found = false;
+  for (int attempt = 0; attempt < 3 && !found; ++attempt) {
+    found = sensor.responds(0);
+    if (!found) {
+      delay(20);
+    }
+  }
+  pinMode(pins.miso, INPUT);
+  pinMode(pins.mosi, INPUT);
+  pinMode(pins.clock, INPUT);
+  return found;
 }
 
 void PGASensorManager::registerSensor(const PGASensorInfo &sensorInfo, uint8_t sensorId)
@@ -127,20 +152,8 @@ void PGASensorManager::setupSensor(int sensorId)
 {
   PGASensorInfo &sensorInfo = m_sensors[sensorId];
 
-  // Set pin modes
-  digitalWrite(sensorInfo.sck_pin, LOW);
-  pinMode(sensorInfo.sck_pin, OUTPUT);
-  pinMode(sensorInfo.mosi_pin, OUTPUT);
-  pinMode(sensorInfo.miso_pin, INPUT);
-
-  // Wait at least 15 ms to sync the synchronous UART
-  safe_usleep(20000);
-
-  // Check communication
-  // Rerad the DEV_STAT0 register, where the upper nibble should be 0x4
-  // These are the values for REV_ID (0x2) and OPT_ID (0x0)
-  if(spiRegRead(sensorId, PGA_REG_DEV_STAT0) & 0xf0 != 0x40)
-  {
+  beginBus(sensorInfo.pins);
+  if (!responds(sensorId)) {
     log_e("Setup of sensor %d failed: Unexpected result in status register read", sensorId);
     return;
   }
@@ -220,12 +233,12 @@ uint8_t PGASensorManager::spiTransfer(uint8_t sensorId, uint8_t data_out)
     // It seems that the datasheet is wrong about the SPI mode...
     // It says: ... with data set on the rising edge of the clock and sampled on the falling edge of the clock
     // But we have to set the data before the rising edge.
-    digitalWrite(sensorInfo.mosi_pin, data_out&0x01);
+    digitalWrite(sensorInfo.pins.mosi, data_out&0x01);
     data_out >>= 1;
-    digitalWrite(sensorInfo.sck_pin, HIGH);
+    digitalWrite(sensorInfo.pins.clock, HIGH);
     data_in >>= 1;
-    data_in |= digitalRead(sensorInfo.miso_pin)<<7;
-    digitalWrite(sensorInfo.sck_pin, LOW);
+    data_in |= digitalRead(sensorInfo.pins.miso)<<7;
+    digitalWrite(sensorInfo.pins.clock, LOW);
   }
   return data_in;
 }
@@ -496,7 +509,7 @@ bool PGASensorManager::collectSensorResults() {
 
       sensor->echoDurationMicroseconds[lastReadingCount] = usResults[0].tof;
       uint16_t dist;
-      if(usResults[0].distance < MIN_DISTANCE_MEASURED_CM || usResults[0].distance >= MAX_DISTANCE_MEASURED_CM) {
+      if(usResults[0].distance < MIN_DISTANCE_MEASURED_CM || usResults[0].distance >= PRO_MAX_DISTANCE_CM) {
         dist = MAX_SENSOR_VALUE;
       } else {
         validReading = true;
@@ -584,5 +597,3 @@ uint16_t PGASensorManager::median(uint16_t a, uint16_t b, uint16_t c) {
   }
   return c;
 }
-
-#endif  // OBSPro

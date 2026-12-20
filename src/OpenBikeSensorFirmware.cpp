@@ -29,6 +29,8 @@
 
 #include "SPIFFS.h"
 #include <rom/rtc.h>
+#include <esp_sleep.h>
+#include <esp_timer.h>
 
 #ifndef BUILD_NUMBER
 #define BUILD_NUMBER "local"
@@ -48,12 +50,8 @@ const uint32_t LONG_BUTTON_PRESS_TIME_MS = 2000;
 // PINs
 const int PUSHBUTTON_PIN = 2;
 const int IP5306_BUTTON = 13;
-#ifdef OBSCLASSIC
 const uint8_t GPS_POWER_PIN = 12;
-#endif
 const uint8_t BatterieVoltage_PIN = 34;
-
-hw_timer_t *timer0_powermanagement_cfg = NULL;
 
 int confirmedMeasurements = 0;
 int numButtonReleased = 0;
@@ -64,12 +62,7 @@ Button button(PUSHBUTTON_PIN);
 Config config;
 
 DisplayDevice* obsDisplay;
-#ifdef OBSPRO
-PGASensorManager* sensorManager;
-#endif
-#ifdef OBSCLASSIC
-HCSR04SensorManager* sensorManager;
-#endif
+SensorManager* sensorManager;
 static BluetoothManager* bluetoothManager;
 
 Gps gps;
@@ -119,44 +112,28 @@ bool loadConfig(ObsConfig &cfg);
 void copyCollectedSensorData(DataSet *set);
 
 void setupSensors() {
-#ifdef OBSPRO
-  sensorManager = new PGASensorManager;
-
-  PGASensorInfo sensor1;
-  sensor1.sck_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR1_SCK_PIN : SENSOR2_SCK_PIN;
-  sensor1.mosi_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR1_MOSI_PIN : SENSOR2_MOSI_PIN;
-  sensor1.miso_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR1_MISO_PIN : SENSOR2_MISO_PIN;
-  sensor1.sensorLocation = "Right";
-  sensorManager->registerSensor(sensor1, 0);
-
-  PGASensorInfo sensor2;
-  sensor2.sck_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR2_SCK_PIN : SENSOR1_SCK_PIN;
-  sensor2.mosi_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR2_MOSI_PIN : SENSOR1_MOSI_PIN;
-  sensor2.miso_pin =
-    (config.displayConfig & DisplaySwapSensors) ? SENSOR2_MISO_PIN : SENSOR1_MISO_PIN;
-  sensor2.sensorLocation = "Left";
-  sensorManager->registerSensor(sensor2, 1);
-#endif
-#ifdef OBSCLASSIC
-  sensorManager = new HCSR04SensorManager;
-
-  HCSR04SensorInfo sensorManaged1;
-  sensorManaged1.triggerPin = (config.displayConfig & DisplaySwapSensors) ? 25 : 15;
-  sensorManaged1.echoPin = (config.displayConfig & DisplaySwapSensors) ? 26 : 4;
-  sensorManaged1.sensorLocation = (char*) "Right"; // TODO
-  sensorManager->registerSensor(sensorManaged1, 0);
-
-  HCSR04SensorInfo sensorManaged2;
-  sensorManaged2.triggerPin = (config.displayConfig & DisplaySwapSensors) ? 15 : 25;
-  sensorManaged2.echoPin = (config.displayConfig & DisplaySwapSensors) ? 4 : 26;
-  sensorManaged2.sensorLocation = (char*) "Left"; // TODO
-  sensorManager->registerSensor(sensorManaged2, 1);
-#endif
+  const bool swapSensors = config.displayConfig & DisplaySwapSensors;
+  if (isObsPro()) {
+    auto* manager = new PGASensorManager;
+    for (uint8_t id = 0; id < NUMBER_OF_TOF_SENSORS; ++id) {
+      PGASensorInfo sensor{};
+      sensor.pins = pgaPins(swapSensors ? id : 1 - id, obsVariant());
+      sensor.sensorLocation = id == RIGHT_SENSOR_ID ? "Right" : "Left";
+      manager->registerSensor(sensor, id);
+    }
+    sensorManager = manager;
+  } else {
+    auto* manager = new HCSR04SensorManager;
+    for (uint8_t id = 0; id < NUMBER_OF_TOF_SENSORS; ++id) {
+      HCSR04SensorInfo sensor{};
+      const bool firstChannel = (id == RIGHT_SENSOR_ID) == swapSensors;
+      sensor.triggerPin = firstChannel ? 25 : 15;
+      sensor.echoPin = firstChannel ? 26 : 4;
+      sensor.sensorLocation = id == RIGHT_SENSOR_ID ? "Right" : "Left";
+      manager->registerSensor(sensor, id);
+    }
+    sensorManager = manager;
+  }
 
   sensorManager->setOffsets(config.sensorOffsets);
 
@@ -185,15 +162,8 @@ static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdenti
 static void reportBluetooth() {
   const uint32_t currentInterval = currentTimeMillis / BLUETOOTH_INTERVAL_MILLIS;
   if (bluetoothManager && lastBluetoothInterval != currentInterval) {
-#ifdef OBSPRO
-    // TODO: Get median values from sensorManager
-    uint16_t left_median = 0;
-    uint16_t right_median = 0;
-#endif
-#ifdef OBSCLASSIC
-    uint16_t left_median = sensorManager->m_sensors[LEFT_SENSOR_ID].median->median();
-    uint16_t right_median = sensorManager->m_sensors[RIGHT_SENSOR_ID].median->median();
-#endif
+    const uint16_t left_median = sensorManager->getRawMedianDistance(LEFT_SENSOR_ID);
+    const uint16_t right_median = sensorManager->getRawMedianDistance(RIGHT_SENSOR_ID);
     log_d("Reporting BT: %d/%d cm", left_median, right_median);
     lastBluetoothInterval = currentInterval;
     bluetoothManager->newSensorValues(currentTimeMillis, left_median, right_median);
@@ -202,21 +172,22 @@ static void reportBluetooth() {
 
 static void buttonBluetooth(const DataSet *dataSet, uint16_t measureIndex) {
   if (bluetoothManager && bluetoothManager->hasConnectedClients()) {
+    const int maximumDuration = maxMeasurementDurationUs();
     uint16_t left = dataSet->readDurationsLeftInMicroseconds[measureIndex];
-    if (left >= MAX_DURATION_MICRO_SEC && measureIndex > 0) {
+    if (left >= maximumDuration && measureIndex > 0) {
       measureIndex--;
       left = dataSet->readDurationsLeftInMicroseconds[measureIndex];
     }
     uint16_t right = dataSet->readDurationsRightInMicroseconds[measureIndex];
-    if (right >= MAX_DURATION_MICRO_SEC && measureIndex > 0) {
+    if (right >= maximumDuration && measureIndex > 0) {
       right = dataSet->readDurationsLeftInMicroseconds[measureIndex - 1];
     }
-    if (left > MAX_DURATION_MICRO_SEC || left == 0) {
+    if (left > maximumDuration || left == 0) {
       left = MAX_SENSOR_VALUE;
     } else {
       left /= MICRO_SEC_TO_CM_DIVIDER;
     }
-    if (right > MAX_DURATION_MICRO_SEC || right == 0) {
+    if (right > maximumDuration || right == 0) {
       right = MAX_SENSOR_VALUE;
     } else {
       right /= MICRO_SEC_TO_CM_DIVIDER;
@@ -227,7 +198,50 @@ static void buttonBluetooth(const DataSet *dataSet, uint16_t measureIndex) {
   }
 }
 
-static uint8_t shutdownState = 0;
+// The v2.1 power controller needs a short key pulse every five seconds.
+static void servicePro21Power(void*) {
+  static uint32_t lastEdge = millis();
+  static uint8_t pressedTicks = 0;
+  static uint8_t shutdownStep = 0;
+  if (shutdownStep == 0) {
+    pressedTicks = button.read() ? pressedTicks + 1 : 0;
+    if (pressedTicks < 50) {
+      const bool keyHigh = digitalRead(IP5306_BUTTON);
+      if (millis() - lastEdge >= (keyHigh ? 300 : 5000)) {
+        digitalWrite(IP5306_BUTTON, !keyHigh);
+        lastEdge = millis();
+      }
+      return;
+    }
+  }
+
+  // Two 300 ms key pulses request power-off. Run from the esp_timer task.
+  switch (shutdownStep++) {
+    case 0:
+    case 6:
+      digitalWrite(IP5306_BUTTON, LOW);
+      break;
+    case 3:
+    case 9:
+      digitalWrite(IP5306_BUTTON, HIGH);
+      break;
+    case 12:
+      digitalWrite(IP5306_BUTTON, LOW);
+      esp_deep_sleep_start();
+      break;
+  }
+}
+
+static void startPro21PowerTimer() {
+  const esp_timer_create_args_t args = {servicePro21Power, nullptr, ESP_TIMER_TASK, "pro21Power"};
+  esp_timer_handle_t timer;
+  const esp_err_t result = esp_timer_create(&args, &timer);
+  if (result == ESP_OK) {
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_periodic(timer, 100000));
+  } else {
+    ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+  }
+}
 
 void setup() {
   Serial.begin(115200);
@@ -237,27 +251,28 @@ void setup() {
   // Configure button pin as INPUT
   //##############################################################
 
-  pinMode(IP5306_BUTTON, OUTPUT);
-  digitalWrite(IP5306_BUTTON, LOW);
+  const ObsVariant variant = detectObsVariant();
+  const bool pro21 = variant == ObsVariant::Pro21;
+  button.begin(pro21);
   pinMode(BatterieVoltage_PIN, INPUT);
-  #ifdef OBSCLASSIC
-  pinMode(GPS_POWER_PIN, OUTPUT);
-  digitalWrite(GPS_POWER_PIN,HIGH);
-  #endif
 
-  //##############################################################
-  // Setup display
-  //##############################################################
-#ifdef OBSCLASSIC
-  Wire.begin();
-	Wire.setClock(500000);
-  Wire.beginTransmission(displayAddress);
-  byte displayError = Wire.endTransmission();
-  if (displayError != 0) {
-    Serial.println("Display not found");
+  if (pro21) {
+    pinMode(IP5306_BUTTON, OUTPUT);
+    digitalWrite(IP5306_BUTTON, LOW);
+    startPro21PowerTimer();
+  } else if (variant == ObsVariant::Classic) {
+    pinMode(IP5306_BUTTON, OUTPUT);
+    digitalWrite(IP5306_BUTTON, LOW);
+    pinMode(GPS_POWER_PIN, OUTPUT);
+    digitalWrite(GPS_POWER_PIN, HIGH);
+    Wire.begin();
+    Wire.setClock(500000);
+    Wire.beginTransmission(displayAddress);
+    if (Wire.endTransmission() != 0) {
+      log_w("Display not found");
+    }
   }
-#endif
-  obsDisplay = new DisplayDevice;
+  obsDisplay = new DisplayDevice(variant);
 
   obsDisplay->showLogo(true);
   obsDisplay->showTextOnGrid(2, obsDisplay->startLine(), OBSVersion);
@@ -301,7 +316,7 @@ void setup() {
   delay(333); // Added for user experience
 
   //##############################################################
-  // Init HCSR04
+  // Initialize distance sensors
   //##############################################################
 
   setupSensors();
@@ -367,7 +382,9 @@ void setup() {
   // Temperature Sensor BMP280
   //##############################################################
 
-  BMP280_active = TemperatureValue = bmp280.begin(BMP280_ADDRESS_ALT,BMP280_CHIPID);
+  // On Pro v2.1, the second PGA460 uses GPIO21 in place of I2C SDA.
+  BMP280_active = !pro21 && bmp280.begin(BMP280_ADDRESS_ALT, BMP280_CHIPID);
+  TemperatureValue = 0;
   if(BMP280_active == true)
     TemperatureValue = bmp280.readTemperature();
 
@@ -449,12 +466,6 @@ void loop() {
   auto* currentSet = new DataSet;
   uint32_t thisLoopTow;
 
-  if(shutdownState != 0) {
-    obsDisplay->clear();
-    while(1)
-      delay(1);
-  }
-
   if (gps.hasTowTicks()) {
     /* only Timeinfo is reliably set until now! */
     GpsRecord incoming = gps.getIncomingGpsRecord();
@@ -470,7 +481,7 @@ void loop() {
   currentSet->millis = startTimeMillis;
   currentSet->batteryLevel = voltageMeter->read();
 
-  lastMeasurements = sensorManager->m_sensors[confirmationSensorID].numberOfTriggers;
+  lastMeasurements = sensorManager->reading(confirmationSensorID).numberOfTriggers;
 
   sensorManager->reset(startTimeMillis);
 
@@ -503,7 +514,7 @@ void loop() {
         // if there was no measurement of this sensor for this index, it is the
         // one before. This happens with fast confirmations.
         while (minDistanceToConfirmIndex > 0
-               && sensorManager->m_sensors[confirmationSensorID].echoDurationMicroseconds[minDistanceToConfirmIndex] <= 0) {
+               && sensorManager->reading(confirmationSensorID).echoDurationMicroseconds[minDistanceToConfirmIndex] <= 0) {
             minDistanceToConfirmIndex--;
         }
         datasetToConfirm = currentSet;
@@ -514,8 +525,8 @@ void loop() {
     if (lastDisplayInterval != (currentTimeMillis / DISPLAY_INTERVAL_MILLIS)) {
       lastDisplayInterval = currentTimeMillis / DISPLAY_INTERVAL_MILLIS;
       obsDisplay->showValues(
-        sensorManager->m_sensors[LEFT_SENSOR_ID].minDistance, sensorManager->m_sensors[LEFT_SENSOR_ID].sensorLocation, sensorManager->m_sensors[LEFT_SENSOR_ID].rawDistance,
-        sensorManager->m_sensors[RIGHT_SENSOR_ID].minDistance, sensorManager->m_sensors[RIGHT_SENSOR_ID].sensorLocation, sensorManager->m_sensors[RIGHT_SENSOR_ID].rawDistance, sensorManager->m_sensors[RIGHT_SENSOR_ID].distance,
+        sensorManager->reading(LEFT_SENSOR_ID).minDistance, sensorManager->reading(LEFT_SENSOR_ID).sensorLocation, sensorManager->reading(LEFT_SENSOR_ID).rawDistance,
+        sensorManager->reading(RIGHT_SENSOR_ID).minDistance, sensorManager->reading(RIGHT_SENSOR_ID).sensorLocation, sensorManager->reading(RIGHT_SENSOR_ID).rawDistance, sensorManager->reading(RIGHT_SENSOR_ID).distance,
         minDistanceToConfirm,
         voltageMeter->readPercentage(),
         (int16_t) TemperatureValue,
@@ -613,14 +624,14 @@ void loop() {
 }
 
 void copyCollectedSensorData(DataSet *set) {// Write the minimum values of the while-loop to a set
-  for (auto & m_sensor : sensorManager->m_sensors) {
-    set->sensorValues.push_back(m_sensor.minDistance);
+  for (uint8_t id = 0; id < NUMBER_OF_TOF_SENSORS; ++id) {
+    set->sensorValues.push_back(sensorManager->reading(id).minDistance);
   }
   set->measurements = sensorManager->lastReadingCount;
   memcpy(&(set->readDurationsRightInMicroseconds),
-         &(sensorManager->m_sensors[0].echoDurationMicroseconds), set->measurements * sizeof(int32_t));
+         &(sensorManager->reading(0).echoDurationMicroseconds), set->measurements * sizeof(int32_t));
   memcpy(&(set->readDurationsLeftInMicroseconds),
-         &(sensorManager->m_sensors[1].echoDurationMicroseconds), set->measurements * sizeof(int32_t));
+         &(sensorManager->reading(1).echoDurationMicroseconds), set->measurements * sizeof(int32_t));
   memcpy(&(set->startOffsetMilliseconds),
          &(sensorManager->startOffsetMilliseconds), set->measurements * sizeof(uint16_t));
 }

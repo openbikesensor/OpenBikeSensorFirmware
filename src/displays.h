@@ -61,7 +61,7 @@ class DisplayDevice {
   private:
     void handleHighlight();
     void displaySimple(uint16_t value);
-    U8G2* m_display = new U8G2_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0, U8X8_PIN_NONE); // original OBSClassic display
+    U8G2* m_display;
     String gridText[ 4 ][ 6 ];
     uint8_t mLastProgress = 255;
     uint8_t mCurrentLine = 0;
@@ -71,15 +71,7 @@ class DisplayDevice {
     bool mHighlighted = false;
 
   public:
-    DisplayDevice() {
-      m_display->begin();
-      m_display->setFlipMode(mFlipped);
-      m_display->setContrast(74);
-      m_display->setFontPosTop();
-      m_display->setFontMode(1);
-      m_display->setDrawColor(WHITE);
-      m_display->updateDisplay();
-    }
+    explicit DisplayDevice(ObsVariant variant);
 
     ~DisplayDevice() {
       delete m_display;

@@ -57,12 +57,7 @@ extern Config config;
 
 extern DisplayDevice* obsDisplay;
 
-#ifdef OBSPRO
-extern PGASensorManager *sensorManager;
-#endif
-#ifdef OBSCLASSIC
-extern HCSR04SensorManager* sensorManager;
-#endif
+extern SensorManager* sensorManager;
 
 extern VoltageMeter* voltageMeter;
 
