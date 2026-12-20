@@ -29,35 +29,61 @@
 #include <configServer.h>
 #include <OpenBikeSensorFirmware.h>
 #include <uploader.h>
-#include <HTTPURLEncodedBodyParser.hpp>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <DNSServer.h>
 #include "SPIFFS.h"
-#include "HTTPMultipartBodyParser.hpp"
 #include "Firmware.h"
-#include "utils/https.h"
 #include "utils/timeutils.h"
 #include "obsimprov.h"
+#include "variant.h"
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <esp_arduino_version.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/base64.h>
+#include <cstdlib>
+#include <mbedtls/x509_crt.h>
+#include <memory>
+#include <new>
 
-using namespace httpsserver;
+#include <esp_https_server.h>
+#include <esp_heap_caps.h>
+#include <esp_idf_version.h>
+#include <mbedtls/platform_util.h>
+#include "utils/httpsSpiffsStorage.h"
+#include "utils/httpsRecordBuffers.h"
+#include "utils/httpsValidity.h"
+
+using obshttp::Request;
+using obshttp::Response;
 
 static const char *const HTML_ENTITY_FAILED_CROSS = "&#x274C;";
 static const char *const HTML_ENTITY_OK_MARK = "&#x2705;";
 static const char *const HTML_ENTITY_WASTEBASKET = "&#x1f5d1;";
-static const char *const HTTP_GET = "GET";
-static const char *const HTTP_POST = "POST";
-
-static const size_t HTTP_UPLOAD_BUFLEN = 1024; // TODO: refine
+static const size_t HTTP_UPLOAD_BUFLEN = 1024;
 
 static ObsConfig *theObsConfig;
-static HTTPSServer * server;
-static HTTPServer * insecureServer;
-static SSLCert * serverSslCert;
+static uint8_t nativeKey[2048];
+static uint8_t nativeCert[2048];
+static size_t nativeCertLength;
+static std::mutex serverStateMutex;
+static bool nativeHttpsReady;
+static bool httpOptIn;
+static const IPAddress obsApAddress(172, 20, 0, 1);
+enum class CertificateAction { None, Renew, Replace, Format };
+static CertificateAction pendingAction;
+static bool recoveryOffered;
+static bool recoveryArmed;
+static httpd_handle_t secureServer, plainServer;
+struct FirmwareDownload {
+  String url;
+  bool unsafe;
+  bool flashApp;
+};
+static FirmwareDownload pendingFirmwareDownload;
+static String firmwareDownloadStatus;
 static String OBS_ID;
 static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
@@ -120,12 +146,13 @@ static const char* const footer = "</form></body></html>";
 // #########################################
 
 static const char* const xhrUpload =
+  "</form><form id='upload-form' action='{method}' method='POST' enctype='multipart/form-data'>"
   "<input type='file' name='upload' id='file' accept='{accept}'>"
   "<label id='file-input' for='file'>Choose file...</label>"
   "<input id='btn' type='submit' class=btn value='Upload'>"
   "<br><br>"
   "<div id='prg'></div>"
-  "<br><div id='prgbar'><div id='bar'></div></div><br>" // </form>"
+  "<br><div id='prgbar'><div id='bar'></div></div><br>"
   "<script>"
   ""
   "function hide(x) { x.style.display = 'none'; }"
@@ -143,12 +170,12 @@ static const char* const xhrUpload =
   "document.getElementById('file-input').innerHTML = fileName;"
   "});"
   ""
-  "document.getElementById('btn').addEventListener('click', function(e){"
+  "const form = document.getElementById('upload-form');"
+  "form.addEventListener('submit', function(e){"
   "e.preventDefault();"
   "if (fileName == '') { alert('No file chosen'); return; }"
   "console.log('Start upload...');"
   ""
-  "var form = document.getElementsByTagName('form')[0];"
   "var data = new FormData(form);"
   "console.log(data);"
   //https://developer.mozilla.org/en-US/docs/Web/API/FormData/values
@@ -160,7 +187,7 @@ static const char* const xhrUpload =
   "show(document.getElementById('prg'));"
   ""
   "var xhr = new XMLHttpRequest();"
-  "xhr.open( 'POST', '{method}', true );"
+  "xhr.open(form.method, form.action, true);"
   "xhr.onreadystatechange = function(s) {"
   "console.log(xhr.responseText);"
   "if (xhr.readyState == 4 && xhr.status == 200) {"
@@ -180,7 +207,7 @@ static const char* const xhrUpload =
   "}"
   "}, false);"
   "xhr.send( data );"
-  "});" // btn click
+  "});"
   ""
   "</script>";
 
@@ -206,10 +233,8 @@ static const char* const navigationIndex =
 
 static const char* const httpsRedirect =
   "<h3>HTTPS</h3>"
-  "You need to access the obs via secure https. If not done already, you also need to "
-  "accept the self signed cert from the OBS after pressing 'Goto https'. Login is 'obs' "
-  "and the up to 6 digit pin displayed "
-  "on the OBS."
+  "Tap the OBS button to view the SHA-256 fingerprint. Compare all four lines with the "
+  "certificate in your browser before trusting it. Sign in as obs with the PIN displayed on the OBS."
   "<input type=button onclick=\"window.location.href='https://{host}'\" class=btn value='Goto https'>"
   "<input type=button onclick=\"window.location.href='/cert'\" class=btn value='Download Cert'>"
   "<hr/>If you are in a local network under your control with no risk of hostile external access, "
@@ -302,6 +327,16 @@ static const char* const updateSdIndex =
   "<input type='hidden' name='downloadUrl' id='downloadUrl' value=''/>\n"
   "<input type='hidden' name='unsafe' id='unsafe' value='0'/>\n"
   "<input type='submit' name='version' id='version' class=btn value='Update' />\n"
+  "<script>"
+  "const updateButton = document.getElementById('version');"
+  "updateButton.form.addEventListener('submit', function() {"
+  "  updateButton.value = 'Starting download...';"
+  "  updateButton.disabled = true;"
+  "});"
+  "window.addEventListener('pageshow', function(event) {"
+  "  if (event.persisted && availableReleases) selectFirmware();"
+  "});"
+  "</script>"
   "If the upgrade via the button above does not work<br/><a id=\"directlink\" href=\"\">download firmware.bin</a><br/> and upload manually below.\n"
   "<h3>File Upload</h3>";
 
@@ -382,7 +417,7 @@ static const char* const deleteIndex =
   "<label for='flash'>Format flash</label>"
   "<input type='checkbox' id='flash' name='flash' "
   "onchange=\"document.getElementById('flashCert').checked = document.getElementById('flashConfig').checked = document.getElementById('flash').checked;\">"
-  "<label for='flashCert'>Delete ssl certificate, a new one will be created at the next start.</label>"
+  "<label for='flashCert'>Delete all TLS keys, create a new certificate and restart. Verify the new fingerprint before updating saved trust.</label>"
   // Link https://support.mozilla.org/en-US/kb/Certificate-contains-the-same-serial-number-as-another-certificate ?
   "<input type='checkbox' id='flashCert' name='flashCert'>"
   "<label for='flashConfig'>Delete configuration, default settings will be used at the next start,"
@@ -399,6 +434,11 @@ static const char* const deleteIndex =
   "<input type='submit' class='btn' value='Delete' onclick=\"return confirm('Are you sure?')\" />";
 
 static const char* const settingsSecurityIndex =
+  "<h3>HTTPS certificate</h3>"
+  "<p>Tap the OBS button and compare all four SHA-256 lines with your browser before trusting "
+  "a new certificate. Remove the old trust entry after replacement.</p>"
+  "<label for='renewCert'>Generate a new P-256 certificate and restart. Keep legacy RSA for rollback.</label>"
+  "<input type='checkbox' id='renewCert' name='renewCert'>"
   "<h3>Http</h3>"
   "<label for='pin'>Wish pin for http access, the pin will still be displayed on"
   " the OBS display. Pin must consist out of 3-8 numeric digits.</label>"
@@ -410,7 +450,7 @@ static const char* const settingsSecurityIndex =
 //  "<input type='checkbox' id='httpAccess' name='httpAccess' />"
   "<input type=submit class=btn value='Save'>"
 //  "<h3>OBS SSL Cert</h3>"
-//  "<label for='flashCert'>Delete ssl certificate, a new one will be created at the next start.</label>"
+//  "<label for='flashCert'>Delete all TLS keys, create a new certificate and restart. Verify the new fingerprint before updating saved trust.</label>"
 //  "<input type=button onclick=\"window.location.href='/settings/deleteSslCert'\" class=btn value='Renew SSL Cert'>"
 //  "<h3>CA Cert Management</h3>"
 //  "For outgoing https connections the OBS has to trust different authorities (CA). "
@@ -432,66 +472,56 @@ static String getParameter(const std::vector<std::pair<String,String>> &params, 
 }
 
 
-static String getParameter(HTTPRequest *req, const String& name, const String&  def = "") {
-  std::string value;
-  if (req->getParams()->getQueryParameter(name.c_str(), value)) {
-    return String(value.c_str());
-  }
-  return def;
+static String getParameter(Request *req, const String& name, const String&  def = "") {
+  return req->query(name, def);
 }
 
-static String replacePlain(const String &body, const String &key, const String &value) {
-  String str(body);
-  str.replace(key, value);
-  return str;
+// Two live TLS sessions leave little contiguous heap. Avoid copying the
+// complete page for each placeholder, especially on the Classic.
+static void replaceHtml(String &body, const String &key, const String &value) {
+  body.replace(key, ObsUtils::encodeForXmlAttribute(value));
 }
 
-static String replaceHtml(const String &body, const String &key, const String &value) {
-  return replacePlain(body, key, ObsUtils::encodeForXmlAttribute(value));
-}
-
-static std::vector<std::pair<String,String>> extractParameters(HTTPRequest *req);
-
-static void handleNotFound(HTTPRequest * req, HTTPResponse * res);
-static void handleIndex(HTTPRequest * req, HTTPResponse * res);
-static void handleAbout(HTTPRequest * req, HTTPResponse * res);
-static void handleReboot(HTTPRequest * req, HTTPResponse * res);
-static void handleColdStartGPS(HTTPRequest * req, HTTPResponse * res);
-static void handleBackup(HTTPRequest * req, HTTPResponse * res);
-static void handleBackupDownload(HTTPRequest * req, HTTPResponse * res);
-static void handleBackupRestore(HTTPRequest * req, HTTPResponse * res);
-static void handleWifi(HTTPRequest * req, HTTPResponse * res);
-static void handleWifiDeleteAction(HTTPRequest * req, HTTPResponse * res);
-static void handleWifiSave(HTTPRequest * req, HTTPResponse * res);
-static void handleConfig(HTTPRequest * req, HTTPResponse * res);
-static void handleConfigSave(HTTPRequest * req, HTTPResponse * res);
-static void handleFirmwareUpdateSd(HTTPRequest * req, HTTPResponse * res);
-static void handleFirmwareUpdateSdAction(HTTPRequest * req, HTTPResponse * res);
-static void handleFirmwareUpdateSdUrlAction(HTTPRequest * req, HTTPResponse * res);
-static void handleFlashUpdate(HTTPRequest * req, HTTPResponse * res);
-static void handleFlashFileUpdateAction(HTTPRequest * req, HTTPResponse * res);
-static void handleFlashUpdateUrlAction(HTTPRequest * req, HTTPResponse * res);
+static void handleNotFound(Request * req, Response * res);
+static void handleIndex(Request * req, Response * res);
+static void handleAbout(Request * req, Response * res);
+static void handleReboot(Request * req, Response * res);
+static void handleColdStartGPS(Request * req, Response * res);
+static void handleFactoryResetGPS(Request *, Response * res);
+static void handleBackup(Request * req, Response * res);
+static void handleBackupDownload(Request * req, Response * res);
+static void handleBackupRestore(Request * req, Response * res);
+static void handleWifi(Request * req, Response * res);
+static void handleWifiDeleteAction(Request * req, Response * res);
+static void handleWifiSave(Request * req, Response * res);
+static void handleConfig(Request * req, Response * res);
+static void handleConfigSave(Request * req, Response * res);
+static void handleFirmwareUpdateSd(Request * req, Response * res);
+static void handleFirmwareUpdateSdAction(Request * req, Response * res);
+static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res);
+static void handleFirmwareDownloadStatus(Request *, Response * res);
+static void handleFlashUpdate(Request * req, Response * res);
+static void handleFlashFileUpdateAction(Request * req, Response * res);
+static void handleFlashUpdateUrlAction(Request * req, Response * res);
 #ifdef DEVELOP
-static void handleDev(HTTPRequest * req, HTTPResponse * res);
-static void handleDevAction(HTTPRequest * req, HTTPResponse * res);
+static void handleDev(Request * req, Response * res);
+static void handleDevAction(Request * req, Response * res);
 #endif
-static void handlePrivacyAction(HTTPRequest * req, HTTPResponse * res);
-static void handleGps(HTTPRequest * req, HTTPResponse * res);
-static void handleUpload(HTTPRequest * req, HTTPResponse * res);
-static void handlePrivacy(HTTPRequest *req, HTTPResponse *res);
-static void handlePrivacyDeleteAction(HTTPRequest *req, HTTPResponse *res);
-static void handleSd(HTTPRequest *req, HTTPResponse *res);
-static void handleDeleteFiles(HTTPRequest *req, HTTPResponse *res);
-static void handleDelete(HTTPRequest *req, HTTPResponse *res);
-static void handleDeleteAction(HTTPRequest *req, HTTPResponse *res);
-static void handleDownloadCert(HTTPRequest *req, HTTPResponse * res);
-static void handleSettingSecurity(HTTPRequest *, HTTPResponse * res);
-static void handleSettingSecurityAction(HTTPRequest * req, HTTPResponse * res);
+static void handlePrivacyAction(Request * req, Response * res);
+static void handleGps(Request * req, Response * res);
+static void handleUpload(Request * req, Response * res);
+static void handlePrivacy(Request *req, Response *res);
+static void handlePrivacyDeleteAction(Request *req, Response *res);
+static void handleSd(Request *req, Response *res);
+static void handleDeleteFiles(Request *req, Response *res);
+static void handleDelete(Request *req, Response *res);
+static void handleDeleteAction(Request *req, Response *res);
+static void handleDownloadCert(Request *req, Response * res);
+static void handleSettingSecurity(Request *, Response * res);
+static void handleSettingSecurityAction(Request * req, Response * res);
 
-static void handleHttpsRedirect(HTTPRequest *req, HTTPResponse *res);
-static void handleHttpAction(HTTPRequest *req, HTTPResponse *res);
-
-static void accessFilter(HTTPRequest * req, HTTPResponse * res, std::function<void()> next);
+static void handleHttpsRedirect(Request *req, Response *res);
+static void handleHttpAction(Request *req, Response *res);
 
 bool configServerWasConnectedViaHttpFlag = false;
 bool wifiNetworkIsTrusted = false;
@@ -509,7 +539,12 @@ String getIp() {
   }
 }
 
+static String activeFingerprint;
+static bool showingFingerprint;
+static uint32_t fingerprintSince;
+
 void updateDisplay(DisplayDevice * const display, String action = "") {
+  showingFingerprint = false;
   if (action.isEmpty()) {
     display->showTextOnGrid(0, 0, "Ver.:");
     display->showTextOnGrid(1, 0, OBSVersion);
@@ -546,77 +581,73 @@ void updateDisplay(DisplayDevice * const display, String action = "") {
 }
 
 
-void registerPages(HTTPServer * httpServer) {
-  httpServer->setDefaultNode(new ResourceNode("", HTTP_GET, handleNotFound));
-  httpServer->registerNode(new ResourceNode("/", HTTP_GET, handleIndex));
-  httpServer->registerNode(new ResourceNode("/about", HTTP_GET, handleAbout));
-  httpServer->registerNode(new ResourceNode("/reboot", HTTP_GET, handleReboot));
-  httpServer->registerNode(new ResourceNode("/cold", HTTP_GET, handleColdStartGPS));
-  httpServer->registerNode(new ResourceNode("/settings/backup", HTTP_GET, handleBackup));
-  httpServer->registerNode(new ResourceNode("/settings/backup.json", HTTP_GET, handleBackupDownload));
-  httpServer->registerNode(new ResourceNode("/settings/restore", HTTP_POST, handleBackupRestore));
-  httpServer->registerNode(new ResourceNode("/settings/wifi", HTTP_GET, handleWifi));
-  httpServer->registerNode(new ResourceNode("/settings/wifi/action", HTTP_POST, handleWifiSave));
-  httpServer->registerNode(new ResourceNode("/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction));
-  httpServer->registerNode(new ResourceNode("/settings/general", HTTP_GET, handleConfig));
-  httpServer->registerNode(new ResourceNode("/settings/general/action", HTTP_POST, handleConfigSave));
-  httpServer->registerNode(new ResourceNode("/updateFlash", HTTP_GET, handleFlashUpdate));
-  httpServer->registerNode(new ResourceNode("/updateFlash", HTTP_POST, handleFlashFileUpdateAction));
-  httpServer->registerNode(new ResourceNode("/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction));
-  httpServer->registerNode(new ResourceNode("/updatesd", HTTP_GET, handleFirmwareUpdateSd));
-  httpServer->registerNode(new ResourceNode("/updatesd", HTTP_POST, handleFirmwareUpdateSdAction));
-  httpServer->registerNode(new ResourceNode("/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction));
-  httpServer->registerNode(new ResourceNode("/delete", HTTP_GET, handleDelete));
-  httpServer->registerNode(new ResourceNode("/delete", HTTP_POST, handleDeleteAction));
-  httpServer->registerNode(new ResourceNode("/privacy_action", HTTP_POST, handlePrivacyAction));
-  httpServer->registerNode(new ResourceNode("/gps", HTTP_GET, handleGps));
-  httpServer->registerNode(new ResourceNode("/upload", HTTP_GET, handleUpload));
-  httpServer->registerNode(new ResourceNode("/settings/privacy", HTTP_GET, handlePrivacy));
-  httpServer->registerNode(new ResourceNode("/privacy_delete", HTTP_GET, handlePrivacyDeleteAction));
-  httpServer->registerNode(new ResourceNode("/sd", HTTP_GET, handleSd));
-  httpServer->registerNode(new ResourceNode("/deleteFiles", HTTP_POST, handleDeleteFiles));
-  httpServer->registerNode(new ResourceNode("/cert", HTTP_GET, handleDownloadCert));
-  httpServer->registerNode(new ResourceNode("/settings/security", HTTP_GET, handleSettingSecurity));
-  httpServer->registerNode(new ResourceNode("/settings/security", HTTP_POST, handleSettingSecurityAction));
-
-  httpServer->addMiddleware(&accessFilter);
-  httpServer->setDefaultHeader("Server", std::string("OBS/") + OBSVersion);
+static void showNetworkDetails() {
+  obsDisplay->clear();
+  updateDisplay(obsDisplay);
+  obsDisplay->showTextOnGrid(0, 5, "Tap: TLS fingerprint");
 }
 
-void beginPages() {
-  registerPages(server);
-  if (wifiNetworkIsTrusted) {
-    registerPages(insecureServer);
+bool toggleCertificateDisplay() {
+  if (activeFingerprint.length() != 64) return false;
+  if (showingFingerprint) {
+    showNetworkDetails();
   } else {
-    insecureServer->registerNode(new ResourceNode("/cert", HTTP_GET, handleDownloadCert));
-    insecureServer->registerNode(new ResourceNode("/http", HTTP_POST, handleHttpAction));
-    insecureServer->setDefaultNode(new ResourceNode("", HTTP_GET, handleHttpsRedirect));
-  }
-  insecureServer->setDefaultHeader("Server", std::string("OBS/") + OBSVersion);
-}
-
-static int ticks;
-static void progressTick() {
-  obsDisplay->drawWaitBar(5, ticks++);
-}
-
-static void createHttpServer() {
-  log_i("About to create http server.");
-  if (!Https::existsCertificate()) {
     obsDisplay->clear();
-    obsDisplay->showTextOnGrid(0, 2, "Creating ssl cert,");
-    obsDisplay->showTextOnGrid(0, 3, "be patient.");
+    obsDisplay->showTextOnGrid(0, 0, "TLS SHA-256");
+    for (unsigned row = 0; row < 4; ++row) {
+      const String line = activeFingerprint.substring(row * 16, (row + 1) * 16);
+      obsDisplay->showTextOnGrid(0, row + 1, line);
+      log_i("TLS fingerprint %u/4 %s", row + 1, line.c_str());
+    }
+    obsDisplay->showTextOnGrid(0, 5, "Tap: network");
+    showingFingerprint = true;
+    fingerprintSince = millis();
   }
-  serverSslCert = Https::getCertificate(progressTick);
-  server = new HTTPSServer(serverSslCert, 443, 2);
-  insecureServer = new HTTPServer(80, 2);
-
-  beginPages();
-
-  log_i("Starting http(s) servers.");
-  server->start();
-  insecureServer->start();
+  return true;
 }
+
+struct Route {
+  const char *path;
+  httpd_method_t method;
+  void (*handle)(Request *, Response *);
+};
+
+static const Route routes[] = {
+  {"/", HTTP_GET, handleIndex},
+  {"/about", HTTP_GET, handleAbout},
+  {"/reboot", HTTP_GET, handleReboot},
+  {"/cold", HTTP_GET, handleColdStartGPS},
+  {"/gps/factory", HTTP_POST, handleFactoryResetGPS},
+  {"/settings/backup", HTTP_GET, handleBackup},
+  {"/settings/backup.json", HTTP_GET, handleBackupDownload},
+  {"/settings/restore", HTTP_POST, handleBackupRestore},
+  {"/settings/wifi", HTTP_GET, handleWifi},
+  {"/settings/wifi/action", HTTP_POST, handleWifiSave},
+  {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
+  {"/settings/general", HTTP_GET, handleConfig},
+  {"/settings/general/action", HTTP_POST, handleConfigSave},
+  {"/updateFlash", HTTP_GET, handleFlashUpdate},
+  {"/updateFlash", HTTP_POST, handleFlashFileUpdateAction},
+  {"/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction},
+  {"/updatesd", HTTP_GET, handleFirmwareUpdateSd},
+  {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction},
+  {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction},
+  {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
+  {"/delete", HTTP_GET, handleDelete},
+  {"/delete", HTTP_POST, handleDeleteAction},
+  {"/privacy_action", HTTP_POST, handlePrivacyAction},
+  {"/gps", HTTP_GET, handleGps},
+  {"/upload", HTTP_GET, handleUpload},
+  {"/settings/privacy", HTTP_GET, handlePrivacy},
+  {"/privacy_delete", HTTP_GET, handlePrivacyDeleteAction},
+  {"/sd", HTTP_GET, handleSd},
+  {"/deleteFiles", HTTP_POST, handleDeleteFiles},
+  {"/cert", HTTP_GET, handleDownloadCert},
+  {"/settings/security", HTTP_GET, handleSettingSecurity},
+  {"/settings/security", HTTP_POST, handleSettingSecurityAction},
+};
+
+static void createNativeHttpsServer();
 
 
 bool configServerWasConnectedViaHttp() {
@@ -630,6 +661,8 @@ void touchConfigServerHttp() {
 String createPage(const String& content, const String& additionalContent = "") {
   configServerWasConnectedViaHttpFlag = true;
   String result;
+  const size_t size = strlen(header) + content.length() + additionalContent.length() + strlen(footer);
+  if (!result.reserve(size + 128)) return {};
   result += header;
   result += content;
   result += additionalContent;
@@ -638,49 +671,50 @@ String createPage(const String& content, const String& additionalContent = "") {
   return result;
 }
 
-String replaceDefault(String html, const String& subTitle, const String& action = "#") {
+static void replaceDefault(String &html, const String& subTitle, const String& action = "#") {
   configServerWasConnectedViaHttpFlag = true;
-  html = replaceHtml(html, "{title}",OBS_ID_SHORT + " - " + subTitle);
-  html = replaceHtml(html, "{version}", OBSVersion);
-  html = replaceHtml(html, "{subtitle}", subTitle);
-  html = replaceHtml(html, "{action}", action);
+  replaceHtml(html, "{title}",OBS_ID_SHORT + " - " + subTitle);
+  replaceHtml(html, "{version}", OBSVersion);
+  replaceHtml(html, "{subtitle}", subTitle);
+  replaceHtml(html, "{action}", action);
   obsDisplay->clear();
   updateDisplay(obsDisplay, "Menu: " + subTitle);
+}
+
+static String pageHeader(const String &title) {
+  String html(header);
+  replaceDefault(html, title);
   return html;
 }
 
-static void sendPlainText(HTTPResponse * res, const String& data) {
+static void sendPlainText(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/plain");
-  res->setHeader("Connection", "keep-alive");
   res->print(data);
 }
 
-static void sendHtml(HTTPResponse * res, const String& data) {
+static void sendHtml(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/html");
   res->print(data);
 }
 
-static void sendHtml(HTTPResponse * res, const char * data) {
+static void sendHtml(Response * res, const char * data) {
   res->setHeader("Content-Type", "text/html");
   res->print(data);
 }
 
-static void sendRedirect(HTTPResponse * res, const String& location) {
+static void sendRedirect(Response * res, const String& location) {
   res->setHeader("Location", location.c_str());
   res->setStatusCode(302);
   res->finalize();
 }
 
-static void handleNotFound(HTTPRequest * req, HTTPResponse * res) {
-  // Discard request body, if we received any
-  // We do this, as this is the default node and may also server POST/PUT requests
-  req->discardRequestBody();
+static void handleNotFound(Request * req, Response * res) {
 
   // Set the response status
   res->setStatusCode(404);
   res->setStatusText("Not Found");
 
-  sendHtml(res, replaceDefault(header, "Not Found"));
+  sendHtml(res, pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
   res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
   res->print(footer);
@@ -704,11 +738,11 @@ bool CreateWifiSoftAP() {
 
   delay(2000); // Without delay I've seen the IP address blank
   /* Soft AP network parameters */
-  IPAddress apIP(172, 20, 0, 1);
+  IPAddress apIP = obsApAddress;
   IPAddress netMsk(255, 255, 255, 0);
 
   WiFi.softAPsetHostname("obs");
-  WiFi.softAPConfig(apIP, apIP, netMsk);
+  softAccOK = softAccOK && WiFi.softAPConfig(apIP, apIP, netMsk);
   WiFi.softAPsetHostname("obs");
   if (softAccOK) {
     dnsServer = new DNSServer();
@@ -765,6 +799,7 @@ bool initWifi(const std::string & ssid, const std::string & password) {
   obsDisplay->showTextOnGrid(1, 1, ssid.c_str());
   obsDisplay->showTextOnGrid(0, 2, "Connecting (IMPROV)...");
 
+  httpOptIn = wifiNetworkIsTrusted = false;
   WiFi.disconnect();
   tryWiFiConnect();
   bool connected = WiFiClass::status() == WL_CONNECTED;
@@ -793,9 +828,9 @@ static std::string improvCallbackGetDeviceUrl() {
   std::string url = "";
   if (WiFiClass::status() == WL_CONNECTED) {
     theObsConfig->saveConfig();
-    url += "http://";
+    url += "https://";
     url += WiFi.localIP().toString().c_str();
-    url += + "/";
+    url += "/";
   }
   log_d("Device URL: '%s'", url.c_str());
   return url;
@@ -849,7 +884,7 @@ void startServer(ObsConfig *obsConfig) {
     wifiConnectedActions();
   }
 
-  createHttpServer();
+  createNativeHttpsServer();
   createImprovServer();
 }
 
@@ -884,12 +919,12 @@ static void tryWiFiConnect() {
   }
 }
 
-static void handleIndex(HTTPRequest *, HTTPResponse * res) {
+static void handleIndex(Request *, Response * res) {
 // ###############################################################
 // ### Index ###
 // ###############################################################
   String html = createPage(navigationIndex);
-  html = replaceDefault(html, "Navigation");
+  replaceDefault(html, "Navigation");
   sendHtml(res, html);
 }
 
@@ -964,9 +999,109 @@ switch (WiFiClass::getMode()) {
   }
 }
 
-static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
+static String certificateTime(const mbedtls_x509_time &time) {
+  char text[32];
+  snprintf(text, sizeof(text), "%04d-%02d-%02d %02d:%02d:%02d UTC",
+           time.year, time.mon, time.day, time.hour, time.min, time.sec);
+  return String(text);
+}
+
+static bool currentUtc(HttpsUtc &now) {
+  const time_t seconds = time(nullptr);
+  struct tm utc{};
+  if (!gmtime_r(&seconds, &utc)) return false;
+  now = {utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec};
+  return true;
+}
+
+static HttpsStoreResult generateIdentity(HttpsSpiffsStorage &storage, bool recovering) {
+  // Wi-Fi supplies entropy. Station addresses change, so use the configured
+  // fallback AP address in station mode and the live address in AP mode.
+  const bool station = WiFiClass::status() == WL_CONNECTED;
+  const IPAddress ip = station ? obsApAddress : WiFi.softAPIP();
+  if ((!station && !(WiFi.getMode() & WIFI_MODE_AP)) || !uint32_t(ip)) return HttpsStoreResult::Invalid;
+  const uint8_t address[] = {ip[0], ip[1], ip[2], ip[3]};
+  HttpsUtc now{};
+  HttpsValidity validity{};
+  const bool clockSet = TimeUtils::systemTimeIsSet();
+  if ((clockSet && !currentUtc(now)) ||
+      !makeHttpsValidity(clockSet ? &now : nullptr, std::atoi(__DATE__ + 7), validity)) {
+    return HttpsStoreResult::Invalid;
+  }
+
+  std::unique_ptr<obs_tls_ec_identity[]> buffers(new (std::nothrow) obs_tls_ec_identity[2]{});
+  if (!buffers) return HttpsStoreResult::IoError;
+  auto &pair = buffers[0];
+  auto &scratch = buffers[1];
+  HttpsStoreResult result = HttpsStoreResult::Invalid;
+  if (obs_tls_generate_ec(&pair, validity.notBefore, validity.notAfter, address) == 0) {
+    result = recovering ? recoverRetiredHttpsIdentity(storage, pair, scratch)
+                        : commitHttpsIdentity(storage, pair, scratch);
+  }
+  obs_tls_clear_ec(&pair);
+  obs_tls_clear_ec(&scratch);
+  return result;
+}
+
+static HttpsUtc certificateUtc(const mbedtls_x509_time &t) {
+  return {t.year, t.mon, t.day, t.hour, t.min, t.sec};
+}
+
+static const char *certificateStatus(const mbedtls_x509_crt &cert) {
+  HttpsUtc now{};
+  const bool clockSet = TimeUtils::systemTimeIsSet();
+  if (clockSet && !currentUtc(now)) return "Clock unavailable";
+  using Status = HttpsValidityStatus;
+  switch (checkHttpsValidity(clockSet ? &now : nullptr, certificateUtc(cert.valid_from),
+                             certificateUtc(cert.valid_to))) {
+    case Status::UnknownTime: return "Clock not set";
+    case Status::NotYetValid: return "Not yet valid";
+    case Status::Valid: return "Valid";
+    case Status::RenewSoon: return "Expires within 30 days";
+    case Status::Expired: return "Expired";
+    case Status::Invalid: return "Invalid dates";
+  }
+  return "Unknown";
+}
+
+static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) {
+  res->print("<h3>HTTPS certificate</h3>");
+  if (!der || !length) {
+    res->print("No certificate loaded.");
+    return;
+  }
+
+  uint8_t digest[32];
+  if (mbedtls_sha256_ret(der, length, digest, 0) == 0) {
+    res->print("<div style='overflow-wrap:anywhere'>");
+    res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
+    res->print("</div>");
+  }
+
+  mbedtls_x509_crt cert;
+  mbedtls_x509_crt_init(&cert);
+  if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
+    res->print(keyValue("Public key", String(mbedtls_pk_get_name(&cert.pk)) + " " +
+                        String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
+    res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
+    res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
+    if (mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY)) {
+      res->print(keyValue("Validity by device clock", certificateStatus(cert)));
+    }
+  } else {
+    res->print("Certificate details unavailable.<br />");
+  }
+  mbedtls_x509_crt_free(&cert);
+  res->print("<a href='/cert'>Download certificate</a>");
+}
+
+static void handleAbout(Request *req, Response *res) {
+  // ESP-IDF discards request headers when the response starts.
+  const String userAgent = req->header("user-agent");
+  const String host = req->header("host");
+  const String language = req->header("Accept-Language");
   res->setHeader("Content-Type", "text/html");
-  res->print(replaceDefault(header, "About"));
+  res->print(pageHeader("About"));
   String page;
   gps.pollStatistics(); // takes ~100ms!
 
@@ -976,6 +1111,10 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));
+  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internal))));
+  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internal))));
+  res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
   String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
   chipId.toUpperCase();
   res->print(keyValue("Chip id", chipId));
@@ -1024,7 +1163,8 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   }
   dir.close();
   page += keyValue("SPIFFS files", files);
-  page += keyValue("System date time", TimeUtils::dateTimeToString(file.getLastWrite()));
+  page += keyValue("System date time",
+                   TimeUtils::systemTimeIsSet() ? TimeUtils::dateTimeToString() : String("Clock not set"));
   page += keyValue("System millis", String(millis()));
 
   if (voltageMeter) {
@@ -1094,6 +1234,9 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   page += keyValue("GPS Jamming Level", gps.getLastJamInd());
   page += keyValue("GPS baud rate", gps.getBaudRate());
   page += keyValue("GPS ALP bytes", gps.getNumberOfAlpBytesSent());
+  if (gps.is_neo6()) {
+    page += keyValue("Backup at startup", gps.getStartupBackupSummary());
+  }
   page += keyValue("GPS messages", gps.getMessagesHtml());
 
   page += "<h3>Display / Button</h3>";
@@ -1130,45 +1273,53 @@ static void handleAbout(HTTPRequest *req, HTTPResponse * res) {
   page += keyValue("Channel", WiFi.channel());
 
   page += "<h3>HTTP</h3>";
-  page += keyValue("User Agent", req->getHeader("user-agent").c_str());
-  page += keyValue("Request Host", req->getHeader("host").c_str());
-  page += keyValue("Client IP", req->getClientIP().toString());
-  page += keyValue("Language", req->getHeader("Accept-Language").c_str());
-#ifdef HTTPS_LOGLEVEL
-  page += keyValue("Https log level", String(HTTPS_LOGLEVEL));
-#endif
+  page += keyValue("Connection protocol", req->isOnListener(secureServer) ? "HTTPS" : "HTTP");
+  page += keyValue("User Agent", ObsUtils::encodeForXmlText(userAgent));
+  page += keyValue("Request Host", ObsUtils::encodeForXmlText(host));
+  page += keyValue("Client IP", req->clientIp().toString());
+  page += keyValue("Language", ObsUtils::encodeForXmlText(language));
 
   res->print(page);
+  page.clear();
+  printCertificateInfo(res, nativeCert, nativeCertLength);
   res->print(footer);
 }
 
-static void handleReboot(HTTPRequest *, HTTPResponse * res) {
+static void handleReboot(Request *, Response * res) {
   String html = createPage(rebootIndex);
-  html = replaceDefault(html, "Reboot");
+  replaceDefault(html, "Reboot");
   sendHtml(res, html);
   res->finalize();
   delay(1000);
   ESP.restart();
 }
 
-static void handleColdStartGPS(HTTPRequest *, HTTPResponse * res) {
+static void handleColdStartGPS(Request *, Response * res) {
   String html = createPage(gpsColdIndex);
-  html = replaceDefault(html, "Navigation");
+  replaceDefault(html, "Navigation");
   sendHtml(res, html);
   gps.coldStartGps();
   res->finalize();
 }
 
+/* No UI link on purpose, used by tools/gps_module_test.py. */
+static void handleFactoryResetGPS(Request *, Response * res) {
+  const bool cleared = gps.factoryReset();
+  res->setStatusCode(cleared ? 200 : 500);
+  sendPlainText(res, cleared ? "GPS reset to factory defaults - switch the OBS off and on again.\n"
+                             : "GPS did not confirm clearing its saved config.\n");
+}
 
-static void handleBackup(HTTPRequest *, HTTPResponse * res) {
+
+static void handleBackup(Request *, Response * res) {
   String html = createPage(backupIndex, xhrUpload);
-  html = replaceDefault(html, "Backup & Restore");
-  html = replaceHtml(html, "{method}", "/settings/restore");
-  html = replaceHtml(html, "{accept}", ".json");
+  replaceDefault(html, "Backup & Restore");
+  replaceHtml(html, "{method}", "/settings/restore");
+  replaceHtml(html, "{accept}", ".json");
   sendHtml(res, html);
 }
 
-static void handleBackupDownload(HTTPRequest *, HTTPResponse * res) {
+static void handleBackupDownload(Request *, Response * res) {
   const String fileName
     = String(theObsConfig->getProperty<String>(ObsConfig::PROPERTY_OBS_NAME)) + "-" + OBSVersion;
   res->setHeader("Content-Disposition",
@@ -1180,48 +1331,30 @@ static void handleBackupDownload(HTTPRequest *, HTTPResponse * res) {
   res->print(data);
 }
 
-static void handleBackupRestore(HTTPRequest * req, HTTPResponse * res) {
-  HTTPMultipartBodyParser parser(req);
-  sensorManager->detachInterrupts();
-
-  while(parser.nextField()) {
-
-    if (parser.getFieldName() != "upload") {
-      log_i("Skipping form data %s type %s filename %s", parser.getFieldName().c_str(),
-            parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-      continue;
+static void handleBackupRestore(Request *req, Response *res) {
+  String json;
+  const bool received = req->upload([&](const uint8_t *bytes, size_t count) {
+    return json.length() + count <= 16384 && !memchr(bytes, 0, count) &&
+           json.concat(reinterpret_cast<const char *>(bytes), count);
+  });
+  res->setHeader("Content-Type", "text/plain");
+  bool restored = false;
+  if (received && json.length()) {
+    sensorManager->detachInterrupts();
+    const String previous = theObsConfig->asJsonString();
+    if (previous.length()) {
+      restored = theObsConfig->parseJson(json) && theObsConfig->saveConfig();
+      if (restored) theObsConfig->fill(config);
+      else theObsConfig->parseJson(previous);
     }
-    log_i("Got form data %s type %s filename %s", parser.getFieldName().c_str(),
-          parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-
-    String json_buffer = "";
-    while (!parser.endOfField()) {
-      byte buffer[256];
-      size_t len = parser.read(buffer, 256);
-      for (int i = 0; i < len; i++) {
-        json_buffer.concat((char) buffer[i]);
-      }
-    }
-    if (theObsConfig->parseJson(json_buffer)) {
-      theObsConfig->fill(config); // OK here??
-      theObsConfig->printConfig();
-      theObsConfig->saveConfig();
-      res->setHeader("Content-Type", "text/plain");
-      res->setStatusCode(200);
-      res->setStatusText("Restore successful!");
-      res->print("OK");
-    } else {
-      res->setHeader("Content-Type", "text/plain");
-      res->setStatusCode(500);
-      res->setStatusText("Invalid data!");
-      res->print("ERROR");
-    }
+    sensorManager->attachInterrupts();
   }
-  sensorManager->attachInterrupts();
+  res->setStatusCode(restored ? 200 : 500);
+  res->setStatusText(restored ? "Restore successful!" : "Invalid data!");
+  res->print(restored ? "OK" : "ERROR");
 }
 
-
-static void handleWifi(HTTPRequest *, HTTPResponse * res) {
+static void handleWifi(Request *, Response * res) {
   String page;
   page = "<br />Please note that the WiFi password is stored as plain Text on the OBS"
       " and can be read by anyone with access to the device. ";
@@ -1246,17 +1379,14 @@ static void handleWifi(HTTPRequest *, HTTPResponse * res) {
           "control your device. Allows direct, unencrypted access to the device.</small>";
 
   String html = createPage(page, wifiSettingsIndexPostfix);
-  html = replaceDefault(html, "WiFi Settings", "/settings/wifi/action");
-
-  log_i("Page %s", page.c_str());
+  replaceDefault(html, "WiFi Settings", "/settings/wifi/action");
 
   sendHtml(res, html);
 }
 
-static void handleWifiDeleteAction(HTTPRequest *req, HTTPResponse *res) {
+static void handleWifiDeleteAction(Request *req, Response *res) {
   String erase = getParameter(req, "erase");
-  if (erase != "") {
-    theObsConfig->removeWifiConfig(atoi(erase.c_str()));
+  if (erase != "" && theObsConfig->removeWifiConfig(atoi(erase.c_str()))) {
     theObsConfig->saveConfig();
   }
   sendRedirect(res, "/settings/wifi");
@@ -1307,8 +1437,8 @@ static bool addWifi(const std::vector<std::pair<String, String>> &params) {
   return modified;
 }
 
-static void handleWifiSave(HTTPRequest *req, HTTPResponse *res) {
-  const auto params = extractParameters(req);
+static void handleWifiSave(Request *req, Response *res) {
+  const auto &params = req->fields;
   bool modified = false;
 
   modified = updateWifi(params);
@@ -1323,8 +1453,8 @@ static void handleWifiSave(HTTPRequest *req, HTTPResponse *res) {
   }
 }
 
-static void handleConfigSave(HTTPRequest * req, HTTPResponse * res) {
-  const auto params = extractParameters(req);
+static void handleConfigSave(Request * req, Response * res) {
+  const auto &params = req->fields;
 
   theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplaySatellites,
                                    getParameter(params, "displayGPS") == "on");
@@ -1379,20 +1509,20 @@ static void handleConfigSave(HTTPRequest * req, HTTPResponse * res) {
 }
 
 
-static void handleConfig(HTTPRequest *, HTTPResponse * res) {
+static void handleConfig(Request *, Response * res) {
   String html = createPage(configIndex);
-  html = replaceDefault(html, "General", "/settings/general/action");
+  replaceDefault(html, "General", "/settings/general/action");
 
 // Form data
   const std::vector<int> offsets
     = theObsConfig->getIntegersProperty(ObsConfig::PROPERTY_OFFSET);
-  html = replaceHtml(html, "{offset1}", String(offsets[LEFT_SENSOR_ID]));
-  html = replaceHtml(html, "{offset2}", String(offsets[RIGHT_SENSOR_ID]));
-  html = replaceHtml(html, "{hostname}",
+  replaceHtml(html, "{offset1}", String(offsets[LEFT_SENSOR_ID]));
+  replaceHtml(html, "{offset2}", String(offsets[RIGHT_SENSOR_ID]));
+  replaceHtml(html, "{hostname}",
                theObsConfig->getProperty<String>(ObsConfig::PROPERTY_PORTAL_URL));
-  html = replaceHtml(html, "{userId}",
+  replaceHtml(html, "{userId}",
                theObsConfig->getProperty<String>(ObsConfig::PROPERTY_PORTAL_TOKEN));
-  html = replaceHtml(html, "{confirmationTimeWindow}",
+  replaceHtml(html, "{confirmationTimeWindow}",
                String(theObsConfig->getProperty<String>(ObsConfig::PROPERTY_CONFIRMATION_TIME_SECONDS)));
 
   const uint displayConfig = (uint) theObsConfig->getProperty<uint>(
@@ -1408,18 +1538,18 @@ static void handleConfig(HTTPRequest *, HTTPResponse * res) {
   bool displayNumConfirmed = displayConfig & DisplayNumConfirmed;
   bool displayDistanceDetail = displayConfig & DisplayDistanceDetail;
 
-  html = replaceHtml(html, "{displaySimple}", displaySimple ? "checked" : "");
-  html = replaceHtml(html, "{displayGPS}", displayGPS ? "checked" : "");
-  html = replaceHtml(html, "{displayVELO}", displayVelo ? "checked" : "");
-  html = replaceHtml(html, "{displayLeft}", displayLeft ? "checked" : "");
-  html = replaceHtml(html, "{displayRight}", displayRight ? "checked" : "");
-  html = replaceHtml(html, "{displaySwapSensors}", displaySwapSensors ? "checked" : "");
-  html = replaceHtml(html, "{displayInvert}", displayInvert ? "checked" : "");
-  html = replaceHtml(html, "{displayFlip}", displayFlip ? "checked" : "");
-  html = replaceHtml(html, "{displayNumConfirmed}", displayNumConfirmed ? "checked" : "");
-  html = replaceHtml(html, "{displayDistanceDetail}", displayDistanceDetail ? "checked" : "");
+  replaceHtml(html, "{displaySimple}", displaySimple ? "checked" : "");
+  replaceHtml(html, "{displayGPS}", displayGPS ? "checked" : "");
+  replaceHtml(html, "{displayVELO}", displayVelo ? "checked" : "");
+  replaceHtml(html, "{displayLeft}", displayLeft ? "checked" : "");
+  replaceHtml(html, "{displayRight}", displayRight ? "checked" : "");
+  replaceHtml(html, "{displaySwapSensors}", displaySwapSensors ? "checked" : "");
+  replaceHtml(html, "{displayInvert}", displayInvert ? "checked" : "");
+  replaceHtml(html, "{displayFlip}", displayFlip ? "checked" : "");
+  replaceHtml(html, "{displayNumConfirmed}", displayNumConfirmed ? "checked" : "");
+  replaceHtml(html, "{displayDistanceDetail}", displayDistanceDetail ? "checked" : "");
 
-  html = replaceHtml(html, "{bluetooth}",
+  replaceHtml(html, "{bluetooth}",
                theObsConfig->getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH) ? "checked" : "");
 
   const uint privacyConfig = (uint) theObsConfig->getProperty<int>(
@@ -1429,10 +1559,10 @@ static void handleConfig(HTTPRequest *, HTTPResponse * res) {
   const bool noPrivacy = privacyConfig & NoPrivacy;
   const bool overridePrivacy = privacyConfig & OverridePrivacy;
 
-  html = replaceHtml(html, "{absolutePrivacy}", absolutePrivacy ? "checked" : "");
-  html = replaceHtml(html, "{noPosition}", noPosition ? "checked" : "");
-  html = replaceHtml(html, "{noPrivacy}", noPrivacy ? "checked" : "");
-  html = replaceHtml(html, "{overridePrivacy}", overridePrivacy ? "checked" : "");
+  replaceHtml(html, "{absolutePrivacy}", absolutePrivacy ? "checked" : "");
+  replaceHtml(html, "{noPosition}", noPosition ? "checked" : "");
+  replaceHtml(html, "{noPrivacy}", noPrivacy ? "checked" : "");
+  replaceHtml(html, "{overridePrivacy}", overridePrivacy ? "checked" : "");
 
   sendHtml(res, html);
 }
@@ -1443,7 +1573,7 @@ static void handleConfig(HTTPRequest *, HTTPResponse * res) {
  * a html response page is created. Also the progress can be
  * seen on the display if connected.
  */
-void uploadTracks(HTTPResponse *res) {
+void uploadTracks(Response *res) {
   const String &portalToken
     = theObsConfig->getProperty<String>(ObsConfig::PROPERTY_PORTAL_TOKEN);
   Uploader uploader(
@@ -1463,7 +1593,7 @@ void uploadTracks(HTTPResponse *res) {
     return;
   }
 
-  String html = replaceDefault(header, "Upload Tracks");
+  String html = pageHeader("Upload Tracks");
   html += "<h3>Uploading tracks...</h3>";
   html += "<div>";
   if (res) {
@@ -1559,7 +1689,7 @@ static void moveToUploaded(const String &fileName) {
   }
 }
 
-static void handleUpload(HTTPRequest *, HTTPResponse * res) {
+static void handleUpload(Request *, Response * res) {
   uploadTracks(res);
 }
 
@@ -1581,7 +1711,7 @@ static String getGpsStatusString() {
   return gpsString;
 }
 
-static void handlePrivacy(HTTPRequest *, HTTPResponse *res) {
+static void handlePrivacy(Request *, Response *res) {
   String privacyPage;
   for (int idx = 0; idx < theObsConfig->getNumberOfPrivacyAreas(0); ++idx) {
     auto pa = theObsConfig->getPrivacyArea(0, idx);
@@ -1607,12 +1737,12 @@ static void handlePrivacy(HTTPRequest *, HTTPResponse *res) {
   privacyPage += "Radius (m)<input name='newradius' placeholder='radius' value='500' />";
 
   String html = createPage(privacyPage, privacyIndexPostfix);
-  html = replaceDefault(html, "Privacy Zones", "/privacy_action");
+  replaceDefault(html, "Privacy Zones", "/privacy_action");
   html.replace("{gps}", getGpsStatusString());
   sendHtml(res, html);
 }
 
-static void handlePrivacyDeleteAction(HTTPRequest *req, HTTPResponse *res) {
+static void handlePrivacyDeleteAction(Request *req, Response *res) {
   String erase = getParameter(req, "erase");
   if (erase != "") {
     theObsConfig->removePrivacyArea(0, atoi(erase.c_str()));
@@ -1679,8 +1809,8 @@ static bool addPrivacyArea(const std::vector<std::pair<String, String>> &params)
   return modified;
 }
 
-static void handlePrivacyAction(HTTPRequest *req, HTTPResponse *res) {
-  const auto params = extractParameters(req);
+static void handlePrivacyAction(Request *req, Response *res) {
+  const auto &params = req->fields;
   bool modified = false;
 
   if (!getParameter(params, "addCurrent").isEmpty()) {
@@ -1699,25 +1829,25 @@ static void handlePrivacyAction(HTTPRequest *req, HTTPResponse *res) {
   }
 }
 
-static void handleGps(HTTPRequest * req, HTTPResponse * res) {
+static void handleGps(Request * req, Response * res) {
   sendPlainText(res, getGpsStatusString());
 }
 
-static void handleFlashUpdate(HTTPRequest *, HTTPResponse * res) {
+static void handleFlashUpdate(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
-  html = replaceDefault(html, "Update Flash App", "/updateFlashUrl");
-  html = replaceHtml(html, "{firmwareFilter}", "");
+  replaceDefault(html, "Update Flash App", "/updateFlashUrl");
+  replaceHtml(html, "{firmwareFilter}", "");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
-    html = replaceHtml(html, "{description}",
+    replaceHtml(html, "{description}",
                        "Installed Flash App version is " + flashAppVersion + ".");
   } else {
-    html = replacePlain(html, "{description}",
+    html.replace("{description}",
                         "Flash App not installed.");
   }
-  html = replaceHtml(html, "{method}", "/updateFlash");
-  html = replaceHtml(html, "{accept}", ".bin");
-  html = replaceHtml(html, "{releaseApiUrl}",
+  replaceHtml(html, "{method}", "/updateFlash");
+  replaceHtml(html, "{accept}", ".bin");
+  replaceHtml(html, "{releaseApiUrl}",
                      "https://api.github.com/repos/openbikesensor/OpenBikeSensorFlash/releases");
   sendHtml(res, html);
 }
@@ -1726,81 +1856,73 @@ void updateProgress(size_t pos, size_t all) {
   obsDisplay->drawProgressBar(4, pos, all);
 }
 
-static void handleFlashUpdateUrlAction(HTTPRequest * req, HTTPResponse * res) {
-  const auto params = extractParameters(req);
-  const auto url = getParameter(params, "downloadUrl");
-  const auto unsafe = getParameter(params,"unsafe");
-
-  log_i("Flash App Url is '%s'", url.c_str());
-
-  Firmware f(String("OBS/") + String(OBSVersion));
-  sensorManager->detachInterrupts();
-  if (f.downloadToFlash(url, updateProgress, unsafe[0] == '1')) {
-    obsDisplay->showTextOnGrid(0, 3, "Success!");
-    sendRedirect(res, "/updatesd");
-  } else {
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, f.getLastMessage());
-    sendRedirect(res, "/about");
+static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
+  auto url = getParameter(req->fields, "downloadUrl");
+  if (url.isEmpty()) {
+    res->setStatusCode(400);
+    sendPlainText(res, "Missing firmware download URL.");
+    return;
   }
-  sensorManager->attachInterrupts();
+  res->setStatusCode(202);
+  res->setStatusText("Accepted");
+  sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
+<p id="status" role="status">Downloading firmware. The web interface will reconnect when the update finishes.</p>
+<p><a href="/about">About</a> · <a href="/updatesd">Update Firmware</a></p>
+<script>
+function checkStatus() {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', '/updateStatus');
+  xhr.timeout = 4000;
+  xhr.onloadend = function() {
+    if (xhr.status === 200) document.getElementById('status').textContent = xhr.responseText;
+    else setTimeout(checkStatus, 2000);
+  };
+  xhr.send();
+}
+setTimeout(checkStatus, 2000);
+</script>)HTML");
+  if (res->finalize() == ESP_OK) {
+    touchConfigServerHttp();
+    pendingFirmwareDownload = {std::move(url), getParameter(req->fields, "unsafe") == "1", flashApp};
+  }
 }
 
-static void handleFlashFileUpdateAction(HTTPRequest *req, HTTPResponse *res) {
-  // TODO: Add some assertions, cleanup with handleFlashUpdateUrlAction
-  HTTPMultipartBodyParser parser(req);
+static void handleFirmwareDownloadStatus(Request *, Response *res) {
+  res->setHeader("Cache-Control", "no-store");
+  sendPlainText(res, firmwareDownloadStatus.isEmpty()
+                     ? "The device is online. Open About to check the running firmware version."
+                     : firmwareDownloadStatus);
+}
+
+static void handleFlashUpdateUrlAction(Request *req, Response *res) {
+  queueFirmwareDownload(req, res, true);
+}
+
+static void handleFlashFileUpdateAction(Request *req, Response *res) {
   sensorManager->detachInterrupts();
-  Update.begin();
   Update.onProgress([](size_t pos, size_t all) {
     obsDisplay->drawProgressBar(4, pos, all);
   });
-  while (parser.nextField()) {
-    if (parser.getFieldName() != "upload") {
-      log_i("Skipping form data %s type %s filename %s", parser.getFieldName().c_str(),
-            parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-      continue;
-    }
-    log_i("Got form data %s type %s filename %s", parser.getFieldName().c_str(),
-          parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-
-    byte buffer[FIRMWARE_UPLOAD_BUFFER_SIZE];
-    size_t bufferPos = 0;
-    while (!parser.endOfField()) {
-      size_t len = parser.read(buffer + bufferPos, sizeof(buffer) - bufferPos);
-      if (len > 0) {
-        bufferPos += len;
-      }
-      if (bufferPos == sizeof(buffer) || (parser.endOfField() && bufferPos > 0)) {
-        if (Update.write(buffer, bufferPos) != bufferPos) {
-          Update.printError(Serial);
-        }
-        bufferPos = 0;
-      }
-      if (len == 0 && !parser.endOfField()) {
-        delay(1);
-      }
-    }
-    log_i("Done reading");
-    if (Update.end(true)) {
-      sendHtml(res, "Flash App update successful!");
-      obsDisplay->showTextOnGrid(0, 3, "Success...");
-      const esp_partition_t *running = esp_ota_get_running_partition();
-      esp_ota_set_boot_partition(running);
-    } else {
-      String errorMsg = Update.errorString();
-      log_e("Update: %s", errorMsg.c_str());
-      obsDisplay->showTextOnGrid(0, 3, "Error");
-      obsDisplay->showTextOnGrid(0, 4, errorMsg);
-      res->setStatusCode(500);
-      res->setStatusText("Invalid data!");
-      res->print(errorMsg);
-    }
+  bool started = false;
+  const bool received = req->upload([&](const uint8_t *data, size_t count) {
+    if (!started) started = Update.begin();
+    return started && Update.write(const_cast<uint8_t *>(data), count) == count;
+  });
+  const auto *running = esp_ota_get_running_partition();
+  if (received && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
+    sendHtml(res, "Flash App update successful!");
+    obsDisplay->showTextOnGrid(0, 3, "Success...");
+  } else {
+    if (Update.isRunning()) Update.abort();
+    res->setStatusCode(500);
+    res->print("Flash App update failed.");
+    obsDisplay->showTextOnGrid(0, 3, "Error");
   }
   sensorManager->attachInterrupts();
 }
 
-static void handleDeleteFiles(HTTPRequest *req, HTTPResponse * res) {
-  const auto params = extractParameters(req);
+static void handleDeleteFiles(Request *req, Response * res) {
+  const auto &params = req->fields;
   String path = getParameter(params, "path");
   if (path != "/trash") {
     SD.mkdir("/trash");
@@ -1809,12 +1931,12 @@ static void handleDeleteFiles(HTTPRequest *req, HTTPResponse * res) {
 
   String html;
   if (moveToRoot) {
-    html = replaceDefault(header, "Move to /");
+    html = pageHeader("Move to /");
     html += "<h3>Moving files</h3>";
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
   } else {
-    html = replaceDefault(header, "Delete Files");
+    html = pageHeader("Delete Files");
     html += "<h3>Deleting files</h3>";
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
@@ -1867,7 +1989,7 @@ static void handleDeleteFiles(HTTPRequest *req, HTTPResponse * res) {
 }
 
 
-static void handleSd(HTTPRequest *req, HTTPResponse *res) {
+static void handleSd(Request *req, Response *res) {
   String path = getParameter(req, "path", "/");
 
   File file = SDFileSystem.open(path);
@@ -1879,7 +2001,7 @@ static void handleSd(HTTPRequest *req, HTTPResponse *res) {
 
   if (file.isDirectory()) {
     String html = header;
-    html = replaceDefault(html, "SD Card Contents " + String(file.name()), "/deleteFiles");
+    replaceDefault(html, "SD Card Contents " + String(file.name()), "/deleteFiles");
 
     html += "<input type='hidden' name='path' value='" + ObsUtils::encodeForXmlAttribute(path) + "'/>";
     html += "<ul class=\"directory-listing\">";
@@ -2001,7 +2123,6 @@ static void handleSd(HTTPRequest *req, HTTPResponse *res) {
   if (dataType) {
     res->setHeader("Content-Type", dataType.c_str());
   }
-  res->setHeader("Content-Length", String((uint32_t) file.size()).c_str());
 
   uint8_t buffer[HTTP_UPLOAD_BUFLEN];
   size_t read;
@@ -2044,10 +2165,9 @@ static uint16_t countFilesInRoot() {
   return numberOfFiles;
 }
 
-static void accessFilter(HTTPRequest * req, HTTPResponse * res, std::function<void()> next) {
+static bool checkHttpPin(const String &incomingPassword) {
   configServerWasConnectedViaHttpFlag = true;
-
-  const String incomingPassword(req->getBasicAuthPassword().c_str());
+  if (showingFingerprint) showNetworkDetails();
 
   String httpPin = theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN);
 
@@ -2062,53 +2182,51 @@ static void accessFilter(HTTPRequest * req, HTTPResponse * res, std::function<vo
     theObsConfig->saveConfig();
   }
 
-  if (incomingPassword != httpPin) {
-    log_i("HTTP password: %s", httpPin.c_str());
-    res->setStatusCode(401);
-    res->setStatusText("Unauthorized");
-    res->setHeader("Content-Type", "text/plain");
-    res->setHeader("WWW-Authenticate", std::string("Basic realm=\"") + OBS_ID_SHORT.c_str() + "\"");
-    res->println("401: See OBS display");
-
-    obsDisplay->clearProgressBar(5);
-    obsDisplay->cleanGridCell(0, 3);
-    obsDisplay->cleanGridCell(0, 4);
+  if (httpPin.length() && incomingPassword == httpPin) {
     obsDisplay->cleanGridCell(1, 3);
-    obsDisplay->cleanGridCell(1, 4);
-    obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
-    // No call denies access to protected handler function.
-  } else {
-    obsDisplay->cleanGridCell(1, 3);
-    // Everything else will be allowed, so we call next()
-    next();
+    return true;
   }
+
+  obsDisplay->clearProgressBar(5);
+  obsDisplay->cleanGridCell(0, 3);
+  obsDisplay->cleanGridCell(0, 4);
+  obsDisplay->cleanGridCell(1, 3);
+  obsDisplay->cleanGridCell(1, 4);
+  obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
+  return false;
 }
 
-static void handleHttpsRedirect(HTTPRequest *req, HTTPResponse *res) {
+static std::string httpAuthChallenge() {
+  return std::string("Basic realm=\"") + OBS_ID_SHORT.c_str() + "\"";
+}
+
+static void handleHttpsRedirect(Request *req, Response *res) {
   String html = createPage(httpsRedirect);
-  html = replaceDefault(html, "Https Redirect", "/http");
-  String host(req->getHeader("host").c_str());
+  replaceDefault(html, "Https Redirect", "/http");
+  String host(req->header("host").c_str());
   if (!host || host == "") {
     host = getIp();
   }
-  html = replaceHtml(html, "{host}", host);
+  replaceHtml(html, "{host}", host);
   sendHtml(res, html);
 }
 
-static void handleHttpAction(HTTPRequest *req, HTTPResponse *res) {
-  const String referer = req->getHTTPHeaders()->getValue("referer").c_str();
-  req->discardRequestBody();
-  if (referer.endsWith("/") && referer.startsWith("http://")) {
-    registerPages(insecureServer);
-  } else {
-    log_w("Refused to enable http access, referer: '%s' suspect. ", referer.c_str());
+static void handleHttpAction(Request *req, Response *res) {
+  const String host = req->header("Host");
+  const String referer = req->header("Referer");
+  // The HTTP landing page offers an explicit fallback. Match its Referer
+  // with or without the default port. The opt-in lasts until reboot or Wi-Fi
+  // reconfiguration via Improv. The PIN is still required and travels in
+  // cleartext over HTTP.
+  if (host.length() && (referer == "http://" + host + "/" ||
+                        referer == "http://" + host + ":80/")) {
+    httpOptIn = true;
   }
   sendRedirect(res, "/");
 }
 
 void configServerHandle() {
-  server->loop();
-  insecureServer->loop();
+  if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
   if (dnsServer) {
     dnsServer->processNextRequest();
   }
@@ -2117,49 +2235,25 @@ void configServerHandle() {
   }
 }
 
-std::vector<std::pair<String,String>> extractParameters(HTTPRequest *req) {
-  log_e("Extracting parameters");
-  std::vector<std::pair<String,String>> parameters;
-//  if (String(req->getHeader("Content-Type").c_str()).startsWith("application/x-www-form-urlencoded")) {
-    HTTPURLEncodedBodyParser parser(req);
-    while(parser.nextField()) {
-      std::pair<String,String> data;
-      data.first = String(parser.getFieldName().c_str());
-      data.second = String();
-      while (!parser.endOfField()) {
-        char buf[513];
-        size_t readLength = parser.read((uint8_t *)buf, 512);
-        buf[readLength] = 0;
-        data.second += String(buf);
-      }
-      log_e("Http Parameter %s = %s", data.first.c_str(), data.second.c_str());
-      parameters.push_back(data);
-    }
-//  } else {
-//    log_e("Unexpected content type: %s", req->getHeader("Content-Type").c_str());
-//  }
-  return parameters;
-}
-
-static void handleFirmwareUpdateSd(HTTPRequest *, HTTPResponse * res) {
+static void handleFirmwareUpdateSd(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
-  html = replaceDefault(html, "Update Firmware", "/updateSdUrl");
-  html = replaceHtml(html, "{firmwareFilter}", isObsPro()
+  replaceDefault(html, "Update Firmware", "/updateSdUrl");
+  replaceHtml(html, "{firmwareFilter}", isObsPro()
                      ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
                      : " || asset.name.endsWith(\"firmware.bin\")");
-  html = replaceHtml(html, "{releaseApiUrl}",
-                     "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
+  replaceHtml(html, "{releaseApiUrl}",
+              "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
-    html = replaceHtml(html, "{description}",
+    replaceHtml(html, "{description}",
                        "Update Firmware, device reboots after download. "
                        "Current Flash App version is " + flashAppVersion + ".");
   } else {
-    html = replacePlain(html, "{description}",
+    html.replace("{description}",
                        "<a href='/updateFlash'>Install Flash App 1st!</a>");
   }
-  html = replaceHtml(html, "{method}", "/updatesd");
-  html = replaceHtml(html, "{accept}", ".bin");
+  replaceHtml(html, "{method}", "/updatesd");
+  replaceHtml(html, "{accept}", ".bin");
 
   sendHtml(res, html);
 }
@@ -2177,164 +2271,372 @@ static bool mkSdFlashDir() {
   return success;
 }
 
-static void handleFirmwareUpdateSdUrlAction(HTTPRequest * req, HTTPResponse * res) {
-  const auto params = extractParameters(req);
-  const auto url = getParameter(params, "downloadUrl");
-  const auto unsafe = getParameter(params, "unsafe");
+static constexpr auto stagedFirmware = "/sdflash/obsnew.tmp";
 
-  log_i("OBS Firmware URL is '%s'", url.c_str());
-
-  if (!mkSdFlashDir()) {
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, "mkdir 'sdflash' failed");
-    sendRedirect(res, "/");
-    return;
+static String activateSdFirmware(bool received) {
+  // FatFS cannot rename over an existing file. Keep the previous image
+  // until the new one has passed validation and the boot switch succeeds.
+  constexpr auto target = "/sdflash/app.bin";
+  constexpr auto previous = "/sdflash/obsold.tmp";
+  String error = received ? Firmware::checkSdFirmware(stagedFirmware) : String("SD transfer failed.");
+  if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = "Flash App not installed!";
+  const bool replace = SD.exists(target);
+  if (error.isEmpty() && replace && (SD.exists(previous) || !SD.rename(target, previous))) {
+    error = "Cannot back up app.bin.";
   }
-  // TODO: Progress bar display && http!
-  Firmware f(String("OBS/") + String(OBSVersion));
-  f.downloadToSd(url, "/sdflash/app.bin", unsafe[0] == '1');
-  obsDisplay->showTextOnGrid(0, 3, unsafe);
-
-
-  String firmwareError = Firmware::checkSdFirmware();
-  if (Firmware::getFlashAppVersion().isEmpty()) {
-    firmwareError += "Flash App not installed!";
-  }
-  if (firmwareError.isEmpty()) {
-    Firmware::switchToFlashApp();
-    obsDisplay->showTextOnGrid(0, 3, "Success...");
-    sendRedirect(res, "/reboot");
-  } else {
-    log_e("Abort update action %s.", firmwareError.c_str());
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, firmwareError);
-    sendRedirect(res, "/");
-  }
-}
-
-static void handleFirmwareUpdateSdAction(HTTPRequest * req, HTTPResponse * res) {
-  if (!mkSdFlashDir()) {
-    obsDisplay->showTextOnGrid(0, 3, "Error");
-    obsDisplay->showTextOnGrid(0, 4, "mkdir 'sdflash' failed!");
-    sendHtml(res, "mkdir 'sdflash' failed!");
-    return;
-  }
-  HTTPMultipartBodyParser parser(req);
-  File newFile = SD.open("/sdflash/app.bin", FILE_WRITE);
-
-  while(parser.nextField()) {
-    if (parser.getFieldName() != "upload") {
-      log_i("Skipping form data %s type %s filename %s", parser.getFieldName().c_str(),
-            parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-      continue;
-    }
-    log_i("Got form data %s type %s filename %s", parser.getFieldName().c_str(),
-          parser.getFieldMimeType().c_str(), parser.getFieldFilename().c_str());
-
-    int tick = 0;
-    size_t pos = 0;
-    byte buffer[FIRMWARE_UPLOAD_BUFFER_SIZE];
-    size_t bufferPos = 0;
-    while (!parser.endOfField()) {
-      size_t len = parser.read(buffer + bufferPos, sizeof(buffer) - bufferPos);
-      if (len > 0) {
-        bufferPos += len;
-        pos += len;
-        tick++;
-      }
-
-      if (bufferPos == sizeof(buffer) || (parser.endOfField() && bufferPos > 0)) {
-        if (newFile.write(buffer, bufferPos) != bufferPos) {
-          obsDisplay->showTextOnGrid(0, 3, "Write Error");
-          obsDisplay->showTextOnGrid(0, 4, (String("Failed @") + String(pos)).c_str());
-          res->setStatusCode(500);
-          res->setStatusText((String("Failed to write @") + String(pos)).c_str());
-          res->print((String("Failed to write @") + String(pos)).c_str());
-          newFile.close();
-          return;
-        }
-        bufferPos = 0;
-        // Update display every ~16KB (4 * 4096)
-        if ((tick / 16) % 4 == 0) {
-          obsDisplay->drawWaitBar(4, tick / 16);
-        }
-      }
-      if (len == 0 && !parser.endOfField()) {
-        // Should not happen, but avoid infinite loop
-        delay(1);
-      }
-    }
-    obsDisplay->clearProgressBar(4);
-    log_i("Done reading");
-    newFile.close();
-    String firmwareError = Firmware::checkSdFirmware();
-    if (Firmware::getFlashAppVersion().isEmpty()) {
-      firmwareError += "Flash App not installed!";
-    }
-    if (firmwareError.isEmpty()) { //true to set the size to the current progress
-      obsDisplay->showTextOnGrid(0, 3, "Success...");
-      obsDisplay->showTextOnGrid(0, 4, "...will reboot");
+  if (error.isEmpty()) {
+    if (SD.rename(stagedFirmware, target)) {
       if (Firmware::switchToFlashApp()) {
-        sendHtml(res, "Upload ok, will reboot!");
-        res->finalize();
-        log_e("OK!");
-        delay(1000);
-        ESP.restart();
-      } else {
-        res->setStatusCode(500);
-        res->setStatusText("Failed to switch!");
-        res->print("Failed to switch!");
+        if (replace) SD.remove(previous);
+        return {};
       }
-    } else {
-      log_e("Update: %s", firmwareError.c_str());
-      obsDisplay->showTextOnGrid(0, 3, "Error");
-      obsDisplay->showTextOnGrid(0, 4, firmwareError);
-      res->setStatusCode(500);
-      res->setStatusText(firmwareError.c_str());
-      res->print(firmwareError);
+      SD.remove(target);
     }
+    error = "Failed to activate firmware.";
+    if (replace && !SD.rename(previous, target)) error = "Recover app.bin from obsold.tmp.";
+  }
+  if (SD.exists(stagedFirmware)) SD.remove(stagedFirmware);
+  return error;
+}
+
+static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
+  queueFirmwareDownload(req, res, false);
+}
+
+static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
+  if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
+    obsDisplay->showTextOnGrid(0, 3, "Error");
+    obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
+    res->setStatusCode(500);
+    sendHtml(res, "SD staging unavailable");
+    return;
+  }
+  File file = SD.open(stagedFirmware, FILE_WRITE);
+  size_t written = 0;
+  bool received = false;
+  if (file) {
+    received = req->upload([&](const uint8_t *data, size_t count) {
+      if (file.write(data, count) != count) return false;
+      written += count;
+      if (written / 16384 != (written - count) / 16384) {
+        obsDisplay->drawWaitBar(4, written / 16384);
+      }
+      return true;
+    });
+  }
+  file.close();
+  obsDisplay->clearProgressBar(4);
+  const String error = activateSdFirmware(received && written);
+  if (error.isEmpty()) {
+    sendHtml(res, "Upload ok, will reboot!");
+    res->finalize();
+    delay(1000);
+    ESP.restart();
+  } else {
+    res->setStatusCode(500);
+    res->print(error);
   }
 }
 
-static void handleDownloadCert(HTTPRequest *req, HTTPResponse * res) {
-  if (serverSslCert == nullptr) {
+static void printCertificatePem(Print *out, const uint8_t *der, size_t length) {
+  out->print("-----BEGIN CERTIFICATE-----\n");
+  // 48 DER bytes encode to one 64-character PEM line.
+  while (length) {
+    const size_t count = std::min(length, size_t(48));
+    uint8_t line[65];
+    size_t encoded;
+    mbedtls_base64_encode(line, sizeof(line), &encoded, der, count);
+    line[encoded++] = '\n';
+    out->write(line, encoded);
+    der += count;
+    length -= count;
+  }
+  out->print("-----END CERTIFICATE-----\n");
+}
+
+namespace {
+
+bool matches(const char *uri, size_t pathLength, const char *path) {
+  return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
+}
+
+esp_err_t dispatch(httpd_req_t *request) {
+  std::lock_guard<std::mutex> lock(serverStateMutex);
+  if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
+      !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
+  Request req(request);
+  Response res(request);
+  const char *uri = request->uri;
+  const size_t pathLength = strcspn(uri, "?");
+  res.setHeader("Server", String("OBS/") + OBSVersion);
+  if (request->handle == secureServer) res.setHeader("Connection", "close");
+  if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
+    if (request->method == HTTP_GET && matches(uri, pathLength, "/cert")) {
+      handleDownloadCert(&req, &res);
+    } else if (request->method == HTTP_POST && matches(uri, pathLength, "/http")) {
+      handleHttpAction(&req, &res);
+    } else {
+      handleHttpsRedirect(&req, &res);
+    }
+    return res.finalize();
+  }
+
+  // Check access before resolving a route or reading a potentially large body.
+  if (!checkHttpPin(req.basicPassword())) {
+    res.setStatusCode(401);
+    res.setHeader("Content-Type", "text/plain");
+    res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
+    res.println("401: See OBS display");
+    return res.finalize();
+  }
+
+  for (const Route &route : routes) {
+    if (request->method != route.method || !matches(uri, pathLength, route.path)) continue;
+    const bool expectsForm = route.method == HTTP_POST &&
+                             route.handle != handleBackupRestore &&
+                             route.handle != handleFlashFileUpdateAction &&
+                             route.handle != handleFirmwareUpdateSdAction;
+    if (expectsForm && !req.readForm()) {
+      res.setStatusCode(400);
+      res.print("Invalid or oversized form.");
+    } else {
+      route.handle(&req, &res);
+    }
+    return res.finalize();
+  }
+  handleNotFound(&req, &res);
+  return res.finalize();
+}
+
+esp_err_t serveHttps(httpd_req_t *request) {
+  const int socket = httpd_req_to_sockfd(request);
+  const esp_err_t result = dispatch(request);
+  if (result != ESP_OK) return result;
+  // Release the TLS buffers after the last chunk, even for keep-alive clients.
+  return httpd_sess_trigger_close(request->handle, socket);
+}
+
+esp_err_t registerRoutes(httpd_handle_t listener) {
+  for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
+    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : dispatch, nullptr};
+    esp_err_t result = httpd_register_uri_handler(listener, &handler);
+    if (result != ESP_OK) return result;
+  }
+  return ESP_OK;
+}
+
+void nativeHttpsError(const char *message) {
+  mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
+  nativeCertLength = 0;
+  updateDisplay(obsDisplay, "HTTPS error");
+  obsDisplay->showTextOnGrid(0, 3, message);
+}
+
+} // namespace
+
+std::mutex &configServerMutex() {
+  return serverStateMutex;
+}
+
+static void stopListeners() {
+  // No state lock here. A server task can still be waiting for the lock.
+  if (plainServer) httpd_stop(plainServer);
+  if (secureServer) httpd_ssl_stop(secureServer);
+  plainServer = nullptr;
+  secureServer = nullptr;
+  releaseHttpsRecordBuffers();
+  mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
+  nativeCertLength = 0;
+  activeFingerprint.clear();
+  showingFingerprint = false;
+}
+
+void processFirmwareDownload() {
+  FirmwareDownload download;
+  {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    if (pendingFirmwareDownload.url.isEmpty()) return;
+    download = std::move(pendingFirmwareDownload);
+    pendingFirmwareDownload = {};
+    nativeHttpsReady = false;
+  }
+  // Stop from the Arduino loop, where no HTTP request owns this task.
+  // Reclaim the server TLS buffers and prevent new handshakes during the download.
+  stopListeners();
+  obsDisplay->showTextOnGrid(0, 3, "Downloading...");
+  log_i("Firmware download started, free heap %u, largest internal block %u",
+        unsigned(ESP.getFreeHeap()), unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+
+  Firmware firmware(String("OBS/") + OBSVersion);
+  String error;
+  if (download.flashApp) {
+    sensorManager->detachInterrupts();
+    if (!firmware.downloadToFlash(download.url, updateProgress, download.unsafe)) {
+      error = firmware.getLastMessage();
+    }
+    sensorManager->attachInterrupts();
+    obsDisplay->clearProgressBar(4);
+  } else if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
+    error = "SD staging unavailable.";
+  } else if (Firmware::getFlashAppVersion().isEmpty()) {
+    error = "Flash App not installed!";
+  } else {
+    error = activateSdFirmware(firmware.downloadToSd(download.url, stagedFirmware, download.unsafe));
+    if (error.isEmpty()) {
+      obsDisplay->showTextOnGrid(0, 3, "Success...");
+      delay(1000);
+      ESP.restart();
+    }
+  }
+
+  if (error.isEmpty()) {
+    firmwareDownloadStatus = "Flash App update successful.";
+  } else {
+    log_e("Firmware update failed: %s", error.c_str());
+    firmwareDownloadStatus = "Update failed. " + error;
+  }
+  createNativeHttpsServer();
+}
+
+void processCertificateAction() {
+  CertificateAction action;
+  {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    if (recoveryOffered) {
+      // A button held to enter configuration mode must not confirm recovery.
+      if (button.getState() == LOW && button.read() == LOW) recoveryArmed = true;
+      if (recoveryArmed && button.getState() == HIGH && button.getCurrentStateMillis() >= 6000) {
+        pendingAction = CertificateAction::Replace;
+        recoveryOffered = false;
+      }
+    }
+    action = pendingAction;
+    if (action == CertificateAction::None) return;
+    pendingAction = CertificateAction::None;
+    nativeHttpsReady = false;
+  }
+  stopListeners();
+  obsDisplay->clear();
+  obsDisplay->showTextOnGrid(0, 1, "Creating TLS key...");
+  HttpsSpiffsStorage storage;
+  bool success = true;
+  if (action != CertificateAction::Renew) {
+    success = retireHttpsIdentity(storage) == HttpsStoreResult::Ok;
+    if (success && action == CertificateAction::Format) {
+      SPIFFS.end();
+      success = SPIFFS.format() && SPIFFS.begin(false);
+    }
+  }
+  if (success) {
+    success = generateIdentity(storage, action != CertificateAction::Renew) == HttpsStoreResult::Ok;
+  }
+  if (!success) {
+    log_e("TLS identity change failed. Check stored generation on reboot.");
+    obsDisplay->showTextOnGrid(0, 2, "TLS change failed");
+    delay(4000);
+  }
+  ESP.restart();
+}
+
+static void createNativeHttpsServer() {
+  HttpsSpiffsStorage storage;
+  HttpsIdentityBuffers identity{nativeKey, sizeof(nativeKey), nativeCert, sizeof(nativeCert)};
+  auto status = loadHttpsIdentity(storage, identity);
+  if (status == HttpsStoreResult::Absent) {
+    obsDisplay->showTextOnGrid(0, 4, "Creating TLS key...");
+    const uint32_t started = millis();
+    status = generateIdentity(storage, false);
+    log_i("TLS provisioning took %u ms", unsigned(millis() - started));
+    if (status == HttpsStoreResult::Ok) status = loadHttpsIdentity(storage, identity);
+  }
+  if (status != HttpsStoreResult::Ok) {
+    if (status == HttpsStoreResult::MissingGeneration) {
+      log_e("EC files present without obs_tls/generation");
+      nativeHttpsError("TLS marker lost");
+    } else {
+      log_e("Could not load HTTPS identity (%d).", int(status));
+      nativeHttpsError(status == HttpsStoreResult::Retired ? "TLS retired" : "TLS load failed");
+    }
+    if (status == HttpsStoreResult::Retired || status == HttpsStoreResult::MissingGeneration ||
+        status == HttpsStoreResult::Invalid || status == HttpsStoreResult::Incomplete ||
+        status == HttpsStoreResult::TooLarge) {
+      touchConfigServerHttp();
+      recoveryOffered = true;
+      obsDisplay->showTextOnGrid(0, 4, "Hold 6s: erase TLS");
+      obsDisplay->showTextOnGrid(0, 5, "keys and restart");
+    }
+    return;
+  }
+  nativeCertLength = identity.certLength;
+
+  httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
+#if ESP_IDF_VERSION_MAJOR >= 6
+  config.servercert = nativeCert;
+  config.servercert_len = nativeCertLength;
+#else
+  config.cacert_pem = nativeCert;
+  config.cacert_len = nativeCertLength;
+#endif
+  config.prvtkey_pem = nativeKey;
+  config.prvtkey_len = identity.keyLength;
+  config.port_secure = 443;
+  // A second pair of 16 KiB TLS record buffers can exhaust internal RAM.
+  // Queue concurrent connections in the TCP backlog until this response ends.
+  config.httpd.max_open_sockets = 1;
+  config.httpd.lru_purge_enable = false;
+
+  // Use the SDK HTTPS task stack size on both listeners (10 KiB).
+  config.httpd.uri_match_fn = httpd_uri_match_wildcard;
+  httpd_config_t plain = HTTPD_DEFAULT_CONFIG();
+  plain.server_port = 80;
+  plain.ctrl_port = config.httpd.ctrl_port + 1;
+  plain.stack_size = config.httpd.stack_size;
+  plain.uri_match_fn = config.httpd.uri_match_fn;
+  plain.max_open_sockets = 2;
+  plain.lru_purge_enable = true;
+
+  if (!reserveHttpsRecordBuffers()) {
+    nativeHttpsError("TLS memory low");
+    return;
+  }
+  esp_err_t result = httpd_ssl_start(&secureServer, &config);
+  if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
+  if (result == ESP_OK) {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    result = registerRoutes(secureServer);
+    if (result == ESP_OK) result = registerRoutes(plainServer);
+    nativeHttpsReady = result == ESP_OK;
+  }
+  if (result != ESP_OK) {
+    log_e("Native HTTPS startup failed: %s", esp_err_to_name(result));
+    stopListeners();
+    nativeHttpsError("Server failed");
+    return;
+  }
+  uint8_t digest[32];
+  if (mbedtls_sha256_ret(nativeCert, nativeCertLength, digest, 0) == 0) {
+    std::lock_guard<std::mutex> lock(serverStateMutex);
+    activeFingerprint = ObsUtils::sha256ToString(digest);
+    toggleCertificateDisplay();
+  }
+  log_i("Native HTTPS ready on port 443");
+}
+
+static void handleDownloadCert(Request *req, Response * res) {
+  if (!nativeCertLength) {
     handleNotFound(req, res);
     return;
   }
-  uint8_t out[4096];
-  size_t outLen;
-  int err = mbedtls_base64_encode(
-    out, sizeof(out), &outLen, serverSslCert->getCertData(), serverSslCert->getCertLength());
-
-  if (err != 0) {
-    log_e("Base64 encode returned 0x%02X.", err);
-    res->setHeader("Content-Type", "text/plain");
-    res->setStatusCode(500);
-    res->setStatusText("Failed to convert cert.");
-    res->print("ERROR");
-  }
   res->setHeader("Content-Type", "application/octet-stream");
   res->setHeader("Content-Disposition", "attachment; filename=\"obs.crt\"");
-  res->setStatusCode(200);
-  res->setStatusText("OK");
-
-  res->print("-----BEGIN CERTIFICATE-----\n");
-  for (int i = 0; i < outLen; i += 64) {
-    size_t ll = 64;
-    if (i + ll > outLen) {
-      ll = outLen - i;
-    }
-    res->write(&out[i], ll);
-    res->print("\n");
-  }
-  res->print("-----END CERTIFICATE-----\n");
+  printCertificatePem(res, nativeCert, nativeCertLength);
   res->finalize();
 }
 
-static void handleDelete(HTTPRequest *, HTTPResponse * res) {
+static void handleDelete(Request *, Response * res) {
   String html = createPage(deleteIndex);
-  html = replaceDefault(html, "Danger: Delete", "/delete");
-  html = replaceHtml(html, "{description}",
+  replaceDefault(html, "Danger: Delete", "/delete");
+  replaceHtml(html, "{description}",
                        "Warning there is not safety question!");
   sendHtml(res, html);
 }
@@ -2395,18 +2697,18 @@ static void deleteAllFromSd() {
   deleteObsdataFiles();
 }
 
-static void handleDeleteAction(HTTPRequest *req, HTTPResponse * res) {
+static void handleDeleteAction(Request *req, Response * res) {
   // TODO: Result page with status!
-  const auto params = extractParameters(req);
+  const auto &params = req->fields;
 
   if (getParameter(params, "flash") == "on") {
-    SPIFFS.format();
+    pendingAction = CertificateAction::Format;
   } else {
     if (getParameter(params, "flashConfig") == "on") {
       theObsConfig->removeConfig();
     }
     if (getParameter(params, "flashCert") == "on") {
-      Https::removeCertificate();
+      pendingAction = CertificateAction::Replace;
     }
   }
   if (getParameter(params, "config") == "on") {
@@ -2423,21 +2725,22 @@ static void handleDeleteAction(HTTPRequest *req, HTTPResponse * res) {
   sendRedirect(res, "/");
 }
 
-static void handleSettingSecurity(HTTPRequest *, HTTPResponse * res) {
+static void handleSettingSecurity(Request *, Response * res) {
   String html = createPage(settingsSecurityIndex);
-  html = replaceDefault(html, "Settings Security", "/settings/security");
-  html = replaceHtml(html, "{pin}",
+  replaceDefault(html, "Settings Security", "/settings/security");
+  replaceHtml(html, "{pin}",
       theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN));
   sendHtml(res, html);
 }
 
-static void handleSettingSecurityAction(HTTPRequest * req, HTTPResponse * res) {
-  const auto params = extractParameters(req);
+static void handleSettingSecurityAction(Request * req, Response * res) {
+  const auto &params = req->fields;
   const auto pin = getParameter(params, "pin");
   if (pin && pin.length() > 3) {
     theObsConfig->setProperty(0, ObsConfig::PROPERTY_HTTP_PIN, pin);
     theObsConfig->saveConfig();
   }
+  if (getParameter(params, "renewCert") == "on") pendingAction = CertificateAction::Renew;
   sendRedirect(res, "/settings/security");
 }
 

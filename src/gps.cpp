@@ -22,9 +22,18 @@
  */
 
 #include "gps.h"
+#include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
+#include <cstring>
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
+
+// Typical bicycle speed and acceleration fit the u-blox pedestrian model;
+// use it consistently across GPS generations.
+constexpr uint8_t GPS_DYNAMIC_MODEL_PEDESTRIAN = 3;
+constexpr uint32_t RECOVERY_STAGE1_S = 90;
+constexpr uint32_t RECOVERY_STAGE2_S = 240;
+constexpr uint32_t RECOVERY_REPEAT_S = 900;
 
 const String Gps::INF_SEVERITY_STRING[] = {
   String("ERR"), String("WRN"), String("NTC"),
@@ -32,24 +41,15 @@ const String Gps::INF_SEVERITY_STRING[] = {
 };
 
 bool Gps::is_neo6() const {
-  if (String(hwString).substring(0,4) == String("0004")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "0004", 4) == 0;
 }
 
 bool Gps::is_neo8() const {
-  if (String(hwString).substring(0,4) == String("0008")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "0008", 4) == 0;
 }
 
 bool Gps::is_neo10() const {
-  if (String(hwString).substring(0,4) == String("000A")) {
-    return true;
-  }
-  return false;
+  return std::strncmp(hwString.data(), "000A", 4) == 0;
 }
 
 String Gps::hw() const {
@@ -62,25 +62,34 @@ String Gps::hw() const {
   if (is_neo10()) {
     return "NeoA";
   }
-  return "Neo" + String(hwString).substring(3,4);
+  String name = "Neo";
+  if (std::memchr(hwString.data(), '\0', 4) == nullptr) {
+    name += hwString[3];
+  }
+  return name;
 }
 
 void Gps::begin() {
   setBaud();
+  if (is_neo6()) {
+    checkBackupData();
+  }
   softResetGps();
+  // Polls CFG-RINV and waits for its ACK, which follows the response, so
+  // mGpsNeedsConfigUpdate is up to date afterwards.
+  pollStatistics();
   if (mGpsNeedsConfigUpdate) {
     configureGpsModule();
   }
-  pollStatistics();
+  if (is_neo6()) {
+    disableSbas();
+  }
   if (!usesValset()) {
-    if((!is_neo6()) || (!SD.exists(AID_INI_DATA_FILE_NAME))) {
-      // we're on a non-6 neo and avoid AID_INI because is deprecated
-      // or we're on a neo6 but last boot we didn't get far enough to receive fresh
-      // ALP_INI data after initializing
-      // so restart GPS for good measure.
-      if (is_neo6()) log_i("We found no AID_INI on with neo6 on boot - coldstart gps in case  its in a state where it doesn't get fixes");
-      if (!is_neo6()) log_i("Coldstart because we found that newer neos profit from that.");
-
+    // Legacy modules (Neo6, M7, M8) start hot. A stuck module is handled by
+    // the staged recovery (nav reset, then cold start) while the wait screen
+    // is shown. Unidentified modules keep the old boot cold start.
+    if (!usesRecoveryLadder()) {
+      log_i("Coldstarting GPS because the module is not identified.");
       coldStartGps();
     }
     pollStatistics();
@@ -91,10 +100,15 @@ void Gps::begin() {
   }
 
   const uint8_t timeGpsInterval = (mLastTimeTimeSet == 0) ? 1 : 240;
+  mTimeGpsInterval = timeGpsInterval;
   if (usesValset()) {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeGpsInterval);
   } else {
     setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeGpsInterval);
+  }
+
+  if (usesRecoveryLadder()) {
+    loadRecoveryState();
   }
 
   //Serial.updateBaudRate(9600);
@@ -187,6 +201,7 @@ void Gps::configureGpsModule() {
   //   0xFE, 0xFF, 0x00, 0x00, 0x03
   // };
   log_i("Start GPS CFG");
+  mConfigWasResent = true;
   if (!usesValset()) {
     // INF messages via UBX only
     const uint8_t UBX_CFG_INF_UBX[] = {
@@ -209,8 +224,7 @@ void Gps::configureGpsModule() {
     setMessageInterval(UBX_MSG::NMEA_VTG, 0);
   }
   setStatisticsIntervalInSeconds(0);
-  if (!usesValset()) {
-    // AID is not available on M10 modules? At least I could not find it
+  if (is_neo6()) {
     setMessageInterval(UBX_MSG::AID_ALPSRV, 0);
   }
   enableSbas();
@@ -229,70 +243,18 @@ void Gps::configureGpsModule() {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_PVT_UART1, 1);
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, 1);
 
-    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, 4);  // Set dynamic model to 4 (automotive)
+    sendCfgAndWaitForAck(UBX_CFG_LAYER::RAM, UBX_CFG_KEY_ID::CFG_NAVSPG_DYNMODEL, GPS_DYNAMIC_MODEL_PEDESTRIAN);
     // Timepulse (GPS LED) is not configured, as OBSPro does not have a GPS LED
   } else {
-    setMessageInterval(UBX_MSG::NAV_SBAS, 59);
-    setMessageInterval(UBX_MSG::NAV_POSLLH, 1);
-    setMessageInterval(UBX_MSG::NAV_DOP, 1);
-    setMessageInterval(UBX_MSG::NAV_SOL, 1);
-    setMessageInterval(UBX_MSG::NAV_VELNED, 1);
-    setMessageInterval(UBX_MSG::NAV_TIMEGPS, 1);
-
-    // "dynModel" - "3: pedestrian"
-    // "static hold" - 80cm/s == 2.88 km/h
-    // "staticHoldMaxDist" - 20m (not supported by our GPS receivers)
-    const uint8_t UBX_CFG_NAV5[] = {
-      0xff, 0xff, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00,
-      0x10, 0x27, 0x00, 0x00, 0x05, 0x00, 0xfa, 0x00,
-      0xfa, 0x00, 0x64, 0x00, 0x2c, 0x01, 0x50, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00
-    };
-    sendAndWaitForAck(UBX_MSG::CFG_NAV5, UBX_CFG_NAV5, sizeof(UBX_CFG_NAV5));
-    // on m8n enable all nav systems but baidou - baidou fails when used together with galileo
-    const uint8_t UBX_CFG_GNSS[] = {
-        0x00, 0x20, 0x20, 0x07, 0x00, 0x08, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x03,
-        0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x04, 0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x03, 0x08,
-        0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05,
-        0x00, 0x03, 0x00, 0x01, 0x00, 0x01, 0x00, 0x06, 0x08, 0x0e, 0x00, 0x01, 0x00, 0x01, 0x00
-    } ;
-    bool success = sendAndWaitForAck(UBX_MSG::CFG_GNSS, UBX_CFG_GNSS, sizeof(UBX_CFG_GNSS));
-    if (success) {
-      addStatisticsMessage("Successfully set GNSS");
-    } 
-    else {
-      addStatisticsMessage("GNSS not configured, likely older GPS");
-    }
-
-    // "timepulse" - affecting the led, switching to 10ms pulse every 10sec,
-    //   to be clearly differentiable from the default (100ms each second)
-    const uint8_t UBX_CFG_TP[] = {
-      0x80, 0x96, 0x98, 0x00, 0x10, 0x27, 0x00, 0x00,
-      0x01, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00
-    };
-    success = sendAndWaitForAck(UBX_MSG::CFG_TP, UBX_CFG_TP, sizeof(UBX_CFG_TP));
-    // newer gps (m8n) use tp5 for timepulse config
-    if (!success) {
-      const uint8_t UBX_CFG_TP5[] = { 0x00, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x77, 0x00, 0x00, 0x00};
-      if (!sendAndWaitForAck(UBX_MSG::CFG_TP5, UBX_CFG_TP5, sizeof(UBX_CFG_TP5))) {
-        addStatisticsMessage("Successfully set timepulse for newer gps");
-      } else {
-        addStatisticsMessage("No ack for setting timepulse in either new or old format");
-      }
-    }
-
-    // What is this good for? Not bothering implementing that for OBSPro
-    // Leave some info in the GPS module
-    String inv = String("\x01openbikesensor.org/") + OBSVersion;
-    sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
-                      inv.length());
-
-    // AID only available in M6 modules
-    // Used to store GPS AID data every 3 minutes+
-    setMessageInterval(UBX_MSG::AID_INI, 185);
+    configureLegacyNavigation();
   }
+
+  // Leave our version in the GPS module, pollStatistics() compares it to
+  // decide if the config must be re-sent. Also on VALSET modules (M10),
+  // otherwise they get reconfigured on every boot. A NAK is harmless.
+  String inv = String("\x01openbikesensor.org/") + OBSVersion;
+  sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
+                    inv.length());
 
   // Persist configuration
   const uint8_t UBX_CFG_CFG_SAVE_LEGACY[] = {
@@ -315,17 +277,80 @@ void Gps::configureGpsModule() {
   log_i("Config GPS done!");
 }
 
+void Gps::configureLegacyNavigation() {
+  setMessageInterval(UBX_MSG::NAV_SBAS, 59);
+  setMessageInterval(UBX_MSG::NAV_POSLLH, 1);
+  setMessageInterval(UBX_MSG::NAV_DOP, 1);
+  setMessageInterval(UBX_MSG::NAV_SOL, 1);
+  setMessageInterval(UBX_MSG::NAV_VELNED, 1);
+  setMessageInterval(UBX_MSG::NAV_TIMEGPS, 1);
+
+  // "dynModel" - "3: pedestrian"
+  // "static hold" - 80cm/s == 2.88 km/h
+  // "staticHoldMaxDist" - 20m (not supported by our GPS receivers)
+  const uint8_t UBX_CFG_NAV5[] = {
+    0xff, 0xff, GPS_DYNAMIC_MODEL_PEDESTRIAN, 0x03, 0x00, 0x00, 0x00, 0x00,
+    0x10, 0x27, 0x00, 0x00, 0x05, 0x00, 0xfa, 0x00,
+    0xfa, 0x00, 0x64, 0x00, 0x2c, 0x01, 0x50, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00
+  };
+  sendAndWaitForAck(UBX_MSG::CFG_NAV5, UBX_CFG_NAV5, sizeof(UBX_CFG_NAV5));
+  if (!is_neo6()) {
+    // On M8N enable all navigation systems except BeiDou, which conflicts with Galileo.
+    const uint8_t UBX_CFG_GNSS[] = {
+        0x00, 0x20, 0x20, 0x07, 0x00, 0x08, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x03,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x04, 0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x03, 0x08,
+        0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05,
+        0x00, 0x03, 0x00, 0x01, 0x00, 0x01, 0x00, 0x06, 0x08, 0x0e, 0x00, 0x01, 0x00, 0x01, 0x00
+    };
+    const bool success = sendAndWaitForAck(UBX_MSG::CFG_GNSS, UBX_CFG_GNSS, sizeof(UBX_CFG_GNSS));
+    if (success) {
+      addStatisticsMessage("Successfully set GNSS");
+    } else {
+      addStatisticsMessage("GNSS not configured, likely older GPS");
+    }
+  }
+
+  // "timepulse" - affecting the led, switching to 10ms pulse every 10sec,
+  //   to be clearly differentiable from the default (100ms each second)
+  const uint8_t UBX_CFG_TP[] = {
+    0x80, 0x96, 0x98, 0x00, 0x10, 0x27, 0x00, 0x00,
+    0x01, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00
+  };
+  if (is_neo6()) {
+    if (sendAndWaitForAck(UBX_MSG::CFG_TP, UBX_CFG_TP, sizeof(UBX_CFG_TP))) {
+      addStatisticsMessage("Successfully set timepulse for Neo6");
+    } else {
+      addStatisticsMessage("Failed to set timepulse for Neo6");
+    }
+  } else {
+    // M7/M8 modules use TP5 for timepulse configuration.
+    const uint8_t UBX_CFG_TP5[] = { 0x00, 0x01, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x40, 0x42, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x77, 0x00, 0x00, 0x00};
+    if (sendAndWaitForAck(UBX_MSG::CFG_TP5, UBX_CFG_TP5, sizeof(UBX_CFG_TP5))) {
+      addStatisticsMessage("Successfully set timepulse for newer gps");
+    } else {
+      addStatisticsMessage("No ack for setting timepulse in either new or old format");
+    }
+  }
+
+  if (is_neo6()) {
+    // Store GPS AID data every 3 minutes+
+    setMessageInterval(UBX_MSG::AID_INI, 185);
+  }
+}
+
 void Gps::softResetGps() {
   log_i("Soft-RESET GPS!");
   handle();
-  const uint8_t UBX_CFG_RST[] = {0x00, 0x00, 0x02, 0x00}; // WARM START
+  const uint8_t UBX_CFG_RST[] = {0x00, 0x00, 0x02, 0x00}; // HOT START
   // we had the case where the reset took several seconds
   // see https://github.com/openbikesensor/OpenBikeSensorFirmware/issues/309
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForData(1000);
-  handle();
+  waitForRestart(2000);
   log_i("Soft-RESET GPS! Done");
 }
 
@@ -338,32 +363,106 @@ void Gps::coldStartGps() {
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForData(3000);
-  handle();
+  waitForRestart(3000);
   log_i("Cold Start GPS! Done");
 }
 
-/* There had been changes for the satellites used for SBAS
- * in europe since the firmware of our GPS module was built
- * we configure the module to use the 2 satellites that are
- * in productive use as of 2021. This needs to be changed
- * if used outside europa or might be in the future.
- * We use EGNOS sats 123, 136 as of 2021 see
- * https://de.wikipedia.org/wiki/European_Geostationary_Navigation_Overlay_Service
+/* Reset the module to its factory defaults (all variants): clear the saved
+ * config without loading it (the connection stays at our baud rate until the
+ * restart), then cold start with a hardware reset so the defaults get loaded.
+ * The module talks its default baud rate afterwards, the next boot finds it
+ * there and configures it again. Also clears our stored recovery state.
+ */
+bool Gps::factoryReset() {
+  log_w("Factory reset GPS!");
+  handle();
+  const uint8_t UBX_CFG_CFG_CLR_LEGACY[] = {
+    0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x17
+  };
+  const uint8_t UBX_CFG_CFG_CLR_VALSET[] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x03
+  };
+  static_assert(sizeof(UBX_CFG_CFG_CLR_LEGACY) == sizeof(UBX_CFG_CFG_CLR_VALSET), "CFG-CFG payloads differ in size");
+  const uint8_t *UBX_CFG_CFG_CLR = usesValset() ? UBX_CFG_CFG_CLR_VALSET : UBX_CFG_CFG_CLR_LEGACY;
+  const bool cleared = sendAndWaitForAck(UBX_MSG::CFG_CFG, UBX_CFG_CFG_CLR, sizeof(UBX_CFG_CFG_CLR_LEGACY), 3000);
+  if (!cleared) {
+    log_e("GPS did not ack clearing the saved config");
+  }
+  coldStartGps();
+  if (!GpsRecoveryState::clear()) {
+    log_e("Could not clear GPS recovery state");
+  }
+  mNoFixBaseS = 0;
+  mRecoveryStage = 0;
+  mRecoveryLastColdS = 0;
+  mRecoveryLastPersistS = 0;
+  mRecoveryStartMs = millis();
+  addStatisticsMessage(cleared ? "OBS: GPS factory reset, power cycle the OBS."
+                               : "OBS: GPS factory reset, clear not acked.");
+  log_w("Factory reset GPS done, saved config %s", cleared ? "cleared" : "NOT cleared");
+  return cleared;
+}
+
+bool Gps::waitForRestart(const uint16_t timeoutMs) {
+  mSerial.flush();
+  delay(100);
+
+  while (mSerial.available() > 0) {
+    mSerial.read();
+  }
+  mReceiverState = GPS_NULL;
+  mGpsBufferBytePos = 0;
+  mMonVerReceived = false;
+
+  const uint32_t start = millis();
+  while (millis() - start < timeoutMs) {
+    mMonVerReceived = false;
+    sendUbx(UBX_MSG::MON_VER);
+    mSerial.flush();
+
+    const uint32_t pollStart = millis();
+    while (!mMonVerReceived && millis() - pollStart < 400
+           && millis() - start < timeoutMs) {
+      if (!handle()) {
+        delay(1);
+      }
+    }
+    if (mMonVerReceived) {
+      log_i("GPS restarted after %dms", millis() - start);
+      return true;
+    }
+  }
+
+  log_w("No MON-VER response after GPS reset within %dms", timeoutMs);
+  return false;
+}
+
+/* Configure the operational EGNOS satellites for Europe. PRN 123 is currently
+ * in test mode; PRN 121 and 136 are operational. Update the mask if this changes.
+ * https://egnos-user-support.essp-sas.eu/egnos-system/realtime
  */
 void Gps::enableSbas() {// Enable SBAS subsystem!
   const uint8_t UBX_CFG_SBAS[] = {
     0x01, // ON
     0x03, // Ranging | Correction | !integrity (like default)
     0x02, // max 2 sats, default is 3
-    // NEO8-default:  120, 123, 127-129, 133, 135-138
-    // NEO8-egnos: 120, 123-124, 126, 131
-    // NEO6-egnos: 120, 123-124, 126, 131
-    // Wikipedia-egnos: 123, 136 (Test: 120) aus: 124 & 126
-    0x00, 0x08, 0x00, 0x01, 0x00 //
+    // scanmode2, then scanmode1: PRN 121 and 136
+    0x00, 0x02, 0x00, 0x01, 0x00
   };
   sendAndWaitForAck(UBX_MSG::CFG_SBAS, UBX_CFG_SBAS, sizeof(UBX_CFG_SBAS));
   sendAndWaitForAck(UBX_MSG::CFG_SBAS); // get setting once
+}
+
+void Gps::disableSbas() {
+  const uint8_t UBX_CFG_SBAS[] = {
+    0x00, // OFF
+    0x00, // no usage
+    0x00, // no SBAS satellites
+    0x00, 0x00, 0x00, 0x00, 0x00
+  };
+  sendAndWaitForAck(UBX_MSG::CFG_SBAS, UBX_CFG_SBAS, sizeof(UBX_CFG_SBAS));
 }
 
 /* ALP (AssistNow Offline via AID) is only available on NEO-6 modules,
@@ -400,6 +499,159 @@ void Gps::pollStatistics() {
   handle();
   sendAndWaitForAck(UBX_MSG::CFG_RINV);
   handle(40);
+  if (is_neo6() && !mCfgRxmPollSent) {
+    mCfgRxmPollSent = true;
+    sendAndWaitForAck(UBX_MSG::CFG_RXM); // poll, response arrives before the ACK
+    if (mCfgRxmPollReceived && mCfgRxmLpMode != 0) {
+      const uint8_t UBX_CFG_RXM[] = {0x00, 0x00};
+      if (sendAndWaitForAck(UBX_MSG::CFG_RXM, UBX_CFG_RXM, sizeof(UBX_CFG_RXM))) {
+        addStatisticsMessage("CFG-RXM: set Max Performance mode");
+        mGpsNeedsConfigUpdate = true;
+      } else {
+        addStatisticsMessage("CFG-RXM: failed to set Max Performance mode");
+      }
+    }
+  }
+}
+
+void Gps::checkBackupData() {
+  mBbrAlmCount = 0;
+  mBbrEphCount = 0;
+  mBbrRtcValid = false;
+  mBbrAlmReplies = 0;
+  mBbrEphReplies = 0;
+  mBbrTimeReplied = false;
+  mCheckingBackupData = true;
+  const uint32_t baudRate = mSerial.baudRate();
+  const uint32_t waitScale = baudRate > 0 && baudRate < 115200 ? 115200 / baudRate : 1;
+
+  // The module answers each poll with 32 messages (one per SV). It ignores
+  // further polls while it is still sending, so wait for all replies.
+  sendUbx(UBX_MSG::AID_ALM);
+  uint32_t start = millis();
+  while (mBbrAlmReplies < 32 && millis() - start < 800 * waitScale) {
+    handle();
+  }
+  sendUbx(UBX_MSG::AID_EPH);
+  start = millis();
+  while (mBbrEphReplies < 32 && millis() - start < 1000 * waitScale) {
+    handle();
+  }
+  sendUbx(UBX_MSG::NAV_TIMEGPS);
+  start = millis();
+  while (!mBbrTimeReplied && millis() - start < 300 * waitScale) {
+    handle();
+  }
+
+  mCheckingBackupData = false;
+  addStatisticsMessage(String("BBR: alm ") + String(mBbrAlmCount)
+                       + " eph " + String(mBbrEphCount)
+                       + " rtc " + (mBbrRtcValid ? "ok" : "no"));
+}
+
+String Gps::getStartupBackupSummary() const {
+  const bool detected = mBbrAlmCount > 0 || mBbrEphCount > 0 || mBbrRtcValid;
+  const bool complete = mBbrAlmReplies >= 32 && mBbrEphReplies >= 32 && mBbrTimeReplied;
+  String summary = detected ? "Detected" : complete ? "None detected" : "Inconclusive";
+  if (detected && !complete) {
+    summary += " (partial)";
+  }
+  summary += "<br>Almanac ";
+  summary += String(mBbrAlmCount);
+  summary += " / Ephemeris ";
+  summary += String(mBbrEphCount);
+  summary += " / Time ";
+  summary += mBbrTimeReplied ? (mBbrRtcValid ? "valid" : "invalid") : "unknown";
+  return summary;
+}
+
+void Gps::loadRecoveryState() {
+  uint32_t noFixS = 0;
+  uint8_t stage = 0;
+  if (!GpsRecoveryState::load(noFixS, stage)) {
+    noFixS = 0;
+    stage = 0;
+  }
+  mNoFixBaseS = noFixS;
+  mRecoveryStage = stage <= 2 ? stage : 2;
+  mRecoveryLastPersistS = mNoFixBaseS;
+  if (mRecoveryStage == 2) {
+    mRecoveryLastColdS = mNoFixBaseS >= RECOVERY_STAGE2_S
+                    ? RECOVERY_STAGE2_S + ((mNoFixBaseS - RECOVERY_STAGE2_S) / RECOVERY_REPEAT_S) * RECOVERY_REPEAT_S
+                    : RECOVERY_STAGE2_S;
+  } else {
+    mRecoveryLastColdS = 0;
+  }
+  mRecoveryStartMs = millis();
+}
+
+void Gps::persistRecoveryState(uint32_t accumulatedS) {
+  if (!GpsRecoveryState::save(accumulatedS, mRecoveryStage)) {
+    log_e("Could not save GPS recovery state; continuing in RAM only");
+  }
+  mRecoveryLastPersistS = accumulatedS;
+}
+
+void Gps::resetNavData() {
+  const uint8_t UBX_CFG_RST[] = {0x31, 0x01, 0x02, 0x00};
+  sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, sizeof(UBX_CFG_RST));
+  waitForRestart(2000);
+}
+
+void Gps::clearRecoveryStateIfFixed() {
+  if (!usesRecoveryLadder() || !mCurrentGpsRecord.hasValidFix()
+      || (mNoFixBaseS == 0 && mRecoveryStage == 0 && mRecoveryLastPersistS == 0)) {
+    return;
+  }
+  if (!GpsRecoveryState::clear()) {
+    log_e("Could not clear GPS recovery state after fix");
+    return;
+  }
+  mNoFixBaseS = 0;
+  mRecoveryStage = 0;
+  mRecoveryLastColdS = 0;
+  mRecoveryLastPersistS = 0;
+  mRecoveryStartMs = millis();
+}
+
+void Gps::superviseAcquisition() {
+  if (!usesRecoveryLadder()) {
+    return;
+  }
+  if (mCurrentGpsRecord.hasValidFix()) {
+    clearRecoveryStateIfFixed();
+    return;
+  }
+
+  const uint32_t accumulatedS = mNoFixBaseS + (millis() - mRecoveryStartMs) / 1000;
+  if (mRecoveryStage == 0 && accumulatedS >= RECOVERY_STAGE1_S) {
+    mRecoveryStage = 1;
+    persistRecoveryState(accumulatedS);
+    resetNavData();
+    addStatisticsMessage(String("GPS recovery: navigation reset at ")
+                         + String(accumulatedS) + "s accumulated");
+  } else if (mRecoveryStage == 1 && accumulatedS >= RECOVERY_STAGE2_S) {
+    mRecoveryStage = 2;
+    mRecoveryLastColdS = accumulatedS;
+    persistRecoveryState(accumulatedS);
+    coldStartGps();
+    if (is_neo6()) {
+      disableSbas();
+    }
+    addStatisticsMessage(String("GPS recovery: cold start at ")
+                         + String(accumulatedS) + "s accumulated");
+  } else if (mRecoveryStage == 2 && accumulatedS - mRecoveryLastColdS >= RECOVERY_REPEAT_S) {
+    mRecoveryLastColdS = accumulatedS;
+    persistRecoveryState(accumulatedS);
+    coldStartGps();
+    if (is_neo6()) {
+      disableSbas();
+    }
+    addStatisticsMessage(String("GPS recovery: repeated cold start at ")
+                         + String(accumulatedS) + "s accumulated");
+  } else if (accumulatedS - mRecoveryLastPersistS >= 30) {
+    persistRecoveryState(accumulatedS);
+  }
 }
 
 /* Prefer to subscribe to messages rather than polling. This lets
@@ -414,6 +666,12 @@ void Gps::setStatisticsIntervalInSeconds(uint16_t seconds) {
   } else {
     setMessageInterval(UBX_MSG::NAV_STATUS, seconds);
     setMessageInterval(UBX_MSG::MON_HW, seconds);
+    if (is_neo6()) {
+      // NAV-SVINFO is the largest periodic message (up to ~200 bytes), it is
+      // only shown on the wait screen, so half the rate is enough.
+      const uint16_t svInfoSeconds = seconds * 2;
+      setMessageInterval(UBX_MSG::NAV_SVINFO, svInfoSeconds > 255 ? 255 : svInfoSeconds);
+    }
   }
 }
 
@@ -459,7 +717,10 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
  */
 bool Gps::setBaud() {
   mSerial.end();
-  mSerial.setRxBufferSize(512);
+  // RX ring buffer of the UART driver, lives in heap. The burst at the start
+  // of each second is ~300 bytes (M8) to ~500 bytes (Neo6 incl. NAV-SVINFO),
+  // 1024 holds two bursts. More is useless, handle() drops data > 600ms old.
+  mSerial.setRxBufferSize(1024);
 
   mSerial.begin(115200, SERIAL_8N1);
   while(mSerial.read() >= 0) ;
@@ -478,6 +739,7 @@ bool Gps::setBaud() {
     delay(5000);
     return false;
   }
+  mFoundBaudRate = foundBaudRate;
   log_i("Connected to GPS at %d baud", foundBaudRate);
 
   identifyModule();
@@ -691,6 +953,7 @@ bool Gps::handle() {
   if (mSerial.available() == 0) {
     mMessageStarted = millis(); // buffer empty next message might already start now
   }
+  clearRecoveryStateIfFixed();
   // TODO: Add dead device detection re-init if no data for 60 seconds...
   return gotGpsData;
 }
@@ -849,9 +1112,13 @@ int32_t Gps::getMessagesWithFailedCrcCount() const {
 
 void Gps::showWaitStatus(DisplayDevice const * display) const {
   static bool clear = false;
-  if (!is_neo6() && !clear) {
+  if (!clear) {
      obsDisplay->clear();
      clear = true;
+  }
+  if (is_neo6()) {
+    showNeo6WaitStatus();
+    return;
   }
   String satellitesString[2];
   if (mValidMessagesReceived == 0) { // could not get any valid char from GPS module
@@ -865,19 +1132,46 @@ void Gps::showWaitStatus(DisplayDevice const * display) const {
   }
   obsDisplay->showTextOnGrid(2, display->currentLine() - 1, satellitesString[0]);
   obsDisplay->showTextOnGrid(2, display->currentLine(), satellitesString[1]);
-  if (!is_neo6()){
-    obsDisplay->showTextOnGrid(0, 1, String(hw())+" GPS");
-    obsDisplay->showTextOnGrid(2, 1, "HDOP: " + getHdopAsString() + "D");
+  obsDisplay->showTextOnGrid(0, 1, String(hw())+" GPS");
+  obsDisplay->showTextOnGrid(2, 1, "HDOP: " + getHdopAsString() + "D");
 
-    obsDisplay->showTextOnGrid(0, 2, "Jam: " + String(mLastJamInd));
-    obsDisplay->showTextOnGrid(2, 2, "Msgs: " + String(mValidMessagesReceived));
-    obsDisplay->showTextOnGrid(2, 3, "Fix: " + String(mCurrentGpsRecord.mFixStatus) + "D");
-    obsDisplay->showTextOnGrid(0, 3, "lat,lon:");
+  obsDisplay->showTextOnGrid(0, 2, "Jam: " + String(mLastJamInd));
+  obsDisplay->showTextOnGrid(2, 2, "Msgs: " + String(mValidMessagesReceived));
+  obsDisplay->showTextOnGrid(2, 3, "Fix: " + String(mCurrentGpsRecord.mFixStatus) + "D");
+  obsDisplay->showTextOnGrid(0, 3, "lat,lon:");
 
 
-    obsDisplay->showTextOnGrid(0, 4, String(mCurrentGpsRecord.mLatitude));
-    obsDisplay->showTextOnGrid(0, 5, String(mCurrentGpsRecord.mLongitude));
+  obsDisplay->showTextOnGrid(0, 4, String(mCurrentGpsRecord.mLatitude));
+  obsDisplay->showTextOnGrid(0, 5, String(mCurrentGpsRecord.mLongitude));
+}
+
+void Gps::showNeo6WaitStatus() const {
+  String hardwareLine;
+  if (moduleIdentified()) {
+    hardwareLine = String(hw()) + " " + mSwVersionShort + " " + String(mFoundBaudRate);
+  } else {
+    hardwareLine = mValidMessagesReceived == 0 ? "OFF?" : "GPS ?";
   }
+  if (mConfigWasResent) {
+    hardwareLine += " cfg!";
+  }
+  obsDisplay->showTextOnGrid(0, 0, hardwareLine);
+  obsDisplay->showTextOnGrid(0, 1, String("Up ") + String(mGpsUptime / 1000)
+                                    + "s  T:" + (mLastTimeTimeSet ? "ok" : "no"));
+  obsDisplay->showTextOnGrid(0, 2, String("Sat ") + String(mSvSeen) + "/"
+                                    + String(mSvStrong) + "/" + String(mSvUsed)
+                                    + " best " + String(mSvBestCno));
+  if (mBbrAlmCount == 0 && mBbrEphCount == 0 && !mBbrRtcValid) {
+    obsDisplay->showTextOnGrid(0, 3, "BBR empty");
+  } else {
+    obsDisplay->showTextOnGrid(0, 3, String("BBR a") + String(mBbrAlmCount)
+                                      + " e" + String(mBbrEphCount)
+                                      + " rtc " + (mBbrRtcValid ? "ok" : "no"));
+  }
+  const uint32_t accumulatedS = mNoFixBaseS + (millis() - mRecoveryStartMs) / 1000;
+  const char *stageName = mRecoveryStage == 0 ? "hot" : mRecoveryStage == 1 ? "reset" : "cold";
+  obsDisplay->showTextOnGrid(0, 4, String("Stage ") + stageName + " "
+                                    + String(accumulatedS) + "s");
 }
 
 bool Gps::moduleIsAlive() const {
@@ -1165,6 +1459,10 @@ void Gps::parseUbxMessage() {
       mGpsBuffer.monVer.swVersion[sizeof(mGpsBuffer.monVer.swVersion) - 1] = 0;
       mGpsBuffer.monVer.hwVersion[sizeof(mGpsBuffer.monVer.hwVersion) - 1] = 0;
 
+      const String softwareVersion(mGpsBuffer.monVer.swVersion);
+      const int versionEnd = softwareVersion.indexOf(' ');
+      mSwVersionShort = versionEnd < 0 ? softwareVersion : softwareVersion.substring(0, versionEnd);
+
       addStatisticsMessage("swVersion: " + String(mGpsBuffer.monVer.swVersion));
       addStatisticsMessage("hwVersion: " + String(mGpsBuffer.monVer.hwVersion));
 
@@ -1201,7 +1499,7 @@ void Gps::parseUbxMessage() {
             String(mGpsBuffer.monVer.swVersion).c_str(),
             String(mGpsBuffer.monVer.hwVersion).c_str(),
             mGpsBuffer.ubxHeader.length);
-      for (int i = 0; i < sizeof(hwString) && i < sizeof(mGpsBuffer.monVer.hwVersion) ; i++) {
+      for (size_t i = 0; i < hwString.size() && i < sizeof(mGpsBuffer.monVer.hwVersion) ; i++) {
         hwString[i]=mGpsBuffer.monVer.hwVersion[i];
       }
     }
@@ -1249,6 +1547,9 @@ void Gps::parseUbxMessage() {
         aidIni();
       }
     }
+      break;
+    case (uint16_t) UBX_MSG::NAV_SVINFO:
+      handleUbxNavSvInfo();
       break;
     case (uint16_t) UBX_MSG::NAV_DOP: {
       log_v("DOP: iTOW: %u, gDop: %04d, pDop: %04d, tDop: %04d, "
@@ -1329,6 +1630,22 @@ void Gps::parseUbxMessage() {
       break;
     case (uint16_t) UBX_MSG::AID_INI:
       handleUbxAidIni(mGpsBuffer.aidIni);
+      break;
+    case (uint16_t) UBX_MSG::AID_ALM:
+      if (mCheckingBackupData) {
+        mBbrAlmReplies++;
+        if (mGpsPayloadLength > 8) {
+          mBbrAlmCount++;
+        }
+      }
+      break;
+    case (uint16_t) UBX_MSG::AID_EPH:
+      if (mCheckingBackupData) {
+        mBbrEphReplies++;
+        if (mGpsPayloadLength > 8) {
+          mBbrEphCount++;
+        }
+      }
       break;
     case (uint16_t) UBX_MSG::AID_HUI:
       handleUbxAidHui(mGpsBuffer.aidHui);
@@ -1413,6 +1730,13 @@ void Gps::parseUbxMessage() {
     case (uint16_t) UBX_MSG::CFG_SBAS:
       log_d("CFG_SBAS");
       break;
+    case (uint16_t) UBX_MSG::CFG_RXM:
+      if (mGpsPayloadLength >= 2) {
+        mCfgRxmLpMode = mGpsBuffer.cfgRxm.lpMode;
+        mCfgRxmPollReceived = true;
+        addStatisticsMessage(String("CFG-RXM lpMode: ") + String(mCfgRxmLpMode));
+      }
+      break;
     case (uint16_t) UBX_MSG::CFG_NAV5:
       log_d("CFG_NAV5");
       break;
@@ -1425,7 +1749,43 @@ void Gps::parseUbxMessage() {
   }
 }
 
+void Gps::handleUbxNavSvInfo() {
+  mSvSeen = 0;
+  mSvStrong = 0;
+  mSvUsed = 0;
+  mSvBestCno = 0;
+  if (!is_neo6() || mGpsPayloadLength < 8) {
+    return;
+  }
+  const size_t channelsInMessage = (mGpsPayloadLength - 8)
+                                   / sizeof(mGpsBuffer.navSvInfo.channels[0]);
+  size_t channelsToParse = mGpsBuffer.navSvInfo.numCh;
+  if (channelsToParse > channelsInMessage) {
+    channelsToParse = channelsInMessage;
+  }
+  if (channelsToParse > mGpsBuffer.navSvInfo.channels.size()) {
+    channelsToParse = mGpsBuffer.navSvInfo.channels.size();
+  }
+  for (size_t i = 0; i < channelsToParse; i++) {
+    const auto &channel = mGpsBuffer.navSvInfo.channels[i];
+    mSvSeen++;
+    if (channel.cno >= 30) {
+      mSvStrong++;
+    }
+    if (channel.flags & 0x01) {
+      mSvUsed++;
+    }
+    if (channel.cno > mSvBestCno) {
+      mSvBestCno = channel.cno;
+    }
+  }
+}
+
 void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uint32_t receivedMs, const uint32_t delayMs) {
+  if (mCheckingBackupData) {
+    mBbrTimeReplied = true;
+    mBbrRtcValid = (message.valid & 0x03) == 0x03;
+  }
   prepareGpsData(message.iTow, mMessageStarted);
   log_i("TIMEGPS: iTOW: %u, fTOW: %d, week %d, leapS: %d, valid: 0x%02x (%s%s%s), tAcc %uns, DATE: %s, delay %dms",
         message.iTow, message.fTow, message.week, message.leapS, message.valid,
@@ -1444,43 +1804,54 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     mLastGpsWeek = message.week;
     mIncomingGpsRecord.setWeek(mLastGpsWeek);
   }
-  if ((message.valid & 0x03) == 0x03  // WEEK && TOW
-      && delayMs < 1000
-      && message.tAcc < (20 * 1000 * 1000 /* 20ms */)
-      && ((mLastTimeTimeSet == 0)
-          || ((mLastTimeTimeSet + (2 * 60 * 1000 /* 2 minutes */)) < receivedMs))) {
-    String oldTime = TimeUtils::dateTimeToString();
-    TimeUtils::setClockByGps(message.iTow, message.fTow, message.week);
-    String newTime = TimeUtils::dateTimeToString();
-    if (oldTime != newTime) {
-      log_i("TIMEGPS set: %s -> %s", oldTime.c_str(), newTime.c_str());
-      addStatisticsMessage(String("TIMEGPS set: ")
-                           + oldTime + " -> " + newTime + " delay " + String(delayMs)
-                           + "ms. tAcc:" + String(message.tAcc) + "ns");
-    }
-    if (mLastTimeTimeSet == 0) {
-      if (delayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delayMs
-        mLastTimeTimeSet = receivedMs;
-      }
-      // This triggers another NAV-TIMEGPS message! more often until good time is received
-      if (usesValset()) {
-        setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, (delayMs>100) ? 5 : 240, false); // every 4 minutes
-      } else {
-        setMessageInterval(UBX_MSG::NAV_TIMEGPS, (delayMs>100) ? 5 : 240, false); // every 4 minutes
-      }
+  if ((message.valid & 0x03) != 0x03  // WEEK && TOW required
+      || delayMs >= 1000
+      || message.tAcc >= (20 * 1000 * 1000 /* 20ms */)
+      || (mLastTimeTimeSet != 0
+          && (mLastTimeTimeSet + (2 * 60 * 1000 /* 2 minutes */)) >= receivedMs)) {
+    return;
+  }
+  String oldTime = TimeUtils::dateTimeToString();
+  TimeUtils::setClockByGps(message.iTow, message.fTow, message.week);
+  String newTime = TimeUtils::dateTimeToString();
+  if (oldTime != newTime) {
+    log_i("TIMEGPS set: %s -> %s", oldTime.c_str(), newTime.c_str());
+    addStatisticsMessage(String("TIMEGPS set: ")
+                         + oldTime + " -> " + newTime + " delay " + String(delayMs)
+                         + "ms. tAcc:" + String(message.tAcc) + "ns");
+  }
+  if (mLastTimeTimeSet != 0) {
+    mLastTimeTimeSet = receivedMs;
+    return;
+  }
+  int timeMessageInterval = 5;
+  if (delayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delayMs
+    mLastTimeTimeSet = receivedMs;
+    timeMessageInterval = 4 * 60; // every 4 minutes
+  }
+  // Only send if the interval changes, otherwise every TIMEGPS with a
+  // too high delay re-sent CFG-MSG (unwaited ACK -> "ACK overrun").
+  if (timeMessageInterval != mTimeGpsInterval) {
+    mTimeGpsInterval = timeMessageInterval;
+    if (usesValset()) {
+      setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeMessageInterval, false);
     } else {
-      mLastTimeTimeSet = receivedMs;
+      setMessageInterval(UBX_MSG::NAV_TIMEGPS, timeMessageInterval, false);
     }
   }
 }
 
-void Gps::handleUbxAidIni(const GpsBuffer::AidIni &message) const {
+void Gps::handleUbxAidIni(const GpsBuffer::AidIni &message) {
   log_d("AidIni received Status: 0x%04x, Location valid: %d.", message.flags,
         (message.flags & GpsBuffer::AidIni::POS));
   if ((message.flags & GpsBuffer::AidIni::POS)
       && message.posAcc < 50000) {
-    AlpData::saveMessage(mGpsBuffer.u1Data, mGpsPayloadLength + 6);
-    log_d("Stored new AidIni data.");
+    const uint32_t now = millis();
+    if (mLastAidIniSaveMs == 0 || now - mLastAidIniSaveMs >= 30UL * 60UL * 1000UL) {
+      AlpData::saveMessage(mGpsBuffer.u1Data, mGpsPayloadLength + 6);
+      mLastAidIniSaveMs = now;
+      log_d("Stored new AidIni data.");
+    }
   }
 }
 
@@ -1521,17 +1892,25 @@ void Gps::parseNmeaMessage() const {
 void Gps::aidIni() {
   if (AlpData::loadMessage(mGpsBuffer.u1Data, 48 + 8) > 48) {
     log_i("Will send AID_INI");
-    mGpsBuffer.aidIni.posAcc = 5000; // 50m
-    mGpsBuffer.aidIni.tAccMs = 3 * 24 * 60 * 60 * 1000; // 3 days!?
-    mGpsBuffer.aidIni.flags = (GpsBuffer::AidIni::FLAGS) 0x03;
-    time_t t = time(nullptr);
-    if (t > TimeUtils::PAST_TIME) {
-      mGpsBuffer.aidIni.tAccMs = 1000; // 1 sec
-      mGpsBuffer.aidIni.tAccNs = 0;
-      mGpsBuffer.aidIni.towNs = 0;
-      mGpsBuffer.aidIni.tow = TimeUtils::utcTimeToTimeOfWeek(t);
-      mGpsBuffer.aidIni.wn = TimeUtils::utcTimeToWeekNumber(t);
+    const uint32_t storedFlags = mGpsBuffer.aidIni.flags;
+    mGpsBuffer.aidIni.posAcc = 500000; // 5km
+    uint32_t flags = GpsBuffer::AidIni::POS | (storedFlags & GpsBuffer::AidIni::LLA);
+    if (storedFlags & GpsBuffer::AidIni::CLOCK_D) {
+      flags |= GpsBuffer::AidIni::CLOCK_D;
     }
+
+    uint16_t week = 0;
+    uint32_t towMs = 0;
+    const bool validTime = TimeUtils::systemTimeToGpsWeek(week, towMs);
+    if (validTime) {
+      flags |= GpsBuffer::AidIni::TIME;
+    }
+    mGpsBuffer.aidIni.wn = week;
+    mGpsBuffer.aidIni.tow = towMs;
+    mGpsBuffer.aidIni.towNs = 0;
+    mGpsBuffer.aidIni.tAccMs = validTime ? 1000 : 0;
+    mGpsBuffer.aidIni.tAccNs = 0;
+    mGpsBuffer.aidIni.flags = static_cast<GpsBuffer::AidIni::FLAGS>(flags);
     sendUbxDirect();
     handle(5);
   } else {

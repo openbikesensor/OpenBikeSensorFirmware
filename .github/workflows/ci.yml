@@ -28,9 +28,67 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
+  native-https:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Test HTTPS identity storage and validity without a device
+      run: |
+        c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -Isrc/utils \
+          tests/https/test_identity_store.cpp src/utils/httpsIdentityStore.cpp -o "$RUNNER_TEMP/identity-store"
+        "$RUNNER_TEMP/identity-store"
+        c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
+          tests/https/test_validity.cpp src/utils/httpsValidity.cpp -o "$RUNNER_TEMP/https-validity"
+        "$RUNNER_TEMP/https-validity"
+        c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
+          tests/https/test_http_forms.cpp src/utils/httpForms.cpp -o "$RUNNER_TEMP/http-forms"
+        "$RUNNER_TEMP/http-forms"
+
+    - name: Install ESP32 build tools
+      run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
+
+    - name: Build and verify the ESP32 revision 1 images
+      run: |
+        pio run -d tests/https -e https-idf
+        image_dir=tests/https/.pio/build/https-idf
+        for image in "$image_dir/bootloader.bin" "$image_dir/firmware.bin"; do
+          info=$(python -m esptool --chip esp32 image-info "$image")
+          printf '%s\n' "$info"
+          grep -Fx 'Chip ID: 0 (ESP32)' <<< "$info"
+          grep -Fx 'Flash size: 4MB' <<< "$info"
+          grep -E '^Minimal chip revision: v1\.0([,[:space:]]|$)' <<< "$info"
+        done
+        partition_tools="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table"
+        python tools/check_obs_partitions.py "$partition_tools/gen_esp32part.py" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin" \
+          --sdkconfig tests/https/sdkconfig.https-idf \
+          --factory-csv "$partition_tools/partitions_singleapp.csv" --negative-tests
+
+    - name: Build and verify the production SDK handshake probe
+      run: |
+        pio run -d tests/https/arduino -e https-arduino
+        generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table/gen_esp32part.py"
+        image_dir=tests/https/arduino/.pio/build/https-arduino
+        python tools/check_obs_partitions.py "$generator" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
+
+    - name: Test application-only upload without a device
+      run: |
+        python tests/https/test_upload_app_only.py \
+          tests/https/arduino/.pio/build/https-arduino tests/https/.pio/build/https-idf
+
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     container:
     # could use a container with sq tools already installed
        image: infinitecoding/platformio-for-ci:latest
@@ -40,6 +98,7 @@ jobs:
         fetch-depth: 0
 
     - name: Prepare source
+      id: version
       run: |
         mkdir bin
         echo GITHUB Ref: ${{ github.ref }}
@@ -49,14 +108,12 @@ jobs:
         then
           PATCH=${GITHUB_RUN_NUMBER}
           SEPARATOR=.
-          PREPARE_RELEASE=true
         else
           PATCH=RC${GITHUB_RUN_NUMBER}
           SEPARATOR=-
-          PREPARE_RELEASE=false
         fi
         VERSION=${MAJOR}${SEPARATOR}${PATCH}
-        echo "OBS_PREPARE_RELEASE=${PREPARE_RELEASE}" >> $GITHUB_ENV
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
         echo "OBS_VERSION=${VERSION}" >> $GITHUB_ENV
         echo "OBS_MAJOR_VERSION=${MAJOR}" >> $GITHUB_ENV
         echo $VERSION > VERSION
@@ -107,6 +164,14 @@ jobs:
         ./sonarqube/build-wrapper-linux-x86/build-wrapper-linux-x86-64 --out-dir sonarqube-out \
           platformio ci --environment obs --build-dir ./bin --keep-build-dir --project-conf platformio.ini ./src/
 
+    - name: Verify the production partition table and images
+      run: |
+        set -eu
+        generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-arduinoespressif32/tools/gen_esp32part.py"
+        image_dir="bin/.pio/build/obs"
+        python3 tools/check_obs_partitions.py "$generator" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
+
     - name: Package shared firmware
       run: |
         set -eux
@@ -148,8 +213,8 @@ jobs:
             0x01000 0x01000.bin.org
         echo OpenBikeSensor bootloader params
         ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info failed
-        cp ../LICENSE LICENSE
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
+        cp ../LICENSE LICENSE
         wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
         wget --no-verbose -O LICENSE-ARDUINO-ESP32.md https://github.com/espressif/arduino-esp32/raw/master/LICENSE.md
         zip --junk-paths ../obs-${{ env.OBS_VERSION }}-initial-flash.zip \
@@ -249,16 +314,38 @@ jobs:
         if-no-files-found: error
 
     - name: Stage release assets
-      if: ${{ env.OBS_PREPARE_RELEASE == 'true' }}
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       run: |
         set -eux
         mkdir -p release-assets
         cp ./obs-firmware/firmware.bin release-assets/firmware.bin
         cp release-assets/firmware.bin release-assets/Zfirmware-obspro.bin
 
+    - name: Save release files
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-files
+        retention-days: 1
+        if-no-files-found: error
+        path: |
+          obs-${{ env.OBS_VERSION }}*.zip
+          obspro-${{ env.OBS_VERSION }}*.zip
+          release-assets/*.bin
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      OBS_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: release-files
     - name: Create Release
-      id: create_release
-      if: ${{ env.OBS_PREPARE_RELEASE == 'true' }}
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ env.OBS_VERSION }}

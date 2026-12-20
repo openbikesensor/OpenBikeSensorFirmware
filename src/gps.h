@@ -26,6 +26,8 @@
 
 #include <Arduino.h>
 #include <HardwareSerial.h>
+#include <array>
+#include <cstddef>
 #include "utils/alpdata.h"
 #include "config.h" // PrivacyArea
 #include "displays.h"
@@ -93,12 +95,14 @@ class Gps {
     uint32_t getBaudRate();
 
     void pollStatistics();
+    void superviseAcquisition();
 
     void handle(uint32_t milliSeconds);
 
     static PrivacyArea newPrivacyArea(double latitude, double longitude, int radius);
 
     void enableSbas();
+    void disableSbas();
 
     GpsRecord getCurrentGpsRecord() const;
     GpsRecord getIncomingGpsRecord() const;
@@ -113,9 +117,13 @@ class Gps {
 
     void coldStartGps();
 
+    bool factoryReset();
+
     bool is_neo6() const;
+    String getStartupBackupSummary() const;
     bool is_neo8() const;
     bool is_neo10() const;
+    bool moduleIdentified() const { return hwString[0] != 0; }
 
   private:
     /* How the module has to be configured: legacy UBX-CFG-* messages
@@ -135,6 +143,8 @@ class Gps {
     bool mSupportsGlonass = true;
 
     bool usesValset() const { return mCfgMode == CfgMode::VALSET; }
+    /* Staged no-fix recovery: identified legacy modules (u-blox 5/6, M7, M8). */
+    bool usesRecoveryLadder() const { return moduleIdentified() && !usesValset(); }
 
     /* ALP msgs up to 0x16A seen might be more? */
     static const int MAX_MESSAGE_LENGTH = 128 * 3;
@@ -165,6 +175,7 @@ class Gps {
         NAV_VELNED = 0x1201,
         NAV_TIMEGPS = 0x2001,
         NAV_TIMEUTC = 0x2101,
+        NAV_SVINFO = 0x3001,
         NAV_SBAS = 0x3201,
         NAV_AOPSTATUS = 0x6001,
 
@@ -185,6 +196,7 @@ class Gps {
         CFG_PRT = 0x0006,  // Only available in M6
         CFG_MSG = 0x0106,  // Only available in M6, replaced with CFG-MSGOUT-UBX*
         CFG_INF = 0x0206,  // Only available in M6
+        CFG_RXM = 0x1106,
         CFG_VALSET = 0x8a06,  // Only available in M10
         CFG_RST = 0x0406,
         CFG_TP = 0x0706,
@@ -204,6 +216,8 @@ class Gps {
         // AID 0x0B
         AID_INI = 0x010B,  // Only available in M6
         AID_HUI = 0x020B,  // Only available in M6
+        AID_ALM = 0x300B,  // Only available in M6
+        AID_EPH = 0x310B,  // Only available in M6
         AID_ALPSRV = 0x320B,  // Only available in M6
         AID_ALP = 0x500B,  // Only available in M6
 
@@ -299,6 +313,33 @@ class Gps {
         uint8_t flags;
         char data[30];
       } cfgRinv;
+      struct __attribute__((__packed__)) {
+        UBX_HEADER ubxHeader;
+        uint8_t reserved;
+        uint8_t lpMode;
+      } cfgRxm;
+      struct __attribute__((__packed__)) NavSvInfoChannel {
+        uint8_t channel;
+        uint8_t svId;
+        uint8_t flags;
+        uint8_t quality;
+        uint8_t cno;
+        int8_t elevation;
+        int16_t azimuth;
+        int32_t pseudorangeResidual;
+      };
+      struct __attribute__((__packed__)) {
+        UBX_HEADER ubxHeader;
+        uint32_t iTow;
+        uint8_t numCh;
+        uint8_t globalFlags;
+        uint16_t reserved;
+        std::array<NavSvInfoChannel, 30> channels;
+      } navSvInfo;
+      static_assert(sizeof(NavSvInfoChannel) == 12
+                    && offsetof(decltype(navSvInfo), channels) == sizeof(UBX_HEADER) + 8
+                    && sizeof(navSvInfo) == sizeof(UBX_HEADER) + 8 + 30 * 12,
+                    "Unexpected UBX NAV-SVINFO layout");
       struct __attribute__((__packed__)) {
         UBX_HEADER ubxHeader;
         char swVersion[30];
@@ -594,6 +635,7 @@ class Gps {
     GpsReceiverState mReceiverState = GPS_NULL;
     uint32_t mMessageStarted = 0;
     uint32_t mGpsUptime = 0;
+    uint32_t mFoundBaudRate = 0;
     uint8_t mUbxChA = 0;
     uint8_t mUbxChB = 0;
     std::vector<String> mMessages;
@@ -618,17 +660,50 @@ class Gps {
     /* last time, when the ESP clock was adjusted to the GPR UTC time,
      * in millis ticker. */
     uint32_t mLastTimeTimeSet = 0;
+    /* NAV-TIMEGPS interval last requested from the module, in seconds. */
+    uint8_t mTimeGpsInterval = 0;
     /* GPS week as received with time. */
     uint32_t mLastGpsWeek = 0;
     /* Number of bytes sent for alp request. */
     uint32_t mAlpBytesSent = 0;
+    uint32_t mLastAidIniSaveMs = 0;
+    uint32_t mRecoveryStartMs = 0;
+    uint32_t mNoFixBaseS = 0;
+    uint32_t mRecoveryLastColdS = 0;
+    uint32_t mRecoveryLastPersistS = 0;
+    uint8_t mRecoveryStage = 0;
+    uint16_t mBbrAlmCount = 0;
+    uint16_t mBbrEphCount = 0;
+    uint8_t mSvSeen = 0;
+    uint8_t mSvStrong = 0;
+    uint8_t mSvUsed = 0;
+    uint8_t mSvBestCno = 0;
+    uint8_t mBbrAlmReplies = 0;
+    uint8_t mBbrEphReplies = 0;
+    bool mBbrTimeReplied = false;
+    bool mBbrRtcValid = false;
+    bool mCheckingBackupData = false;
+    bool mConfigWasResent = false;
+    String mSwVersionShort;
     /* If true a outdated gps cfg was detected. */
     bool mGpsNeedsConfigUpdate = false;
+    bool mCfgRxmPollSent = false;
+    bool mCfgRxmPollReceived = false;
+    uint8_t mCfgRxmLpMode = 0;
     static const String INF_SEVERITY_STRING[];
 
-    char hwString[10];
+    std::array<char, 10> hwString = {};
 
     void configureGpsModule();
+    void configureLegacyNavigation();
+    void showNeo6WaitStatus() const;
+
+    void checkBackupData();
+
+    void loadRecoveryState();
+    void persistRecoveryState(uint32_t accumulatedS);
+    void resetNavData();
+    void clearRecoveryStateIfFixed();
 
     bool encode(uint8_t data);
 
@@ -639,6 +714,8 @@ class Gps {
     String hw() const;
 
     bool checkCommunication();
+
+    bool waitForRestart(const uint16_t timeoutMs);
 
     void addStatisticsMessage(String message);
 
@@ -683,8 +760,9 @@ class Gps {
 
     void softResetGps();
 
+    void handleUbxNavSvInfo();
     void handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps & message, const uint32_t receivedMs, const uint32_t delayMs);
-    void handleUbxAidIni(const GpsBuffer::AidIni &message) const;
+    void handleUbxAidIni(const GpsBuffer::AidIni &message);
     void handleUbxAidHui(const GpsBuffer::AidHui &massage) const;
 };
 
