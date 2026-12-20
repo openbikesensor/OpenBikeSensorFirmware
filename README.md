@@ -132,7 +132,7 @@ You can find the OpenBikeSensor documentation under:
 3. Choose between developing with recommended [VSCode](https://www.openbikesensor.org/software/firmware/setup.html#vscode), 
    or [CLion](https://www.openbikesensor.org/software/firmware/setup.html#clion) (license required), 
    respectively [Arduino IDE](https://www.openbikesensor.org/software/firmware/setup.html#clion) (discouraged).
-4. Flash with `pio run -t upload -e obs` or `pio run -t upload -e obspro`. Both environments detect OBS Classic, OBS Pro v2.1 and OBS Pro v2.2/v2.3 at startup. Choose the environment that has the correct upload port in your local configuration.
+4. Flash with `pio run -e obs -t upload --upload-port <port>`. The same image detects OBS Classic, OBS Pro v2.1 and OBS Pro v2.2/v2.3 at startup. Replace `<port>` with your device’s serial port or set `upload_port` under `[env:obs]` in `custom_config.ini`. Releases retain both existing update filenames, `firmware.bin` and `Zfirmware-obspro.bin`.
 5. Happy Coding! :tada: We are open for your pull request.
 
 
