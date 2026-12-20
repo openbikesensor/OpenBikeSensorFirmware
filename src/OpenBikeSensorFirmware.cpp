@@ -32,6 +32,7 @@
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
+#include <memory>
 
 #ifndef BUILD_NUMBER
 #define BUILD_NUMBER "local"
@@ -63,7 +64,7 @@ Button button(PUSHBUTTON_PIN);
 Config config;
 
 DisplayDevice* obsDisplay;
-SensorManager* sensorManager;
+std::unique_ptr<SensorManager> sensorManager;
 static BluetoothManager* bluetoothManager;
 
 Gps gps;
@@ -115,16 +116,16 @@ void copyCollectedSensorData(DataSet *set);
 void setupSensors() {
   const bool swapSensors = config.displayConfig & DisplaySwapSensors;
   if (isObsPro()) {
-    auto* manager = new PGASensorManager;
+    std::unique_ptr<PGASensorManager> manager(new PGASensorManager);
     for (uint8_t id = 0; id < NUMBER_OF_TOF_SENSORS; ++id) {
       PGASensorInfo sensor{};
       sensor.pins = pgaPins(swapSensors ? id : 1 - id, obsVariant());
       sensor.sensorLocation = id == RIGHT_SENSOR_ID ? "Right" : "Left";
       manager->registerSensor(sensor, id);
     }
-    sensorManager = manager;
+    sensorManager = std::move(manager);
   } else {
-    auto* manager = new HCSR04SensorManager;
+    std::unique_ptr<HCSR04SensorManager> manager(new HCSR04SensorManager);
     for (uint8_t id = 0; id < NUMBER_OF_TOF_SENSORS; ++id) {
       HCSR04SensorInfo sensor{};
       const bool firstChannel = (id == RIGHT_SENSOR_ID) == swapSensors;
@@ -133,7 +134,7 @@ void setupSensors() {
       sensor.sensorLocation = id == RIGHT_SENSOR_ID ? "Right" : "Left";
       manager->registerSensor(sensor, id);
     }
-    sensorManager = manager;
+    sensorManager = std::move(manager);
   }
 
   sensorManager->setOffsets(config.sensorOffsets);
@@ -241,7 +242,7 @@ static void powerOffPro21() {
 
   obsDisplay->enterPowerSave();
 
-  // The physical button also drives KEY. Send the two short pulses after release.
+  // Two short KEY pulses tell the IP5303 to turn off.
   log_i("Pro v2.1 power off");
   for (int pulse = 0; pulse < 2; ++pulse) {
     digitalWrite(POWER_KEY_PIN, HIGH);
@@ -283,15 +284,7 @@ static bool showPro21ShutdownProgress(bool canUpload = false) {
   return true;
 }
 
-void setup() {
-  Serial.begin(115200);
-  log_i("openbikesensor.org - OBS/%s", OBSVersion);
-
-  //##############################################################
-  // Configure button pin as INPUT
-  //##############################################################
-
-  const ObsVariant variant = detectObsVariant();
+static void setupHardware(ObsVariant variant) {
   const bool pro21 = variant == ObsVariant::Pro21;
   if (pro21 && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
     rtc_gpio_deinit(static_cast<gpio_num_t>(PUSHBUTTON_PIN));
@@ -315,7 +308,38 @@ void setup() {
       log_w("Display not found");
     }
   }
-  obsDisplay = new DisplayDevice(variant);
+  static DisplayDevice display(variant);
+  obsDisplay = &display;
+}
+
+static void waitForGpsFix(bool pro21) {
+  while (!gps.hasFix(obsDisplay)) {
+    currentTimeMillis = millis();
+    gps.handle();
+    sensorManager->pollDistancesAlternating();
+    reportBluetooth();
+    if (pro21) {
+      button.handle();
+      if (showPro21ShutdownProgress()) {
+        continue;
+      }
+    }
+    gps.showWaitStatus(obsDisplay);
+    if (pro21 ? button.gotPressed() : button.read() == HIGH) {
+      log_d("Skipped get GPS...");
+      obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "...skipped");
+      break;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  log_i("openbikesensor.org - OBS/%s", OBSVersion);
+
+  const ObsVariant variant = detectObsVariant();
+  const bool pro21 = variant == ObsVariant::Pro21;
+  setupHardware(variant);
 
   obsDisplay->showLogo(true);
   obsDisplay->showTextOnGrid(2, obsDisplay->startLine(), OBSVersion);
@@ -439,24 +463,7 @@ void setup() {
   gps.handle();
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
-  while (!gps.hasFix(obsDisplay)) {
-    currentTimeMillis = millis();
-    gps.handle();
-    sensorManager->pollDistancesAlternating();
-    reportBluetooth();
-    if (pro21) {
-      button.handle();
-      if (showPro21ShutdownProgress()) {
-        continue;
-      }
-    }
-    gps.showWaitStatus(obsDisplay);
-    if (pro21 ? button.gotPressed() : button.read() == HIGH) {
-      log_d("Skipped get GPS...");
-      obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "...skipped");
-      break;
-    }
-  }
+  waitForGpsFix(pro21);
 
   // now we have a fix only rate updates, could be set to 0?
   gps.setStatisticsIntervalInSeconds(0);

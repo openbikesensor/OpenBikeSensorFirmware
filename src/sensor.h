@@ -72,8 +72,12 @@ class SensorManager {
     virtual void setPrimarySensor(uint8_t idx) = 0;
     virtual bool pollDistancesAlternating() = 0;
     virtual uint16_t getCurrentMeasureIndex() = 0;
-    virtual void detachInterrupts() {}
-    virtual void attachInterrupts() {}
+    virtual void detachInterrupts() {
+      // The PGA460 is polled and has no interrupts to detach.
+    }
+    virtual void attachInterrupts() {
+      // The PGA460 is polled and has no interrupts to attach.
+    }
     virtual uint16_t getRawMedianDistance(uint8_t sensorId) { return 0; }
     virtual uint32_t getMaxDurationUs(uint8_t sensorId) { return 0; }
     virtual uint32_t getMinDurationUs(uint8_t sensorId) { return 0; }

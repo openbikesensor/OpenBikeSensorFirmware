@@ -73,10 +73,6 @@ class DisplayDevice {
   public:
     explicit DisplayDevice(ObsVariant variant);
 
-    ~DisplayDevice() {
-      delete m_display;
-    }
-
     uint8_t currentLine() const;
     uint8_t newLine();
     uint8_t scrollUp();

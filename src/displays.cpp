@@ -28,9 +28,11 @@
 DisplayDevice::DisplayDevice(ObsVariant variant) {
   mFlipped = variant != ObsVariant::Pro21;
   if (variant == ObsVariant::Pro21) {
-    m_display = new U8G2_ST7567_JLX12864_F_4W_HW_SPI(U8G2_R0, 12, 27, 4);
+    static U8G2_ST7567_JLX12864_F_4W_HW_SPI lcd(U8G2_R0, 12, 27, 4);
+    m_display = &lcd;
   } else {
-    m_display = new U8G2_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0, U8X8_PIN_NONE);
+    static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+    m_display = &oled;
   }
   m_display->begin();
   m_display->setFlipMode(mFlipped);

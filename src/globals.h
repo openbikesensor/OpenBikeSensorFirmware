@@ -25,6 +25,7 @@
 #define OBS_GLOBALS_H
 
 #include <Arduino.h>
+#include <memory>
 
 // Forward declare classes to build (because there is a cyclic dependency between sensor.h and displays.h)
 class DisplayDevice;
@@ -57,7 +58,7 @@ extern Config config;
 
 extern DisplayDevice* obsDisplay;
 
-extern SensorManager* sensorManager;
+extern std::unique_ptr<SensorManager> sensorManager;
 
 extern VoltageMeter* voltageMeter;
 
