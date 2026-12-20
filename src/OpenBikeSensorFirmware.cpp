@@ -201,6 +201,7 @@ static void buttonBluetooth(const DataSet *dataSet, uint16_t measureIndex) {
 }
 
 constexpr uint32_t PRO21_SHUTDOWN_HOLD_MS = 5000;
+constexpr uint32_t PRO21_SHOW_SHUTDOWN_AFTER_MS = 1000;
 constexpr uint32_t PRO21_KEY_PULSE_MS = 300;
 static esp_timer_handle_t pro21PowerTimer;
 
@@ -269,14 +270,18 @@ static bool showPro21ShutdownProgress(bool canUpload = false) {
     return false;
   }
 
+  const uint32_t heldMs = button.getCurrentStateMillis();
+  if (heldMs < PRO21_SHOW_SHUTDOWN_AFTER_MS) {
+    return false;
+  }
   if (!visible) {
     obsDisplay->clearTextLine(4);
   }
-  const uint32_t heldMs = button.getCurrentStateMillis();
   const bool showUpload = canUpload && heldMs >= LONG_BUTTON_PRESS_TIME_MS
                                   && heldMs < PRO21_SHUTDOWN_HOLD_MS;
   obsDisplay->showTextOnGrid(0, 4, showUpload ? "Release to upload" : "Hold to power off");
-  obsDisplay->drawProgressBar(5, std::min(heldMs, PRO21_SHUTDOWN_HOLD_MS), PRO21_SHUTDOWN_HOLD_MS);
+  obsDisplay->drawProgressBar(5, std::min(heldMs, PRO21_SHUTDOWN_HOLD_MS) - PRO21_SHOW_SHUTDOWN_AFTER_MS,
+                             PRO21_SHUTDOWN_HOLD_MS - PRO21_SHOW_SHUTDOWN_AFTER_MS);
   visible = true;
   if (heldMs >= PRO21_SHUTDOWN_HOLD_MS) {
     powerOffPro21();
