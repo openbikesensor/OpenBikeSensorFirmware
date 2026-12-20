@@ -490,6 +490,7 @@ static void handleIndex(Request * req, Response * res);
 static void handleAbout(Request * req, Response * res);
 static void handleReboot(Request * req, Response * res);
 static void handleColdStartGPS(Request * req, Response * res);
+static void handleFactoryResetGPS(Request *, Response * res);
 static void handleBackup(Request * req, Response * res);
 static void handleBackupDownload(Request * req, Response * res);
 static void handleBackupRestore(Request * req, Response * res);
@@ -619,6 +620,7 @@ static const Route routes[] = {
   {"/about", HTTP_GET, handleAbout},
   {"/reboot", HTTP_GET, handleReboot},
   {"/cold", HTTP_GET, handleColdStartGPS},
+  {"/gps/factory", HTTP_POST, handleFactoryResetGPS},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
   {"/settings/restore", HTTP_POST, handleBackupRestore},
@@ -1235,6 +1237,9 @@ static void handleAbout(Request *req, Response *res) {
   page += keyValue("GPS Jamming Level", gps.getLastJamInd());
   page += keyValue("GPS baud rate", gps.getBaudRate());
   page += keyValue("GPS ALP bytes", gps.getNumberOfAlpBytesSent());
+  if (gps.is_neo6()) {
+    page += keyValue("Backup at startup", gps.getStartupBackupSummary());
+  }
   page += keyValue("GPS messages", gps.getMessagesHtml());
 
   page += "<h3>Display / Button</h3>";
@@ -1297,6 +1302,14 @@ static void handleColdStartGPS(Request *, Response * res) {
   sendHtml(res, html);
   gps.coldStartGps();
   res->finalize();
+}
+
+/* No UI link on purpose, used by tools/gps_module_test.py. */
+static void handleFactoryResetGPS(Request *, Response * res) {
+  const bool cleared = gps.factoryReset();
+  res->setStatusCode(cleared ? 200 : 500);
+  sendPlainText(res, cleared ? "GPS reset to factory defaults - switch the OBS off and on again.\n"
+                             : "GPS did not confirm clearing its saved config.\n");
 }
 
 
@@ -1375,8 +1388,7 @@ static void handleWifi(Request *, Response * res) {
 
 static void handleWifiDeleteAction(Request *req, Response *res) {
   String erase = getParameter(req, "erase");
-  if (erase != "") {
-    theObsConfig->removeWifiConfig(atoi(erase.c_str()));
+  if (erase != "" && theObsConfig->removeWifiConfig(atoi(erase.c_str()))) {
     theObsConfig->saveConfig();
   }
   sendRedirect(res, "/settings/wifi");

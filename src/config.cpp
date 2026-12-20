@@ -208,27 +208,23 @@ bool ObsConfig::setProperty(int profile, String const &key, T const &value) {
 }
 
 bool ObsConfig::setProperty(int profile, String const &key, bool const &value) {
-  auto oldValue = jsonData["obs"][profile][key];
   jsonData["obs"][profile][key] = value;
-  return value == oldValue;
+  return value == jsonData["obs"][profile][key];
 }
 
 bool ObsConfig::setProperty(int profile, String const &key, int const &value) {
-  auto oldValue = jsonData["obs"][profile][key];
   jsonData["obs"][profile][key] = value;
-  return value == oldValue;
+  return value == jsonData["obs"][profile][key];
 }
 
 bool ObsConfig::setProperty(int profile, String const &key, String const &value) {
-  auto oldValue = jsonData["obs"][profile][key];
   jsonData["obs"][profile][key] = value;
-  return value == oldValue;
+  return value == jsonData["obs"][profile][key];
 }
 
 bool ObsConfig::setProperty(int profile, String const &key, std::string const &value) {
-  auto oldValue = jsonData["obs"][profile][key];
   jsonData["obs"][profile][key] = value;
-  return value == oldValue;
+  return value == jsonData["obs"][profile][key];
 }
 
 bool ObsConfig::setOffsets(int profile, const std::vector<int> &offsets) {
@@ -252,7 +248,9 @@ bool ObsConfig::addPrivacyArea(int profile, const PrivacyArea &pa) {
 }
 
 bool ObsConfig::setPrivacyArea(int profile, int paId, const PrivacyArea &pa) {
-  auto paEntry = getProfile(profile)[PROPERTY_PRIVACY_AREA][paId];
+  auto data = getProfile(profile);
+  auto &&areas = data[PROPERTY_PRIVACY_AREA];
+  auto &&paEntry = areas[paId];
   paEntry[PROPERTY_PA_LAT] = pa.latitude;
   paEntry[PROPERTY_PA_LONG] = pa.longitude;
   paEntry[PROPERTY_PA_LAT_T] = pa.transformedLatitude;
@@ -516,7 +514,18 @@ int ObsConfig::getNumberOfWifiConfigs() const {
 }
 
 bool ObsConfig::removeWifiConfig(int wifiId) {
-  getProfile(selectedProfile)[PROPERTY_WIFI_NETWORKS].remove(wifiId);
+  if (wifiId < 0 || wifiId >= getNumberOfWifiConfigs()) {
+    return false;
+  }
+
+  auto profile = getProfile(selectedProfile);
+  auto networks = profile[PROPERTY_WIFI_NETWORKS].as<JsonArray>();
+  networks.remove(wifiId);
+  if (networks.size() == 0) {
+    // Clear legacy credentials so deleting the last network cannot expose the fallback.
+    profile[PROPERTY_WIFI_SSID] = "";
+    profile[PROPERTY_WIFI_PASSWORD] = "";
+  }
   return true;
 }
 
@@ -529,7 +538,9 @@ bool ObsConfig::addWifiConfig(const WifiConfig &wifiConfig) {
 }
 
 bool ObsConfig::setWifiConfig(int wifiId, const WifiConfig &wifiConfig) {
-  auto data = getProfile(selectedProfile)[PROPERTY_WIFI_NETWORKS][wifiId];
+  auto profile = getProfile(selectedProfile);
+  auto &&networks = profile[PROPERTY_WIFI_NETWORKS];
+  auto &&data = networks[wifiId];
   data[PROPERTY_WIFI_SSID] = wifiConfig.ssid;
   data[PROPERTY_WIFI_PASSWORD] = wifiConfig.password;
   data[PROPERTY_WIFI_PRIVATE] = wifiConfig.trusted;
