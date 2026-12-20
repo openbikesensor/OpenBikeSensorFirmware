@@ -202,6 +202,7 @@ static void buttonBluetooth(const DataSet *dataSet, uint16_t measureIndex) {
 
 constexpr uint32_t PRO21_SHUTDOWN_HOLD_MS = 5000;
 constexpr uint32_t PRO21_SHOW_SHUTDOWN_AFTER_MS = 1000;
+constexpr uint32_t PRO21_SERVER_MODE_HOLD_MS = 1000;
 constexpr uint32_t PRO21_KEY_PULSE_MS = 300;
 static esp_timer_handle_t pro21PowerTimer;
 
@@ -294,7 +295,7 @@ static void setupHardware(ObsVariant variant) {
   if (pro21 && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
     rtc_gpio_deinit(static_cast<gpio_num_t>(PUSHBUTTON_PIN));
   }
-  button.begin(pro21, pro21);
+  button.begin(pro21);
   pinMode(BatterieVoltage_PIN, INPUT);
 
   if (pro21) {
@@ -315,6 +316,17 @@ static void setupHardware(ObsVariant variant) {
   }
   static DisplayDevice display(variant);
   obsDisplay = &display;
+}
+
+static bool pro21RequestsServerMode() {
+  const uint32_t started = millis();
+  while (button.read() == HIGH) {
+    if (millis() - started >= PRO21_SERVER_MODE_HOLD_MS) {
+      return true;
+    }
+    delay(10);
+  }
+  return false;
 }
 
 static void waitForGpsFix(bool pro21) {
@@ -348,6 +360,12 @@ void setup() {
 
   obsDisplay->showLogo(true);
   obsDisplay->showTextOnGrid(2, obsDisplay->startLine(), OBSVersion);
+
+  const bool serverModeRequestedAtPowerOn = pro21 && pro21RequestsServerMode();
+  if (pro21) {
+    // The remaining part of the power-on press must not control the running firmware.
+    button.begin(true, true);
+  }
 
   voltageMeter = new VoltageMeter; // takes a moment, so do it here
   if (voltageMeter->hasReadings()) {
@@ -407,7 +425,7 @@ void setup() {
     triggerServerMode = true;
   }
 
-  if (button.read() == HIGH || triggerServerMode) {
+  if (serverModeRequestedAtPowerOn || button.read() == HIGH || triggerServerMode) {
     obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Start Server");
     ESP_ERROR_CHECK_WITHOUT_ABORT(
       esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
