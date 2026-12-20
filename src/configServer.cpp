@@ -36,6 +36,7 @@
 #include "Firmware.h"
 #include "utils/timeutils.h"
 #include "obsimprov.h"
+#include "variant.h"
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
@@ -293,11 +294,7 @@ static const char* const updateSdIndex =
   "   version = \"\";\n"
   "   availableReleases.filter(r => displayPreReleases || !r.prerelease).forEach(release => {\n"
   "           release.assets.filter(asset => asset.name.endsWith(\"flash.bin\") "
-#ifdef OBSCLASSIC
-  "              || asset.name.endsWith(\"firmware.bin\") "
-#else
-  "              || asset.name.endsWith(\"firmware-obspro.bin\") "
-#endif
+  "{firmwareFilter}"
   "           ).forEach(\n"
   "                asset => {\n"
   "                  if (!url) {\n"
@@ -1244,6 +1241,7 @@ static void handleAbout(Request *req, Response *res) {
 
   page += "<h3>Display / Button</h3>";
 
+  page += keyValue("Hardware", obsVariantName());
   page += keyValue("Button State", button.read());
   page += keyValue("Display i2c last error", Wire.getWriteError());
   page += keyValue("Display i2c speed", Wire.getClock() / 1000, "KHz");
@@ -1838,6 +1836,7 @@ static void handleGps(Request * req, Response * res) {
 static void handleFlashUpdate(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   replaceDefault(html, "Update Flash App", "/updateFlashUrl");
+  replaceHtml(html, "{firmwareFilter}", "");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
     replaceHtml(html, "{description}",
@@ -2239,8 +2238,11 @@ void configServerHandle() {
 static void handleFirmwareUpdateSd(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   replaceDefault(html, "Update Firmware", "/updateSdUrl");
+  replaceHtml(html, "{firmwareFilter}", isObsPro()
+                     ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
+                     : " || asset.name.endsWith(\"firmware.bin\")");
   replaceHtml(html, "{releaseApiUrl}",
-                     "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
+              "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();
   if (!flashAppVersion.isEmpty()) {
     replaceHtml(html, "{description}",

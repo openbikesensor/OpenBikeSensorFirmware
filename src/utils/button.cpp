@@ -23,10 +23,11 @@
 
 #include "button.h"
 #include "esp32-hal-gpio.h"
-#include "variant.h"
 
-Button::Button(int pin) : mPin(pin) {
-  pinMode(pin, INPUT_PULLDOWN);
+void Button::begin(bool activeLow, bool ignoreInitialPress) {
+  mActiveLow = activeLow;
+  mIgnoreInitialPress = ignoreInitialPress;
+  pinMode(mPin, activeLow ? INPUT : INPUT_PULLDOWN);
   mLastStateChangeMillis = mLastRawReadMillis = millis();
   mLastState = mLastRawState = read();
 }
@@ -63,9 +64,13 @@ bool Button::gotPressed() {
   }
 }
 
-int Button::read() const {
-  // not debounced
-  return digitalRead(mPin);
+int Button::read() {
+  const bool pressed = digitalRead(mPin) != mActiveLow;
+  if (mIgnoreInitialPress) {
+    mIgnoreInitialPress = pressed;
+    return LOW;
+  }
+  return pressed;
 }
 
 int Button::getState() const {

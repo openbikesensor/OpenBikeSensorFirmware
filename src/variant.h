@@ -25,28 +25,21 @@
 #define VARIANT_H
 
 
-// Use custom_config.ini to set the needed variant!
-// If set, the firmware is build for the OBSPro hardware variant
-// The main difference is the ultrasonic sensors being PGA460 based
-//#define OBSPRO
+#include <stdint.h>
 
-// If set, the firmware is build for the OBSClassic
-//#define OBSCLASSIC
+enum class ObsVariant { Classic, Pro21, Pro22Or23 };
 
-// Settings specific to OBSPro
-#ifdef OBSPRO
+struct PgaPins {
+  uint8_t clock;
+  uint8_t mosi;
+  uint8_t miso;
+};
 
-#define SENSOR1_SCK_PIN  25
-#define SENSOR1_MOSI_PIN  33
-#define SENSOR1_MISO_PIN  32
-
-#define SENSOR2_SCK_PIN  14
-#define SENSOR2_MOSI_PIN  15
-#define SENSOR2_MISO_PIN  26
-
-#define POWER_KEEP_ALIVE_INTERVAL_MS  5000UL
-#endif
-
+ObsVariant detectObsVariant();
+ObsVariant obsVariant();
+const char* obsVariantName();
+bool isObsPro();
+PgaPins pgaPins(uint8_t channel, ObsVariant variant);
 
 // General settings
 #define NUMBER_OF_TOF_SENSORS 2
@@ -55,15 +48,13 @@
 #define MEDIAN_DISTANCE_MEASURES 3
 
 #define MIN_DISTANCE_MEASURED_CM 2
-#ifdef OBSPRO
-  #define MAX_DISTANCE_MEASURED_CM 600
-#else
-  #define MAX_DISTANCE_MEASURED_CM 320 // candidate to check I could not get good readings above 300
-#endif
+constexpr int CLASSIC_MAX_DISTANCE_CM = 320;
+constexpr int PRO_MAX_DISTANCE_CM = 600;
 
 #define MICRO_SEC_TO_CM_DIVIDER 58 // sound speed 340M/S, 2 times back and forward
-
 #define MIN_DURATION_MICRO_SEC (MIN_DISTANCE_MEASURED_CM * MICRO_SEC_TO_CM_DIVIDER)
-#define MAX_DURATION_MICRO_SEC (MAX_DISTANCE_MEASURED_CM * MICRO_SEC_TO_CM_DIVIDER)
+constexpr int CLASSIC_MAX_DURATION_US = CLASSIC_MAX_DISTANCE_CM * MICRO_SEC_TO_CM_DIVIDER;
+
+int maxMeasurementDurationUs();
 
 #endif

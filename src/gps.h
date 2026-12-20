@@ -134,12 +134,7 @@ class Gps {
       VALSET,
     };
     /* Used if the module could not be identified via MON-VER. */
-#ifdef OBSPRO
-    static const CfgMode DEFAULT_CFG_MODE = CfgMode::VALSET;
-#else
-    static const CfgMode DEFAULT_CFG_MODE = CfgMode::LEGACY;
-#endif
-    CfgMode mCfgMode = DEFAULT_CFG_MODE;
+    CfgMode mCfgMode = CfgMode::LEGACY;
     /* Set when a MON-VER response was received. */
     bool mMonVerReceived = false;
     /* PROTVER from MON-VER times 100 (e.g. 4000 for 40.00), 0 if not reported. */

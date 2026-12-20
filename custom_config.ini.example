@@ -11,9 +11,6 @@ build_flags =
 ; build with development option
 ; warning this causes the configuration including the wifi credentials to be sent to serial
     -DDEVELOP
-; select OBS Variant
-    -DOBSCLASSIC
-;    -DOBSPRO
 
 
 ; === upload_port ===

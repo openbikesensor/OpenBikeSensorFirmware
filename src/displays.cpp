@@ -25,6 +25,24 @@
 
 #include "fonts/logos.h"
 
+DisplayDevice::DisplayDevice(ObsVariant variant) {
+  mFlipped = variant != ObsVariant::Pro21;
+  if (variant == ObsVariant::Pro21) {
+    static U8G2_ST7567_JLX12864_F_4W_HW_SPI lcd(U8G2_R0, 12, 27, 4);
+    m_display = &lcd;
+  } else {
+    static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+    m_display = &oled;
+  }
+  m_display->begin();
+  m_display->setFlipMode(mFlipped);
+  m_display->setContrast(variant == ObsVariant::Pro21 ? 112 : 74);
+  m_display->setFontPosTop();
+  m_display->setFontMode(1);
+  m_display->setDrawColor(WHITE);
+  m_display->updateDisplay();
+}
+
 void DisplayDevice::showNumConfirmed() {
   String val = String(confirmedMeasurements);
   if (confirmedMeasurements <= 9) {

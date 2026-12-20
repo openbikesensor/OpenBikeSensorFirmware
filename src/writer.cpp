@@ -125,14 +125,12 @@ bool CSVFileWriter::writeHeader(String trackId) {
   String header;
   header += "OBSDataFormat=2&";
   header += "OBSFirmwareVersion=" + String(OBSVersion) + "&";
-#ifdef OBSPRO
-  header += "HardwareType=OBSPro&";
-  header += "HardwareRev=v2.2&";  // TODO: Use hardware revision detection
-#endif
-#ifdef OBSCLASSIC
-  header += "HardwareType=OBSClassic&";
-  //header += "HardwareRev=?"  // TODO: Auto detect hardware revision not available in OBSClassic
-#endif
+  if (isObsPro()) {
+    header += "HardwareType=OBSPro&";
+    header += obsVariant() == ObsVariant::Pro21 ? "HardwareRev=v2.1&" : "HardwareRev=v2.2/v2.3&";
+  } else {
+    header += "HardwareType=OBSClassic&";
+  }
   header += "DeviceId=" + String((uint16_t)(ESP.getEfuseMac() >> 32), 16) + "&";
   header += "DataPerMeasurement=3&";
   header += "MaximumMeasurementsPerLine=" + String(MAX_NUMBER_MEASUREMENTS_PER_INTERVAL) + "&";
@@ -168,7 +166,7 @@ bool CSVFileWriter::writeHeader(String trackId) {
     privacyString += "NoPrivacy";
   }
   header += privacyString + "&";
-  header += "MaximumValidFlightTimeMicroseconds=" + String(MAX_DURATION_MICRO_SEC) + "&";
+  header += "MaximumValidFlightTimeMicroseconds=" + String(maxMeasurementDurationUs()) + "&";
   header += "BluetoothEnabled=" + String(config.bluetooth) + "&";
   header += "PresetId=default&";
   header += "TimeZone=GPS&";

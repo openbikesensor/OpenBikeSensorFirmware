@@ -1,12 +1,11 @@
 #include <Arduino.h>
 #include <vector>
 #include "variant.h"
-#include "utils/median.h"
+#include "sensor.h"
 
 #ifndef OBS_PGASENSOR_H
 #define OBS_PGASENSOR_H
 
-#ifdef OBSPRO  // PGASensor is only available on OBSPro
 
 #define PGA_CMD_BURST_AND_LISTEN_1  0
 #define PGA_CMD_BURST_AND_LISTEN_2  1
@@ -142,24 +141,10 @@
 #define PGA_DUMP_TIME  500   // Period for dumping a complete raw data measurement (RX amplitude over time)
 
 
-struct PGASensorInfo
+struct PGASensorInfo : SensorReading
 {
-  // General stuff
-  uint16_t numberOfTriggers;
-  int32_t echoDurationMicroseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
-  Median<uint16_t>*median = nullptr;
-  uint16_t rawDistance = 0;  // Current distance value in cm
-  uint16_t distances[MEDIAN_DISTANCE_MEASURES] = { MAX_SENSOR_VALUE, MAX_SENSOR_VALUE, MAX_SENSOR_VALUE };
-  uint16_t nextMedianDistance = 0;
-  uint16_t minDistance = MAX_SENSOR_VALUE;
-  uint16_t distance = MAX_SENSOR_VALUE;
-  const char* sensorLocation;
-  uint16_t offset = 0;  // TODO: Apply offset
-
   // Sensor specific stuff
-  uint8_t sck_pin;
-  uint8_t mosi_pin;
-  uint8_t miso_pin;
+  PgaPins pins;
 #if PGA_DUMP_ENABLE
   // DEBUG: send a raw data dump trigger from time to time
   uint32_t lastDumpTime = 0;
@@ -298,40 +283,25 @@ struct PGATVGain
   uint8_t g5;
 };
 
-class PGASensorManager
+class PGASensorManager : public SensorManager
 {
 public:
   PGASensorManager();
-  ~PGASensorManager();
+  static bool probe(PgaPins pins);
   void registerSensor(const PGASensorInfo &sensorInfo, uint8_t idx);
-  bool pollDistancesAlternating();
-  uint16_t getCurrentMeasureIndex();
+  bool pollDistancesAlternating() override;
+  uint16_t getCurrentMeasureIndex() override;
 
-  void setOffsets(std::vector<uint16_t> offsets);
-  void setPrimarySensor(uint8_t idx);
-  void reset(uint32_t startMillisTicks);
+  void setOffsets(std::vector<uint16_t> offsets) override;
+  void setPrimarySensor(uint8_t idx) override;
+  void reset(uint32_t startMillisTicks) override;
 
-  // TODO: This is just legacy interrupt stuff for the HCSR04 sensor - not required for PGA460
-  void detachInterrupts() {};
-  void attachInterrupts() {};
+  SensorReading& reading(uint8_t sensorId) override { return m_sensors[sensorId]; }
 
-  // TODO: This just seem to be debug stuff that is not really required and some is not even valid for PGA460
-  uint16_t getRawMedianDistance(uint8_t sensorId) { return 0; };
-  uint32_t getMaxDurationUs(uint8_t sensorId) { return 0; };
-  uint32_t getMinDurationUs(uint8_t sensorId) { return 0; };
-  uint32_t getLastDelayTillStartUs(uint8_t sensorId) { return 0; };
-  uint32_t getNoSignalReadings(const uint8_t sensorId) { return 0; };
-  uint32_t getNumberOfLowAfterMeasurement(const uint8_t sensorId) { return 0; };
-  uint32_t getNumberOfToLongMeasurement(const uint8_t sensorId) { return 0; };
-  uint32_t getNumberOfInterruptAdjustments(const uint8_t sensorId) { return 0; };
-
-  // TODO: These variables should not be public!
+private:
   PGASensorInfo m_sensors[NUMBER_OF_TOF_SENSORS];
-  uint16_t sensorValues[NUMBER_OF_TOF_SENSORS];
-  uint16_t lastReadingCount = 0;
-  uint16_t startOffsetMilliseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
-
-protected:
+  bool responds(uint8_t sensorId);
+  static void beginBus(PgaPins pins);
   void setupSensor(int sensorId);
 
   void safe_usleep(unsigned long us);
@@ -370,5 +340,4 @@ protected:
   static uint16_t median(uint16_t a, uint16_t b, uint16_t c);
 };
 
-#endif  // OBSPRO
 #endif  // OBS_PGASENSOR_H

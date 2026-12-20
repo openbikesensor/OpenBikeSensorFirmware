@@ -28,7 +28,6 @@
 #include <Arduino.h>
 
 #include "variant.h"
-#include "globals.h"
 #include "utils/median.h"
 
 /* About the speed of sound:
@@ -51,24 +50,57 @@
       −15            322.3
 */
 
-struct HCSR04SensorInfo {
-  uint8_t triggerPin = 15;
-  uint8_t echoPin = 4;
+struct SensorReading {
   uint16_t offset = 0;
   uint16_t rawDistance = 0;
   uint16_t distances[MEDIAN_DISTANCE_MEASURES] = { MAX_SENSOR_VALUE, MAX_SENSOR_VALUE, MAX_SENSOR_VALUE };
   uint16_t nextMedianDistance = 0;
   uint16_t minDistance = MAX_SENSOR_VALUE;
   uint16_t distance = MAX_SENSOR_VALUE;
-  char* sensorLocation;
+  const char* sensorLocation = nullptr;
+  int32_t echoDurationMicroseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
+  Median<uint16_t>*median = nullptr;
+  uint16_t numberOfTriggers = 0;
+};
+
+class SensorManager {
+  public:
+    virtual ~SensorManager() = default;
+    virtual SensorReading& reading(uint8_t sensorId) = 0;
+    virtual void reset(uint32_t startMillisTicks) = 0;
+    virtual void setOffsets(std::vector<uint16_t> offsets) = 0;
+    virtual void setPrimarySensor(uint8_t idx) = 0;
+    virtual bool pollDistancesAlternating() = 0;
+    virtual uint16_t getCurrentMeasureIndex() = 0;
+    virtual void detachInterrupts() {
+      // The PGA460 is polled and has no interrupts to detach.
+    }
+    virtual void attachInterrupts() {
+      // The PGA460 is polled and has no interrupts to attach.
+    }
+    virtual uint16_t getRawMedianDistance(uint8_t sensorId) { return 0; }
+    virtual uint32_t getMaxDurationUs(uint8_t sensorId) { return 0; }
+    virtual uint32_t getMinDurationUs(uint8_t sensorId) { return 0; }
+    virtual uint32_t getLastDelayTillStartUs(uint8_t sensorId) { return 0; }
+    virtual uint32_t getNoSignalReadings(uint8_t sensorId) { return 0; }
+    virtual uint32_t getNumberOfLowAfterMeasurement(uint8_t sensorId) { return 0; }
+    virtual uint32_t getNumberOfToLongMeasurement(uint8_t sensorId) { return 0; }
+    virtual uint32_t getNumberOfInterruptAdjustments(uint8_t sensorId) { return 0; }
+
+    uint16_t sensorValues[NUMBER_OF_TOF_SENSORS];
+    uint16_t lastReadingCount = 0;
+    uint16_t startOffsetMilliseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
+};
+
+struct HCSR04SensorInfo : SensorReading {
+  uint8_t triggerPin = 15;
+  uint8_t echoPin = 4;
   // timestamp when the trigger signal was sent in us micros()
   uint32_t trigger = 0;
   volatile uint32_t start = 0;
   /* if end == 0 - a measurement is in progress */
   volatile uint32_t end = 1;
 
-  int32_t echoDurationMicroseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
-  Median<uint16_t>*median = nullptr;
   // statistics
   uint32_t maxDurationUs = 0;
   uint32_t minDurationUs = UINT32_MAX;
@@ -79,40 +111,37 @@ struct HCSR04SensorInfo {
   uint32_t numberOfLowAfterMeasurement = 0;
   uint32_t numberOfToLongMeasurement = 0;
   uint32_t numberOfInterruptAdjustments = 0;
-  uint16_t numberOfTriggers = 0;
   bool measurementRead;
 };
 
-class HCSR04SensorManager {
+class HCSR04SensorManager : public SensorManager {
   public:
     HCSR04SensorManager() {}
     virtual ~HCSR04SensorManager() {}
-    void reset(uint32_t startMillisTicks);
+    void reset(uint32_t startMillisTicks) override;
     void registerSensor(const HCSR04SensorInfo &, uint8_t idx);
-    void setOffsets(std::vector<uint16_t>);
-    void setPrimarySensor(uint8_t idx);
-    void detachInterrupts();
-    void attachInterrupts();
+    void setOffsets(std::vector<uint16_t>) override;
+    void setPrimarySensor(uint8_t idx) override;
+    void detachInterrupts() override;
+    void attachInterrupts() override;
     /* Returns the current raw median distance in cm for the
      * given sensor.
      */
-    uint16_t getRawMedianDistance(uint8_t sensorId);
+    uint16_t getRawMedianDistance(uint8_t sensorId) override;
     /* Index for CSV. */
-    uint16_t getCurrentMeasureIndex();
-    uint32_t getMaxDurationUs(uint8_t sensorId);
-    uint32_t getMinDurationUs(uint8_t sensorId);
-    uint32_t getLastDelayTillStartUs(uint8_t sensorId);
-    uint32_t getNoSignalReadings(const uint8_t sensorId);
-    uint32_t getNumberOfLowAfterMeasurement(const uint8_t sensorId);
-    uint32_t getNumberOfToLongMeasurement(const uint8_t sensorId);
-    uint32_t getNumberOfInterruptAdjustments(const uint8_t sensorId);
+    uint16_t getCurrentMeasureIndex() override;
+    uint32_t getMaxDurationUs(uint8_t sensorId) override;
+    uint32_t getMinDurationUs(uint8_t sensorId) override;
+    uint32_t getLastDelayTillStartUs(uint8_t sensorId) override;
+    uint32_t getNoSignalReadings(const uint8_t sensorId) override;
+    uint32_t getNumberOfLowAfterMeasurement(const uint8_t sensorId) override;
+    uint32_t getNumberOfToLongMeasurement(const uint8_t sensorId) override;
+    uint32_t getNumberOfInterruptAdjustments(const uint8_t sensorId) override;
 
     HCSR04SensorInfo m_sensors[NUMBER_OF_TOF_SENSORS];
-    uint16_t sensorValues[NUMBER_OF_TOF_SENSORS];
-    uint16_t lastReadingCount = 0;
-    uint16_t startOffsetMilliseconds[MAX_NUMBER_MEASUREMENTS_PER_INTERVAL + 1];
+    SensorReading& reading(uint8_t sensorId) override { return m_sensors[sensorId]; }
     bool pollDistancesParallel();
-    bool pollDistancesAlternating();
+    bool pollDistancesAlternating() override;
 
   protected:
 

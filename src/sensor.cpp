@@ -319,17 +319,17 @@ bool HCSR04SensorManager::collectSensorResult(uint8_t sensorId) {
   uint32_t duration;
   if (end == MEASUREMENT_IN_PROGRESS) {
     duration = microsSince(start);
-    if (duration < MAX_DURATION_MICRO_SEC) {
+    if (duration < CLASSIC_MAX_DURATION_US) {
       return false;  // still measuring
     }
-    // measurement is still in flight! But the time we want to wait is up (> MAX_DURATION_MICRO_SEC)
+    // measurement is still in flight! But the time we want to wait is up (> CLASSIC_MAX_DURATION_US)
     sensor->echoDurationMicroseconds[lastReadingCount] = -1;
   } else {
     duration = microsBetween(start, end);
     sensor->echoDurationMicroseconds[lastReadingCount] = duration;
   }
   uint16_t dist;
-  if (duration < MIN_DURATION_MICRO_SEC || duration >= MAX_DURATION_MICRO_SEC) {
+  if (duration < MIN_DURATION_MICRO_SEC || duration >= CLASSIC_MAX_DURATION_US) {
     dist = MAX_SENSOR_VALUE;
   } else {
     validReading = true;

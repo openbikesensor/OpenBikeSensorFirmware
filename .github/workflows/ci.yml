@@ -162,23 +162,21 @@ jobs:
       run: |
         mkdir sonarqube-out
         ./sonarqube/build-wrapper-linux-x86/build-wrapper-linux-x86-64 --out-dir sonarqube-out \
-          platformio ci --environment obspro --environment obs --build-dir ./bin --keep-build-dir --project-conf platformio.ini ./src/
+          platformio ci --environment obs --build-dir ./bin --keep-build-dir --project-conf platformio.ini ./src/
 
-    - name: Verify the production partition tables and images
+    - name: Verify the production partition table and images
       run: |
         set -eu
         generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-arduinoespressif32/tools/gen_esp32part.py"
-        for variant in obs obspro; do
-          image_dir="bin/.pio/build/$variant"
-          python3 tools/check_obs_partitions.py "$generator" \
-            "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
-        done
+        image_dir="bin/.pio/build/obs"
+        python3 tools/check_obs_partitions.py "$generator" \
+          "$image_dir/partitions.bin" "$image_dir/bootloader.bin" "$image_dir/firmware.bin"
 
-    - name: Package firmware OBS classic
+    - name: Package shared firmware
       run: |
         set -eux
-        mkdir -p obs-classic
-        cd obs-classic
+        mkdir -p obs-firmware
+        cd obs-firmware
         if [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf" ]; then
            cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf 0x01000.elf
         elif [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/bin/bootloader_dio_40m.bin" ]; then
@@ -231,64 +229,9 @@ jobs:
           LICENSE-ARDUINO-ESP32.md \
           LICENSE-OpenSans.txt \
           LICENSE
-
-    - name: Package firmware OBS pro
-      run: |
-        set -eux
-        mkdir -p obs-pro
-        cd obs-pro
-        if [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf" ]; then
-           cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf 0x01000.elf
-        elif [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/bin/bootloader_dio_40m.bin" ]; then
-           cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/bin/bootloader_dio_40m.bin 0x01000.bin
-        else 
-           echo could not find bootloader_dio_40m.bin, new location?
-           find /github/home/.platformio/ -name "bootloader*.bin"
-           find /github/home/.platformio/ -name "bootloader*.elf"
-           exit 1
-        fi
-        cp ../bin/.pio/build/obspro/partitions.bin 0x08000.bin
-        cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x0e000.bin
-        cp ../bin/.pio/build/obspro/firmware.bin 0x10000.bin
-        cp ../bin/.pio/build/obspro/firmware.bin firmware.bin
-        ESPTOOL=/github/home/.platformio/packages/tool-esptoolpy/esptool.py
-        chmod +x ${ESPTOOL}
-        # CMD to create a merged binary (still missing flash.app)
-        # ${ESPTOOL} --trace --chip esp32 merge_bin --output merged.bin  \
-        #    --flash_freq keep --flash_mode dio --flash_size 4MB \
-        #    0x01000 0x01000.bin \
-        #    0x08000 0x08000.bin \
-        #    0x0e000 0x0e000.bin \
-        #    0x10000 0x10000.bin
-        ${ESPTOOL} --trace --chip esp32 elf2image \
-            --dont-append-digest \
-            --flash_freq 40m --flash_mode dio \
-            0x01000.elf
-        echo Original bootloader params after elf2image
-        ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info for converted bootloader failed
-        mv 0x01000.bin 0x01000.bin.org
-        ${ESPTOOL} --trace --chip esp32 merge_bin --output 0x01000.bin  \
-            --flash_freq 40m --flash_mode dio --flash_size 4MB \
-            --target-offset 0x01000 \
-            0x01000 0x01000.bin.org
-        echo OpenBikeSensor bootloader params
-        ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info failed
-        cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
-        cp ../LICENSE LICENSE
-        wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
-        wget --no-verbose -O LICENSE-ARDUINO-ESP32.md https://github.com/espressif/arduino-esp32/raw/master/LICENSE.md
-        zip --junk-paths ../obspro-${{ env.OBS_VERSION }}-initial-flash.zip \
-          0x*.bin \
-          COPYRIGHT-ESP.html \
-          LICENSE-ARDUINO-ESP32.md \
-          LICENSE-OpenSans.txt \
-          LICENSE
-        zip --junk-paths ../obspro-${{ env.OBS_VERSION }}.zip \
-          firmware.bin \
-          COPYRIGHT-ESP.html \
-          LICENSE-ARDUINO-ESP32.md \
-          LICENSE-OpenSans.txt \
-          LICENSE
+        # Keep the existing Pro download names as aliases of the shared packages.
+        cp ../obs-${{ env.OBS_VERSION }}.zip ../obspro-${{ env.OBS_VERSION }}.zip
+        cp ../obs-${{ env.OBS_VERSION }}-initial-flash.zip ../obspro-${{ env.OBS_VERSION }}-initial-flash.zip
 
     - name: Analyze with SonarCloud
       env:
@@ -326,11 +269,11 @@ jobs:
       with:
         name: obs-${{ env.OBS_VERSION }}
         path: |
-          obs-classic/firmware.bin
-          obs-classic/COPYRIGHT-ESP.html
-          obs-classic/LICENSE-ARDUINO-ESP32.md
-          obs-classic/LICENSE-OpenSans.txt
-          obs-classic/LICENSE
+          obs-firmware/firmware.bin
+          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/LICENSE-ARDUINO-ESP32.md
+          obs-firmware/LICENSE-OpenSans.txt
+          obs-firmware/LICENSE
         if-no-files-found: error
 
     - name: Upload Build Asset Initial Flash
@@ -338,11 +281,11 @@ jobs:
       with:
         name: obs-${{ env.OBS_VERSION }}-initial-flash
         path: |
-          obs-classic/0x*.bin
-          obs-classic/COPYRIGHT-ESP.html
-          obs-classic/LICENSE-ARDUINO-ESP32.md
-          obs-classic/LICENSE-OpenSans.txt
-          obs-classic/LICENSE
+          obs-firmware/0x*.bin
+          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/LICENSE-ARDUINO-ESP32.md
+          obs-firmware/LICENSE-OpenSans.txt
+          obs-firmware/LICENSE
           sonarqube-out/build-wrapper-dump.json
         if-no-files-found: error
 
@@ -351,11 +294,11 @@ jobs:
       with:
         name: obspro-${{ env.OBS_VERSION }}
         path: |
-          obs-pro/firmware.bin
-          obs-pro/COPYRIGHT-ESP.html
-          obs-pro/LICENSE-ARDUINO-ESP32.md
-          obs-pro/LICENSE-OpenSans.txt
-          obs-pro/LICENSE
+          obs-firmware/firmware.bin
+          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/LICENSE-ARDUINO-ESP32.md
+          obs-firmware/LICENSE-OpenSans.txt
+          obs-firmware/LICENSE
         if-no-files-found: error
 
     - name: Upload Build Asset Initial Flash obspro
@@ -363,11 +306,11 @@ jobs:
       with:
         name: obspro-${{ env.OBS_VERSION }}-initial-flash
         path: |
-          obs-pro/0x*.bin
-          obs-pro/COPYRIGHT-ESP.html
-          obs-pro/LICENSE-ARDUINO-ESP32.md
-          obs-pro/LICENSE-OpenSans.txt
-          obs-pro/LICENSE
+          obs-firmware/0x*.bin
+          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/LICENSE-ARDUINO-ESP32.md
+          obs-firmware/LICENSE-OpenSans.txt
+          obs-firmware/LICENSE
         if-no-files-found: error
 
     - name: Stage release assets
@@ -375,8 +318,8 @@ jobs:
       run: |
         set -eux
         mkdir -p release-assets
-        cp ./bin/.pio/build/obspro/firmware.bin release-assets/Zfirmware-obspro.bin
-        cp ./bin/.pio/build/obs/firmware.bin release-assets/firmware.bin
+        cp ./obs-firmware/firmware.bin release-assets/firmware.bin
+        cp release-assets/firmware.bin release-assets/Zfirmware-obspro.bin
 
     - name: Save release files
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
