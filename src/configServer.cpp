@@ -2230,9 +2230,10 @@ void configServerHandle() {
 static void handleFirmwareUpdateSd(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   replaceDefault(html, "Update Firmware", "/updateSdUrl");
-  replaceHtml(html, "{firmwareFilter}", isObsPro()
-                     ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
-                     : " || asset.name.endsWith(\"firmware.bin\")");
+  // Both branches are fixed JavaScript expressions inside a script element.
+  html.replace("{firmwareFilter}", isObsPro()
+                ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
+                : " || asset.name.endsWith(\"firmware.bin\")");
   replaceHtml(html, "{releaseApiUrl}",
               "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();
