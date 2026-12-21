@@ -22,6 +22,7 @@
  */
 
 #include "VoltageMeter.h"
+#include <esp_adc/adc_cali_scheme.h>
 #include "globals.h"
 
 /* Class to encapsulate voltage readings and smoothing thereof.
@@ -32,47 +33,28 @@
  * We might add features like a trend (charging/discharging) and
  * possibly guess percentage later. We also need a "alert" threshold
  * where we just save all end exit.
- * Using ESP32 calls not arduino lib calls here.
- * ESPCode: https://github.com/espressif/esp-idf/blob/master/components/esp_adc_cal/include/esp_adc_cal.h
  */
-VoltageMeter::VoltageMeter(uint8_t batteryPin, adc1_channel_t channel) :
-  mBatteryPin(batteryPin), mBatteryAdcChannel(channel) {
+VoltageMeter::VoltageMeter(uint8_t batteryPin) : mBatteryPin(batteryPin) {
   log_i("Initializing VoltageMeter.");
-  pinMode(mBatteryPin, INPUT);
-  ESP_ERROR_CHECK_WITHOUT_ABORT(
-    adc1_config_width(ADC_WIDTH_BIT_12));
-  // Suggested range for ADC_ATTEN_DB_11 is 150 - 2450 mV, we are a bit above 4.22V * 2/3 == 2.81V
-  // https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/adc.html#api-reference
-  ESP_ERROR_CHECK_WITHOUT_ABORT(
-    adc1_config_channel_atten(mBatteryAdcChannel, ADC_ATTEN_DB_11));
-  __unused const esp_adc_cal_value_t val_type = esp_adc_cal_characterize(
-      ADC_UNIT_1, ADC_ATTEN_DB_11, ADC_WIDTH_BIT_12,
-      REF_VOLTAGE_MILLI_VOLT, &adc_chars);
-  if (val_type == ESP_ADC_CAL_VAL_EFUSE_TP) {
-    log_i("Characterized using Two Point Value");
-  } else if (val_type == ESP_ADC_CAL_VAL_EFUSE_VREF) {
-    log_i("Characterized using eFuse Vref");
-  } else {
-    log_i("Characterized using Default Vref");
-  }
-  //Check if TP is burned into eFuse
-  if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_TP) == ESP_OK) {
-    log_i("eFuse Two Point: Supported");
-  } else {
-    log_i("eFuse Two Point: NOT supported");
-  }
-  //Check Vref is burned into eFuse
-  if (esp_adc_cal_check_efuse(ESP_ADC_CAL_VAL_EFUSE_VREF) == ESP_OK) {
-    log_i("eFuse Vref: Supported");
-  } else {
-    log_i("eFuse Vref: NOT supported");
-  }
-  lastSmoothedReading = readRaw();
+  const adc_cali_line_fitting_config_t config = {
+    .unit_id = ADC_UNIT_1,
+    .atten = ADC_ATTEN_DB_12,
+    .bitwidth = ADC_BITWIDTH_12,
+    .default_vref = REF_VOLTAGE_MILLI_VOLT,
+  };
+  ESP_ERROR_CHECK_WITHOUT_ABORT(adc_cali_create_scheme_line_fitting(&config, &mCalibration));
+
+  // Use Arduino's shared ADC driver, also used to detect the board variant.
+  lastSmoothedReading = analogRead(mBatteryPin);
   for (int i = 0; i < MINIMUM_SAMPLES; i++) {
     readSmoothed();
     yield();
   }
   log_i("VoltageMeter initialized got %03.2fV.", read());
+}
+
+VoltageMeter::~VoltageMeter() {
+  if (mCalibration) adc_cali_delete_scheme_line_fitting(mCalibration);
 }
 
 bool VoltageMeter::isWarningLevel() {
@@ -84,8 +66,11 @@ bool VoltageMeter::hasReadings() {
 }
 
 double VoltageMeter::read() {
-  return esp_adc_cal_raw_to_voltage(readSmoothed(), &adc_chars)
-    * 3.0 / 2000.0; // voltage divider @ OSB PCB
+  int millivolts = 0;
+  if (mCalibration) {
+    ESP_ERROR_CHECK_WITHOUT_ABORT(adc_cali_raw_to_voltage(mCalibration, readSmoothed(), &millivolts));
+  }
+  return millivolts * 3.0 / 2000.0; // OBS PCB voltage divider
 }
 
 int8_t VoltageMeter::readPercentage() {
@@ -111,10 +96,6 @@ int8_t VoltageMeter::readPercentage() {
 
 int VoltageMeter::readSmoothed() {
   lastSmoothedReading =
-    (lastSmoothedReading * (SAMPLES_DIVIDE - 1) + readRaw()) / SAMPLES_DIVIDE;
+    (lastSmoothedReading * (SAMPLES_DIVIDE - 1) + analogRead(mBatteryPin)) / SAMPLES_DIVIDE;
   return lastSmoothedReading;
-}
-
-int VoltageMeter::readRaw() const {
-  return adc1_get_raw(mBatteryAdcChannel);
 }

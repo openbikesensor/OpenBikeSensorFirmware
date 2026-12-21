@@ -33,7 +33,7 @@ void DeviceInfoService::setup(BLEServer *pServer) {
   mService->addCharacteristic(&mFirmwareRevisionCharacteristic);
   mFirmwareRevisionCharacteristic.setValue(OBSVersion);
   mService->addCharacteristic(&mManufacturerNameCharacteristic);
-  mManufacturerNameCharacteristic.setValue(std::string("openbikesensor.org"));
+  mManufacturerNameCharacteristic.setValue("openbikesensor.org");
 }
 
 bool DeviceInfoService::shouldAdvertise() {

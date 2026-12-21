@@ -23,14 +23,13 @@
 #include "Arduino.h"
 #include "Firmware.h"
 #include <algorithm>
-#include <WiFiClientSecure.h>
+#include <WiFi.h>
 #include <HTTPClient.h>
 #include <SD.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
 
-// https://docs.platformio.org/en/latest/platforms/espressif32.html#embedding-binary-data
-extern const uint8_t x509_crt_bundle_start[] asm("_binary_src_truststore_x509_crt_bundle_start");
+#include "utils/caBundle.h"
 
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
 static const size_t APP_PARTITION_SIZE = 0x380000; // read from part?
@@ -45,7 +44,7 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
     }
 
     WiFiClientSecure client;
-    if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
+    if (!unsafe) setObsCaBundle(client);
     else client.setInsecure();
     HTTPClient http;
     http.setUserAgent(mUserAgent);
@@ -76,7 +75,7 @@ bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
   WiFiClientSecure client;
-  if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
+  if (!unsafe) setObsCaBundle(client);
   else client.setInsecure();
   HTTPClient http;
   http.setUserAgent(mUserAgent);

@@ -19,24 +19,23 @@ def read_payloads(path, expected):
         return {name: archive.read(name) for name in expected}
 
 
-def check_esp32_image(esptool, path, *, application=False):
+def check_esp32_image(esptool, path):
     info = subprocess.check_output(
-        [str(esptool), "--chip", "esp32", "image_info", "--version", "2", str(path)],
+        [str(esptool), "--chip", "esp32", "image-info", str(path)],
         text=True,
     )
     # Preserve the minimum revision advertised by the 7.1.3 release build.
     expected_lines = {
+        "Chip ID: 0 (ESP32)",
         "Flash size: 4MB",
         "Minimal chip revision: v0.0, (legacy min_rev = 0)",
     }
     lines = set(info.splitlines())
-    esp32_chip_ids = {"Chip ID: 0", "Chip ID: 0 (ESP32)"}
-    if not (expected_lines <= lines and esp32_chip_ids & lines):
+    if not expected_lines <= lines:
         raise SystemExit(f"{path.name}: expected ESP32, 4 MB flash and minimum revision v0.0\n{info}")
     if not re.search(r"^Checksum: 0x[0-9a-f]+ \(valid\)$", info, re.MULTILINE):
         raise SystemExit(f"{path.name}: invalid ESP32 image checksum\n{info}")
-    has_digest = any(line.startswith("Validation hash:") for line in lines)
-    if (application or has_digest) and not re.search(
+    if not re.search(
         r"^Validation hash: [0-9a-f]{64} \(valid\)$", info, re.MULTILINE
     ):
         raise SystemExit(f"{path.name}: invalid or missing ESP32 image digest\n{info}")
@@ -44,7 +43,7 @@ def check_esp32_image(esptool, path, *, application=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("esptool", type=Path, help="esptool 4 executable used for packaging")
+    parser.add_argument("esptool", type=Path, help="esptool executable used by PlatformIO")
     parser.add_argument("build_dir", type=Path, help="directory with the verified build images")
     parser.add_argument("initial_flash_zip", type=Path)
     parser.add_argument("update_zip", type=Path)
@@ -73,7 +72,7 @@ def main():
         bootloader = Path(directory) / bootloader_name
         bootloader.write_bytes(initial[bootloader_name])
         check_esp32_image(args.esptool, bootloader)
-        check_esp32_image(args.esptool, args.build_dir / "firmware.bin", application=True)
+        check_esp32_image(args.esptool, args.build_dir / "firmware.bin")
 
     print(f"Verified flash payloads in {args.initial_flash_zip.name} and {args.update_zip.name}")
 

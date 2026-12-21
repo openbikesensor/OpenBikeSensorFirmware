@@ -154,7 +154,7 @@ jobs:
     - name: Update TLS Truststore
       run: |
         cd src/truststore/
-        curl --remote-name https://raw.githubusercontent.com/espressif/arduino-esp32/master/tools/gen_crt_bundle.py
+        curl --remote-name https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/gen_crt_bundle.py
         curl --remote-name https://curl.se/ca/cacert.pem
         /usr/bin/python3 gen_crt_bundle.py --input cacert.pem
 
@@ -177,42 +177,12 @@ jobs:
         set -eux
         mkdir -p obs-firmware
         cd obs-firmware
-        if [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf" ]; then
-           cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin/bootloader_dio_40m.elf 0x01000.elf
-        elif [ -f "/github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/bin/bootloader_dio_40m.bin" ]; then
-           cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/sdk/bin/bootloader_dio_40m.bin 0x01000.bin
-        else 
-           echo could not find bootloader_dio_40m.bin, new location?
-           find /github/home/.platformio/ -name "bootloader*.bin"
-           find /github/home/.platformio/ -name "bootloader*.elf"
-           exit 1
-        fi
+        packages="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages"
+        cp ../bin/.pio/build/obs/bootloader.bin 0x01000.bin
         cp ../bin/.pio/build/obs/partitions.bin 0x08000.bin
-        cp /github/home/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x0e000.bin
+        cp "$packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" 0x0e000.bin
         cp ../bin/.pio/build/obs/firmware.bin 0x10000.bin
         cp ../bin/.pio/build/obs/firmware.bin firmware.bin
-        ESPTOOL=/github/home/.platformio/packages/tool-esptoolpy/esptool.py
-        chmod +x ${ESPTOOL}
-        # CMD to create a merged binary (still missing flash.app)
-        # ${ESPTOOL} --trace --chip esp32 merge_bin --output merged.bin  \
-        #    --flash_freq keep --flash_mode dio --flash_size 4MB \
-        #    0x01000 0x01000.bin \
-        #    0x08000 0x08000.bin \
-        #    0x0e000 0x0e000.bin \
-        #    0x10000 0x10000.bin
-        ${ESPTOOL} --trace --chip esp32 elf2image \
-            --dont-append-digest \
-            --flash_freq 40m --flash_mode dio \
-            0x01000.elf
-        echo Original bootloader params after elf2image
-        ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info for converted bootloader failed
-        mv 0x01000.bin 0x01000.bin.org
-        ${ESPTOOL} --trace --chip esp32 merge_bin --output 0x01000.bin  \
-            --flash_freq 40m --flash_mode dio --flash_size 4MB \
-            --target-offset 0x01000 \
-            0x01000 0x01000.bin.org
-        echo OpenBikeSensor bootloader params
-        ${ESPTOOL} --chip esp32 image_info --version 2 0x01000.bin || echo image_info failed
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
         cp ../LICENSE LICENSE
         wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
@@ -236,7 +206,7 @@ jobs:
     - name: Verify the firmware ZIPs
       run: |
         set -eu
-        esptool="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/tool-esptoolpy/esptool.py"
+        esptool="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/tool-esptool/esptool"
         python3 tools/check_obs_packages.py "$esptool" bin/.pio/build/obs \
           "obs-${OBS_VERSION}-initial-flash.zip" "obs-${OBS_VERSION}.zip"
 
@@ -259,7 +229,8 @@ jobs:
         # replace gcc with our script that reports the fake arch "le32-unknown-nacl"
         ## might be fixed with https://sonarsource.atlassian.net/browse/CPP-4482
         ## not as of 2023-06-09
-        sed -i "s|/github/home/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-g..|`pwd`/.github/fake-cc|g" \
+        toolchain="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/toolchain-xtensa-esp-elf"
+        sed -i "s|$toolchain/bin/xtensa-esp-elf-g..|$PWD/.github/fake-cc|g" \
             sonarqube-out/build-wrapper-dump.json
         ./sonarqube/sonar-scanner-${{ env.SONAR_SCANNER_VERSION }}-linux-x64/bin/sonar-scanner \
           -Dsonar.host.url=https://sonarcloud.io \

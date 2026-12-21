@@ -47,6 +47,7 @@
 #include <mbedtls/x509_crt.h>
 #include <memory>
 #include <new>
+#include <type_traits>
 
 #include <esp_https_server.h>
 #include <esp_heap_caps.h>
@@ -532,7 +533,7 @@ static String ensureSdIsAvailable();
 static void moveToUploaded(const String &fileName);
 
 String getIp() {
-  if (WiFiClass::status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED) {
     return WiFi.softAPIP().toString();
   } else {
     return WiFi.localIP().toString();
@@ -549,7 +550,7 @@ void updateDisplay(DisplayDevice * const display, String action = "") {
     display->showTextOnGrid(0, 0, "Ver.:");
     display->showTextOnGrid(1, 0, OBSVersion);
 
-    if (WiFiClass::status() == WL_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED) {
       display->showTextOnGrid(0, 1, "SSID:");
       display->showTextOnGrid(1, 1, WiFi.SSID());
       display->showTextOnGrid(0, 2, "IP:");
@@ -770,10 +771,10 @@ static void wifiConnectedActions() {
   } else {
     log_e("Error setting up MDNS responder!");
   }
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     TimeUtils::setClockByNtpAndWait(WiFi.gatewayIP().toString().c_str());
   }
-  if (SD.begin() && WiFiClass::status() == WL_CONNECTED 
+  if (SD.begin() && WiFi.status() == WL_CONNECTED
        && (!gps.moduleIsAlive() || gps.is_neo6())) {
     AlpData::update(obsDisplay);
   }
@@ -802,7 +803,7 @@ bool initWifi(const std::string & ssid, const std::string & password) {
   httpOptIn = wifiNetworkIsTrusted = false;
   WiFi.disconnect();
   tryWiFiConnect();
-  bool connected = WiFiClass::status() == WL_CONNECTED;
+  bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) {
     theObsConfig->saveConfig();
     wifiConnectedActions();
@@ -816,7 +817,7 @@ bool initWifi(const std::string & ssid, const std::string & password) {
 /* Callback for improv - status of device */
 static ObsImprov::State improvCallbackGetWifiStatus() {
   ObsImprov::State result;
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     result = ObsImprov::State::PROVISIONED;
   } else  { // not sure for STATE_PROVISIONING
     result = ObsImprov::State::READY;
@@ -826,7 +827,7 @@ static ObsImprov::State improvCallbackGetWifiStatus() {
 
 static std::string improvCallbackGetDeviceUrl() {
   std::string url = "";
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     theObsConfig->saveConfig();
     url += "https://";
     url += WiFi.localIP().toString().c_str();
@@ -874,7 +875,7 @@ void startServer(ObsConfig *obsConfig) {
 
   tryWiFiConnect();
 
-  if (WiFiClass::status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
     WiFi.setHostname("obs");
     CreateWifiSoftAP();
@@ -932,17 +933,9 @@ static String keyValue(const String& key, const String& value, const String& suf
   return "<b>" + ObsUtils::encodeForXmlText(key) + ":</b> " + value + suffix + "<br />";
 }
 
-static String keyValue(const String& key, const uint32_t value, const String& suffix = "") {
+template <typename Number, std::enable_if_t<std::is_integral<Number>::value, int> = 0>
+static String keyValue(const String& key, Number value, const String& suffix = "") {
   return keyValue(key, String(value), suffix);
-}
-
-static String keyValue(const String& key, const int32_t value, const String& suffix = "") {
-  return keyValue(key, String(value), suffix);
-}
-
-static String keyValue(const String& key, const uint64_t value, const String& suffix = "") {
-  // is long this sufficient?
-  return keyValue(key, String((unsigned long) value), suffix);
 }
 
 static String appVersion(const esp_partition_t *partition) {
@@ -962,7 +955,7 @@ static String appVersion(const esp_partition_t *partition) {
 }
 
 static String wifiSatusAsString() {
-  switch (WiFiClass::status()) {
+  switch (WiFi.status()) {
     case WL_NO_SHIELD:
       return "No WiFi shield";
     case WL_IDLE_STATUS:
@@ -1017,7 +1010,7 @@ static bool currentUtc(HttpsUtc &now) {
 static HttpsStoreResult generateIdentity(HttpsSpiffsStorage &storage, bool recovering) {
   // Wi-Fi supplies entropy. Station addresses change, so use the configured
   // fallback AP address in station mode and the live address in AP mode.
-  const bool station = WiFiClass::status() == WL_CONNECTED;
+  const bool station = WiFi.status() == WL_CONNECTED;
   const IPAddress ip = station ? obsApAddress : WiFi.softAPIP();
   if ((!station && !(WiFi.getMode() & WIFI_MODE_AP)) || !uint32_t(ip)) return HttpsStoreResult::Invalid;
   const uint8_t address[] = {ip[0], ip[1], ip[2], ip[3]};
@@ -1072,7 +1065,7 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   }
 
   uint8_t digest[32];
-  if (mbedtls_sha256_ret(der, length, digest, 0) == 0) {
+  if (mbedtls_sha256(der, length, digest, 0) == 0) {
     res->print("<div style='overflow-wrap:anywhere'>");
     res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
     res->print("</div>");
@@ -1266,7 +1259,6 @@ static void handleAbout(Request *req, Response *res) {
     page += keyValue("RSSI", WiFi.RSSI(), "dBm");
     page += keyValue("DNS", WiFi.dnsIP().toString());
     page += keyValue("Status", wifiSatusAsString());
-    page += keyValue("AutoConnect", WiFi.getAutoConnect() == 0 ? "Disabled" : "Enabled");
     page += keyValue("AutoReconnect", WiFi.getAutoReconnect() == 0 ? "Disabled" : "Enabled");
     page += keyValue("BSSID", WiFi.BSSIDstr());
   }
@@ -2174,7 +2166,7 @@ static bool checkHttpPin(const String &incomingPassword) {
   if (httpPin.length() < 1) {
     // Generate a new random PIN
     char defaultHttpPin[7];
-    snprintf(defaultHttpPin, 7, "%06u", esp_random() % 1000000);
+    snprintf(defaultHttpPin, 7, "%06u", static_cast<unsigned>(esp_random() % 1000000));
     httpPin = String(defaultHttpPin);
 
     // Store the PIN so it does not change
@@ -2614,7 +2606,7 @@ static void createNativeHttpsServer() {
     return;
   }
   uint8_t digest[32];
-  if (mbedtls_sha256_ret(nativeCert, nativeCertLength, digest, 0) == 0) {
+  if (mbedtls_sha256(nativeCert, nativeCertLength, digest, 0) == 0) {
     std::lock_guard<std::mutex> lock(serverStateMutex);
     activeFingerprint = ObsUtils::sha256ToString(digest);
     toggleCertificateDisplay();
