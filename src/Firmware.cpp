@@ -75,43 +75,61 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
 bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
+  constexpr uint16_t idleTimeoutMs = 10000;
   WiFiClientSecure client;
   if (!unsafe) setObsCaBundle(client);
   else client.setInsecure();
   HTTPClient http;
   http.setUserAgent(mUserAgent);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  // Read the binary body directly, without HTTP/1.1 chunk framing.
+  http.useHTTP10(true);
+  http.setTimeout(idleTimeoutMs);
   progress(0, 999);
-  if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
+  const int status = http.begin(client, url) ? http.GET() : HTTPC_ERROR_NOT_CONNECTED;
+  log_i("Flash App download got HTTP result %d", status);
+  if (status != HTTP_CODE_OK) {
     http.end();
-    mLastMessage = "Download failed";
+    mLastMessage = "Flash App download failed (HTTP result " + String(status) + ")";
     return false;
   }
 
   const int expected = http.getSize();
-  bool ok = expected != 0 && Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN);
-  if (ok) {
-    Update.onProgress(progress);
-    Stream &stream = http.getStream();
-    byte buffer[1024];
-    size_t written = 0;
-    while (expected < 0 || written < size_t(expected)) {
-      const size_t wanted = expected < 0 ? sizeof(buffer) : std::min(sizeof(buffer), size_t(expected) - written);
-      const size_t count = stream.readBytes(buffer, wanted);
-      if (!count) break;
-      if (Update.write(buffer, count) != count) {
-        ok = false;
-        break;
-      }
-      written += count;
-    }
-    ok = ok && written && (expected < 0 || written == size_t(expected));
+  if (expected == 0 || !Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN)) {
+    http.end();
+    mLastMessage = expected == 0 ? "Flash App download was empty"
+                                 : (Update.hasError() ? Update.errorString() : "Could not start Flash App write");
+    return false;
   }
+
+  Update.onProgress(progress);
+  uint8_t buffer[1024];
+  size_t written = 0;
+  uint32_t lastData = millis();
+  auto &stream = http.getStream();
+  while (expected < 0 || written < size_t(expected)) {
+    const int available = stream.available();
+    if (available <= 0) {
+      if (!stream.connected() || millis() - lastData >= idleTimeoutMs) break;
+      delay(2);
+      continue;
+    }
+    size_t wanted = std::min(sizeof(buffer), size_t(available));
+    if (expected >= 0) wanted = std::min(wanted, size_t(expected) - written);
+    const int count = stream.read(buffer, wanted);
+    if (count <= 0 || Update.write(buffer, size_t(count)) != size_t(count)) break;
+    written += size_t(count);
+    lastData = millis();
+  }
+  const bool complete = written && (expected >= 0 ? written == size_t(expected) : !stream.connected());
   http.end();
+  log_i("Flash App download wrote %u bytes, expected %d", unsigned(written), expected);
+
   // Installing the helper must leave OBS selected for the next boot.
-  if (!ok || !Update.end(expected < 0)) {
+  if (!complete || !Update.end(expected < 0)) {
+    mLastMessage = Update.hasError() ? Update.errorString()
+                   : "Incomplete Flash App download after " + String(written) + " bytes";
     if (Update.isRunning()) Update.abort();
-    mLastMessage = Update.hasError() ? Update.errorString() : "Incomplete download";
     return false;
   }
   if (esp_ota_set_boot_partition(esp_ota_get_running_partition()) != ESP_OK) {
