@@ -233,6 +233,13 @@ jobs:
         cp ../obs-${{ env.OBS_VERSION }}.zip ../obspro-${{ env.OBS_VERSION }}.zip
         cp ../obs-${{ env.OBS_VERSION }}-initial-flash.zip ../obspro-${{ env.OBS_VERSION }}-initial-flash.zip
 
+    - name: Verify the firmware ZIPs
+      run: |
+        set -eu
+        esptool="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/tool-esptoolpy/esptool.py"
+        python3 tools/check_obs_packages.py "$esptool" bin/.pio/build/obs \
+          "obs-${OBS_VERSION}-initial-flash.zip" "obs-${OBS_VERSION}.zip"
+
     - name: Analyze with SonarCloud
       env:
         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
