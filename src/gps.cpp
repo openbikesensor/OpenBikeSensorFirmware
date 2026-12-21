@@ -31,6 +31,8 @@
 // Typical bicycle speed and acceleration fit the u-blox pedestrian model;
 // use it consistently across GPS generations.
 constexpr uint8_t GPS_DYNAMIC_MODEL_PEDESTRIAN = 3;
+constexpr int8_t GPS_RX_PIN = 16;
+constexpr int8_t GPS_TX_PIN = 17;
 constexpr uint32_t RECOVERY_STAGE1_S = 90;
 constexpr uint32_t RECOVERY_STAGE2_S = 240;
 constexpr uint32_t RECOVERY_REPEAT_S = 900;
@@ -848,7 +850,7 @@ bool Gps::setBaud() {
   // 1024 holds two bursts. More is useless, handle() drops data > 600ms old.
   mSerial.setRxBufferSize(1024);
 
-  mSerial.begin(115200, SERIAL_8N1);
+  mSerial.begin(115200, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   while(mSerial.read() >= 0) ;
 
   const uint32_t baudRates[] = {115200, 38400, 9600};

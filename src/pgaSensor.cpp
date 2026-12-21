@@ -1,4 +1,5 @@
 #include "pgaSensor.h"
+#include <driver/gpio.h>
 
 PGASensorManager::PGASensorManager()
 {
@@ -8,8 +9,10 @@ PGASensorManager::PGASensorManager()
 }
 
 void PGASensorManager::beginBus(PgaPins pins) {
-  digitalWrite(pins.clock, LOW);
-  digitalWrite(pins.mosi, LOW);
+  // Set the idle levels before enabling the outputs. Arduino digitalWrite
+  // requires the pins to be registered as GPIO first.
+  gpio_set_level(static_cast<gpio_num_t>(pins.clock), 0);
+  gpio_set_level(static_cast<gpio_num_t>(pins.mosi), 0);
   pinMode(pins.clock, OUTPUT);
   pinMode(pins.mosi, OUTPUT);
   pinMode(pins.miso, INPUT);
