@@ -120,7 +120,7 @@ static esp_err_t restart_listener(httpd_req_t *req)
 static httpd_handle_t start_server(identity_t *id, bool accept_fixture)
 {
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
-#if ESP_IDF_VERSION_MAJOR >= 6
+#if ESP_IDF_VERSION_MAJOR >= 5
     config.servercert = id->cert;
     config.servercert_len = id->cert_len;
 #else

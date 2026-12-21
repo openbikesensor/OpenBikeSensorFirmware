@@ -2562,13 +2562,8 @@ static void createNativeHttpsServer() {
   nativeCertLength = identity.certLength;
 
   httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
-#if ESP_IDF_VERSION_MAJOR >= 6
   config.servercert = nativeCert;
   config.servercert_len = nativeCertLength;
-#else
-  config.cacert_pem = nativeCert;
-  config.cacert_len = nativeCertLength;
-#endif
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;

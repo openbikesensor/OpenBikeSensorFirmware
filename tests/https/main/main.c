@@ -39,13 +39,18 @@ void app_main(void)
 {
     esp_chip_info_t chip;
     esp_chip_info(&chip);
+#if ESP_IDF_VERSION_MAJOR >= 5
+    const unsigned revision = chip.revision;
+#else
+    const unsigned revision = chip.full_revision;
+#endif
     // Print probe results even on SDKs compiled with error-only logging.
 #if ESP_IDF_VERSION_MAJOR >= 6
     printf("obs_https_test: ESP-IDF %s, ESP32 revision v%u.%u, PSRAM disabled\n",
-           esp_get_idf_version(), chip.revision / 100U, chip.revision % 100U);
+           esp_get_idf_version(), revision / 100U, revision % 100U);
 #else
     printf("obs_https_test: ESP-IDF %s, ESP32 revision v%u.%u, PSRAM heap: %zu bytes\n",
-           esp_get_idf_version(), chip.full_revision / 100U, chip.full_revision % 100U,
+           esp_get_idf_version(), revision / 100U, revision % 100U,
            heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
 #endif
 
