@@ -1835,7 +1835,7 @@ static void handleFlashUpdate(Request *, Response * res) {
                        "Installed Flash App version is " + flashAppVersion + ".");
   } else {
     html.replace("{description}",
-                        "Flash App not installed.");
+                        "Install or repair the Flash App here before updating OBS firmware.");
   }
   replaceHtml(html, "{method}", "/updateFlash");
   replaceHtml(html, "{accept}", ".bin");
@@ -2243,7 +2243,7 @@ static void handleFirmwareUpdateSd(Request *, Response * res) {
                        "Current Flash App version is " + flashAppVersion + ".");
   } else {
     html.replace("{description}",
-                       "<a href='/updateFlash'>Install Flash App 1st!</a>");
+                       "<a href='/updateFlash'>Install or repair the Flash App first.</a>");
   }
   replaceHtml(html, "{method}", "/updatesd");
   replaceHtml(html, "{accept}", ".bin");
@@ -2265,6 +2265,7 @@ static bool mkSdFlashDir() {
 }
 
 static constexpr auto stagedFirmware = "/sdflash/obsnew.tmp";
+static constexpr auto flashAppRequired = "Flash App missing or invalid. Reinstall it from Update Flash App.";
 
 static String activateSdFirmware(bool received) {
   // FatFS cannot rename over an existing file. Keep the previous image
@@ -2272,7 +2273,7 @@ static String activateSdFirmware(bool received) {
   constexpr auto target = "/sdflash/app.bin";
   constexpr auto previous = "/sdflash/obsold.tmp";
   String error = received ? Firmware::checkSdFirmware(stagedFirmware) : String("SD transfer failed.");
-  if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = "Flash App not installed!";
+  if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = flashAppRequired;
   const bool replace = SD.exists(target);
   if (error.isEmpty() && replace && (SD.exists(previous) || !SD.rename(target, previous))) {
     error = "Cannot back up app.bin.";
@@ -2297,6 +2298,11 @@ static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
 }
 
 static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
+  if (Firmware::getFlashAppVersion().isEmpty()) {
+    res->setStatusCode(409);
+    sendPlainText(res, flashAppRequired);
+    return;
+  }
   if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     obsDisplay->showTextOnGrid(0, 3, "Error");
     obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
@@ -2472,7 +2478,7 @@ void processFirmwareDownload() {
   } else if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     error = "SD staging unavailable.";
   } else if (Firmware::getFlashAppVersion().isEmpty()) {
-    error = "Flash App not installed!";
+    error = flashAppRequired;
   } else {
     error = activateSdFirmware(firmware.downloadToSd(download.url, stagedFirmware, download.unsafe));
     if (error.isEmpty()) {

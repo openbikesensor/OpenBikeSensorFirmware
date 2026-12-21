@@ -27,6 +27,7 @@
 #include <HTTPClient.h>
 #include <SD.h>
 #include <Update.h>
+#include <esp_image_format.h>
 #include <esp_ota_ops.h>
 
 #include "utils/caBundle.h"
@@ -126,24 +127,23 @@ String Firmware::getLastMessage() {
 };
 
 const esp_partition_t* Firmware::findEspFlashAppPartition() {
-  const esp_partition_t *part
-    = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  for (const auto subtype : {ESP_PARTITION_SUBTYPE_APP_OTA_0, ESP_PARTITION_SUBTYPE_APP_OTA_1}) {
+    const auto *part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, subtype, nullptr);
+    esp_app_desc_t appDesc;
+    if (!part || esp_ota_get_partition_description(part, &appDesc) != ESP_OK ||
+        OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME != appDesc.project_name) {
+      continue;
+    }
 
-  esp_app_desc_t app_desc;
-  esp_err_t ret = ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_get_partition_description(part, &app_desc));
-
-  if (ret != ESP_OK || OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME != app_desc.project_name) {
-    part
-      = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1,
-                                 nullptr);
-    ret = ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_get_partition_description(part, &app_desc));
+    // A readable app description can survive damage to the boot image header.
+    const esp_partition_pos_t position{.offset = part->address, .size = part->size};
+    esp_image_metadata_t metadata{.start_addr = part->address};
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &position, &metadata) == ESP_OK) {
+      return part;
+    }
+    log_w("Invalid Flash App image in partition %s", part->label);
   }
-
-  if (ret == ESP_OK && OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME == app_desc.project_name) {
-    return part;
-  } else {
-    return nullptr;
-  }
+  return nullptr;
 }
 
 String Firmware::getFlashAppVersion() {
