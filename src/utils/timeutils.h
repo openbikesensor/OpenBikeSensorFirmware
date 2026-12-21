@@ -34,12 +34,9 @@ class TimeUtils {
     static String dateTimeToHttpHeaderString(time_t theTime);
     static void setClockByNtp(const char *ntpServer = nullptr);
     static void setClockByNtpAndWait(const char *ntpServer = nullptr, uint32_t timeout = 3 * 60 * 1000);
-    static void setClockByGps(uint32_t iTow, int32_t fTow, int16_t week, int8_t leapS = 0);
+    static void setClockByGps(uint32_t iTow, int32_t fTow, uint16_t week);
     static bool systemTimeIsSet();
-    static int16_t getLeapSecondsGps(time_t gps);
-    static int16_t getLeapSecondsUtc(time_t gps);
-    static time_t gpsDayToTime(uint16_t week, uint16_t dayOfWeek);
-    static time_t toTime(uint16_t week, uint32_t weekTime);
+    static time_t gpsToUtc(uint16_t week, uint32_t secondsOfWeek);
     static bool systemTimeToGpsWeek(uint16_t &week, uint32_t &towMs);
 
   private:

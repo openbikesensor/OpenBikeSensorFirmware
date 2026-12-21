@@ -1822,17 +1822,17 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.aidAlpStatus.age,
             mGpsBuffer.aidAlpStatus.predDur,
             TimeUtils::dateTimeToString(
-              TimeUtils::toTime(mGpsBuffer.aidAlpStatus.predWno, mGpsBuffer.aidAlpStatus.predTow)).c_str(),
+              TimeUtils::gpsToUtc(mGpsBuffer.aidAlpStatus.predWno, mGpsBuffer.aidAlpStatus.predTow)).c_str(),
             TimeUtils::dateTimeToString(
-              TimeUtils::toTime(mGpsBuffer.aidAlpStatus.predWno,
+              TimeUtils::gpsToUtc(mGpsBuffer.aidAlpStatus.predWno,
                      mGpsBuffer.aidAlpStatus.predDur + mGpsBuffer.aidAlpStatus.predTow)).c_str());
       if (mGpsBuffer.aidAlpStatus.predWno != 0) {
         addStatisticsMessage(String("ALP Data valid from: ") +
                                TimeUtils::dateTimeToString(
-                                 TimeUtils::toTime(mGpsBuffer.aidAlpStatus.predWno, mGpsBuffer.aidAlpStatus.predTow)));
+                                 TimeUtils::gpsToUtc(mGpsBuffer.aidAlpStatus.predWno, mGpsBuffer.aidAlpStatus.predTow)));
         addStatisticsMessage(String("ALP Data valid to: ") +
                                TimeUtils::dateTimeToString(
-                               TimeUtils::toTime(mGpsBuffer.aidAlpStatus.predWno,
+                               TimeUtils::gpsToUtc(mGpsBuffer.aidAlpStatus.predWno,
                                       mGpsBuffer.aidAlpStatus.predDur + mGpsBuffer.aidAlpStatus.predTow)).c_str());
       }
     }
@@ -1909,15 +1909,16 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     mBbrRtcValid = (message.valid & 0x03) == 0x03;
   }
   prepareGpsData(message.iTow, mMessageStarted);
-  log_i("TIMEGPS: iTOW: %u, fTOW: %d, week %d, leapS: %d, valid: 0x%02x (%s%s%s), tAcc %uns, DATE: %s, delay %dms",
+  log_i("TIMEGPS: iTOW: %u, fTOW: %d, week %d, leapS: %d, valid: 0x%02x (%s%s%s), tAcc %uns, UTC: %s, delay %dms",
         message.iTow, message.fTow, message.week, message.leapS, message.valid,
         message.valid & 1 ? "TOW" : "",
         message.valid & 2 ? " WEEK" : "",
-        message.valid & 4 ? " UTC" : "",
+        message.valid & 4 ? " LEAPS" : "",
         message.tAcc,
-        TimeUtils::dateTimeToString(TimeUtils::toTime(message.week, message.iTow / 1000)).c_str(),
+        TimeUtils::dateTimeToString(TimeUtils::gpsToUtc(message.week, message.iTow / 1000)).c_str(),
         delayMs);
-  if (message.valid & 2) {
+  const bool weekValid = (message.valid & 2) && message.week >= 0;
+  if (weekValid) {
     if (mLastGpsWeek != message.week) {
       // debugging #294
       addStatisticsMessage(String("TIMEGPS gps week changed: ")
@@ -1926,7 +1927,7 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     mLastGpsWeek = message.week;
     mIncomingGpsRecord.setWeek(mLastGpsWeek);
   }
-  if ((message.valid & 0x03) != 0x03  // WEEK && TOW required
+  if (!weekValid || !(message.valid & 1)
       || delayMs >= 1000
       || message.tAcc >= (20 * 1000 * 1000 /* 20ms */)
       || (mLastTimeTimeSet != 0
@@ -1980,11 +1981,8 @@ void Gps::handleUbxAidIni(const GpsBuffer::AidIni &message) {
 void Gps::handleUbxAidHui(const GpsBuffer::AidHui &massage) const {
   if ((uint32_t) massage.flags & (uint32_t) GpsBuffer::AidHui::Flags::utc) {
     log_i("AID_HUI received Flags: %04x, Current Leap Seconds %d"
-          " Event: %s, Leap Seconds after Event: %d",
-          massage.flags, massage.utcLS,
-          TimeUtils::dateTimeToString(
-            TimeUtils::gpsDayToTime(massage.utcWNF, massage.utcDN)).c_str(),
-          massage.utcLSF);
+          " Event week: %d, day: %d, Leap Seconds after Event: %d",
+          massage.flags, massage.utcLS, massage.utcWNF, massage.utcDN, massage.utcLSF);
   }
 }
 
