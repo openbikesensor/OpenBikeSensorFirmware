@@ -191,6 +191,117 @@ void Gps::sendUbxDirect() {
   }
 }
 
+/* Marker we leave in the module (CFG-RINV) to detect if the config was
+ * written by this firmware version. CFG-RINV holds at most 30 bytes, longer
+ * markers (e.g. "openbikesensor.org/v0.23-RC1234") never matched before and
+ * the module got reconfigured on every boot.
+ */
+String Gps::configMarker() {
+  return (String("openbikesensor.org/") + OBSVersion).substring(0, RINV_MAX_DATA_LENGTH);
+}
+
+/* Compares the marker read from the module with ours. */
+void Gps::checkConfigMarker(const String &marker) {
+  addStatisticsMessage(String("RINV: ") + marker);
+  if (!marker.equals(configMarker())) {
+    log_i("GPS config from %s outdated - will trigger update.", marker.c_str());
+    mGpsNeedsConfigUpdate = true;
+  } else {
+    mGpsNeedsConfigUpdate = false;
+  }
+}
+
+static void appendCfgKey(uint8_t *buffer, size_t &pos, uint32_t keyId) {
+  for (int i = 0; i < 4; i++) {
+    buffer[pos++] = (uint8_t) (keyId >> (8 * i));
+  }
+}
+
+/* Size of the value of a configuration item, encoded in its key ID. */
+static size_t cfgValueSize(uint32_t keyId) {
+  switch ((keyId >> 28) & 0x07) {
+    case 0x01: // L, stored as U1
+    case 0x02: return 1;
+    case 0x03: return 2;
+    case 0x04: return 4;
+    case 0x05: return 8;
+    default: return 0;
+  }
+}
+
+/* UBX-CFG-RINV is no longer supported by newer CFG-VALSET modules
+ * (F10 with SPG 7.0x NAKs it), the same data is available as
+ * CFG-RINV-* configuration items. Written to RAM, configureGpsModule()
+ * persists it with the rest of the config.
+ */
+void Gps::writeConfigMarkerValset() {
+  const String marker = configMarker();
+  uint8_t payload[4 + 3 * (4 + 1) + 4 * (4 + 8)] = {0x00, UBX_CFG_LAYER::RAM, 0x00, 0x00};
+  size_t pos = 4;
+  appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_DUMP);
+  payload[pos++] = 1; // same as the flags of the UBX-CFG-RINV message
+  appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_BINARY);
+  payload[pos++] = 0;
+  appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_DATA_SIZE);
+  payload[pos++] = (uint8_t) marker.length();
+  for (uint32_t chunk = 0; chunk < 4; chunk++) {
+    appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_CHUNK0 + chunk);
+    for (uint32_t i = 0; i < 8; i++) {
+      const uint32_t index = chunk * 8 + i;
+      payload[pos++] = index < marker.length() ? (uint8_t) marker[index] : 0;
+    }
+  }
+  sendAndWaitForAck(UBX_MSG::CFG_VALSET, payload, pos);
+}
+
+/* Polls the CFG-RINV-* items from the current config (RAM layer), the
+ * response is handled in handleUbxCfgValget() and arrives before the ACK.
+ */
+void Gps::pollConfigMarkerValset() {
+  uint8_t payload[4 + 5 * 4] = {0x00, 0x00 /* RAM layer */, 0x00, 0x00};
+  size_t pos = 4;
+  appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_DATA_SIZE);
+  for (uint32_t chunk = 0; chunk < 4; chunk++) {
+    appendCfgKey(payload, pos, (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_CHUNK0 + chunk);
+  }
+  sendAndWaitForAck(UBX_MSG::CFG_VALGET, payload, pos);
+}
+
+/* UBX-CFG-VALGET response, we only poll the CFG-RINV-* items. */
+void Gps::handleUbxCfgValget() {
+  const uint8_t *data = &mGpsBuffer.u1Data[6];
+  const size_t length = mGpsPayloadLength;
+  if (length < 4) {
+    return;
+  }
+  char chunks[4 * 8 + 1] = {};
+  bool sizeFound = false;
+  size_t size = 0;
+  size_t pos = 4; // skip version, layer and position
+  while (pos + 4 <= length) {
+    const uint32_t keyId = data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16)
+                           | ((uint32_t) data[pos + 3] << 24);
+    pos += 4;
+    const size_t valueSize = cfgValueSize(keyId);
+    if (valueSize == 0 || pos + valueSize > length) {
+      break;
+    }
+    const uint32_t chunk0 = (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_CHUNK0;
+    if (keyId == (uint32_t) UBX_CFG_KEY_ID::CFG_RINV_DATA_SIZE) {
+      size = data[pos];
+      sizeFound = true;
+    } else if (keyId >= chunk0 && keyId < chunk0 + 4) {
+      memcpy(&chunks[(keyId - chunk0) * 8], &data[pos], 8);
+    }
+    pos += valueSize;
+  }
+  if (!sizeFound) {
+    return;
+  }
+  chunks[size < RINV_MAX_DATA_LENGTH ? size : RINV_MAX_DATA_LENGTH] = 0;
+  checkConfigMarker(String(chunks));
+}
+
 /* Resets the stored GPS config and stores our config! */
 void Gps::configureGpsModule() {
   // The CFG_CFG_CLR caused trouble on newer modules - connection settings get reset.
@@ -250,11 +361,14 @@ void Gps::configureGpsModule() {
   }
 
   // Leave our version in the GPS module, pollStatistics() compares it to
-  // decide if the config must be re-sent. Also on VALSET modules (M10),
-  // otherwise they get reconfigured on every boot. A NAK is harmless.
-  String inv = String("\x01openbikesensor.org/") + OBSVersion;
-  sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
-                    inv.length());
+  // decide if the config must be re-sent.
+  if (usesValset()) {
+    writeConfigMarkerValset();
+  } else {
+    String inv = String("\x01") + configMarker();
+    sendAndWaitForAck(UBX_MSG::CFG_RINV, reinterpret_cast<const uint8_t *>(inv.c_str()),
+                      inv.length());
+  }
 
   // Persist configuration
   const uint8_t UBX_CFG_CFG_SAVE_LEGACY[] = {
@@ -444,6 +558,11 @@ bool Gps::waitForRestart(const uint16_t timeoutMs) {
  * https://egnos-user-support.essp-sas.eu/egnos-system/realtime
  */
 void Gps::enableSbas() {// Enable SBAS subsystem!
+  if (usesValset()) {
+    // UBX-CFG-SBAS is not supported (NAK) here. SBAS is enabled by default
+    // (CFG-SIGNAL-SBAS_ENA) and searches all PRNs (CFG-SBAS-PRNSCANMASK).
+    return;
+  }
   const uint8_t UBX_CFG_SBAS[] = {
     0x01, // ON
     0x03, // Ranging | Correction | !integrity (like default)
@@ -495,9 +614,16 @@ void Gps::pollStatistics() {
   handle();
   sendUbx(UBX_MSG::NAV_STATUS);
   handle();
-  sendAndWaitForAck(UBX_MSG::CFG_NAV5);
-  handle();
-  sendAndWaitForAck(UBX_MSG::CFG_RINV);
+  if (!usesValset()) {
+    // not supported by CFG-VALSET modules (NAK)
+    sendAndWaitForAck(UBX_MSG::CFG_NAV5);
+    handle();
+  }
+  if (usesValset()) {
+    pollConfigMarkerValset();
+  } else {
+    sendAndWaitForAck(UBX_MSG::CFG_RINV);
+  }
   handle(40);
   if (is_neo6() && !mCfgRxmPollSent) {
     mCfgRxmPollSent = true;
@@ -1444,15 +1570,11 @@ void Gps::parseUbxMessage() {
       mGpsBuffer.u1Data[mGpsBufferBytePos - 2] = 0;
       log_v("CFG-RINV flags: %02x, Message %s",
             mGpsBuffer.cfgRinv.flags, &mGpsBuffer.cfgRinv.data);
-      String rinv = String(mGpsBuffer.cfgRinv.data);
-      addStatisticsMessage(String("RINV: ") + rinv);
-      if (!rinv.equals(String("openbikesensor.org/") + OBSVersion)) {
-        log_i("GPS config from %s outdated - will trigger update.", rinv.c_str());
-        mGpsNeedsConfigUpdate = true;
-      } else {
-        mGpsNeedsConfigUpdate = false;
-      }
+      checkConfigMarker(String(mGpsBuffer.cfgRinv.data));
     }
+      break;
+    case (uint16_t) UBX_MSG::CFG_VALGET:
+      handleUbxCfgValget();
       break;
     case (uint16_t) UBX_MSG::MON_VER: {
 // a bit a hack - but do not let the strings none zero terminated.
