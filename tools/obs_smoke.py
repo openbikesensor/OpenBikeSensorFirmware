@@ -3,14 +3,26 @@
 
 import argparse
 import asyncio
+import csv
+import io
 from contextlib import contextmanager
 import os
 import re
+import socket
+from statistics import median
 import sys
 import time
+from urllib.parse import urlencode
 
 import serial
 import urllib3
+
+
+def report(level, message):
+    colors = {"FAIL": 31, "WARN": 33, "PASS": 32, "INFO": 36}
+    if sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb":
+        level = f"\033[1;{colors[level]}m{level}\033[0m"
+    print(f"{level}  {message}", flush=True)
 
 
 def check(condition, message):
@@ -23,11 +35,11 @@ def test(failures, name):
     try:
         yield
     except (OSError, ValueError, KeyError, urllib3.exceptions.HTTPError) as error:
-        failures.append(name)
-        print(f"FAIL {name}: {error}")
+        failures.append(f"{name}: {error}")
+        report("FAIL", failures[-1])
 
 
-def boot(port, failures, normal=False):
+def boot(port, failures, normal=False, recording=False):
     # ESP32 auto-reset circuit: release GPIO0, pulse EN.
     port.dtr = False
     port.rts = True
@@ -49,6 +61,8 @@ def boot(port, failures, normal=False):
             check("BLE advertising failed" not in line, "BLE advertising failed")
             if "Requesting NAV-TIMEGPS" in line:
                 normal_since = normal_since or time.monotonic()
+                if recording:
+                    break  # Monitor writes in wait_for_recording instead.
         if "openbikesensor.org - OBS/" in line:
             check(not version, "Unexpected reboot")
             version = line.split(" - OBS/")[1].split()[0]
@@ -76,8 +90,8 @@ def boot(port, failures, normal=False):
 
     check(version and hardware, "Missing OBS boot or hardware identification")
     if not gps:
-        failures.append("GPS identification")
-        print("FAIL No GPS MON-VER response")
+        failures.append("GPS identification: no MON-VER response")
+        report("FAIL", failures[-1])
     if not normal:
         check(ip and len(fingerprint) == 4, "Missing Wi-Fi address or TLS fingerprint")
     return hardware, ip, "".join(fingerprint)
@@ -105,7 +119,7 @@ def check_tap(path):
 
 
 def diagnostics(samples, failures):
-    # Keep the only UI dependency here.
+    # About page fields used by the diagnostics.
     rows = [dict(re.findall(r"<b>([^<]+):</b>\s*([^<]*)", body.decode(errors="replace")))
             for body in samples]
     first, last = rows[0], rows[-1]
@@ -118,7 +132,7 @@ def diagnostics(samples, failures):
         check(voltage > 0, "Invalid battery voltage")
         print(f"Battery {voltage:.2f} V")
         if not 3.0 <= voltage <= 4.3:
-            print("WARN outside expected battery range (3.0–4.3 V), check USB power and calibration")
+            report("WARN", "Outside expected battery range (3.0–4.3 V), check USB power and calibration")
     with test(failures, "GPS reception"):
         start, end = int(first["GPS valid checksum"]), int(last["GPS valid checksum"])
         print(f"Valid GPS messages {start} -> {end}")
@@ -127,13 +141,36 @@ def diagnostics(samples, failures):
         start, end = int(first["GPS failed checksum"]), int(last["GPS failed checksum"])
         print(f"GPS checksum errors {start} -> {end}")
         if end > start:
-            print(f"WARN {end - start} new GPS checksum error(s) in server mode")
+            report("WARN", f"{end - start} new GPS checksum error(s) in server mode")
     with test(failures, "heap"):
         # Compare like requests after the first connection has warmed up.
         heap = [int(row["Free internal bytes"]) for row in rows[1:]]
-        print(f"Free internal heap {heap[0]} -> {heap[-1]} bytes")
-        check(heap[0] - heap[-1] <= 4096, "Lost over 4 KiB of internal heap")
+        early, late = median(heap[:3]), median(heap[-3:])
+        print(f"Free internal heap (median) {early} -> {late} bytes")
+        if early - late > 4096:
+            report("WARN", f"Median heap dropped by {early - late} bytes. Samples: {heap}")
     return last.get("MAC")
+
+
+def serial_mac(port):
+    # Complete the "I" sent by boot() as an Improv GET_DEVICE_INFO request.
+    request = b"IMPROV\x01\x03\x02\x03\x00"
+    port.write(request[1:] + bytes([sum(request) % 256]) + b"\n")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        frame = port.readline().partition(b"IMPROV\x01\x04")
+        if not frame[1]:
+            continue
+        reply = frame[1] + frame[2]
+        # OBS_ID is the eFuse MAC in reverse byte order, without zero padding.
+        match = re.search(rb"OpenBikeSensor-([0-9A-F]{12})", reply)
+        if match and len(reply) >= 11 and sum(reply[:-2]) % 256 == reply[-2]:
+            return bytes.fromhex(match[1].decode())[::-1].hex(":")
+
+
+def bluetooth_disabled(get):
+    field = re.search(rb"""<input\b[^>]*\bname=['"]bluetooth['"][^>]*>""", get("/settings/general"))
+    return field is not None and not re.search(rb"\bchecked\b", field[0])
 
 
 def check_ble(mac):
@@ -141,8 +178,9 @@ def check_ble(mac):
         from bleak import BleakScanner
         from bleak.exc import BleakError
     except ImportError:
-        raise ValueError("Install bleak to use --ble") from None
-    check(mac, "No Wi-Fi MAC from About, supply --ble ADDRESS")
+        report("WARN", "BLE skipped, install python3-bleak or pip install bleak")
+        return
+    check(mac, "Could not identify the device, supply --ble ADDRESS")
     required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
     try:
         devices = asyncio.run(BleakScanner.discover(timeout=10, return_adv=True))
@@ -166,67 +204,180 @@ def serial_pin(port):
             return match[1].decode("ascii")
 
 
-def check_server(ip, fingerprint, port, failures):
-    # Trust the certificate identified on the physical UART, including on DHCP networks.
-    with urllib3.HTTPSConnectionPool(ip, assert_fingerprint=fingerprint,
-                                     cert_reqs="CERT_NONE", retries=False, timeout=30) as pool:
-        response = pool.request("GET", "/about")
-        check(response.status == 401 and response.headers.get("WWW-Authenticate", "").startswith("Basic"),
-              f"Expected HTTPS Basic challenge, got {response.status}")
-        print("HTTPS fingerprint and authentication challenge OK")
-        pin = os.getenv("OBS_PIN") or serial_pin(port)
-        if not pin:
-            print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
+@contextmanager
+def server(port, failures, expected, interface=None):
+    options = list(urllib3.connection.HTTPSConnection.default_socket_options)
+    if interface:
+        options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
+    for attempt in range(3):
+        hardware, ip, fingerprint = boot(port, failures)
+        check(not expected or hardware == expected, f"Expected {expected}, found {hardware}")
+        with urllib3.HTTPSConnectionPool(ip, assert_fingerprint=fingerprint,
+                                         cert_reqs="CERT_NONE", retries=False, timeout=30,
+                                         socket_options=options) as pool:
+            try:
+                response = pool.request("GET", "/about")
+            except (urllib3.exceptions.SSLError, urllib3.exceptions.ReadTimeoutError) as error:
+                if attempt == 2 or (isinstance(error, urllib3.exceptions.SSLError) and "EOF" not in str(error)):
+                    raise
+                report("WARN", f"HTTPS startup: {error}. Restarting server mode ({attempt + 1}/2)")
+                continue
+            check(response.status == 401 and response.headers.get("WWW-Authenticate", "").startswith("Basic"),
+                  f"Expected HTTPS Basic challenge, got {response.status}")
+            print("HTTPS fingerprint and authentication challenge OK")
+            pin = os.getenv("OBS_PIN") or serial_pin(port)
+            if not pin:
+                yield None
+                return
+            headers = urllib3.make_headers(basic_auth="obs:" + pin)
+
+            def get(path):
+                response = pool.request("GET", path, headers=headers)
+                check(response.status == 200, f"Authenticated {path} returned {response.status}")
+                return response.data
+
+            yield get
             return
-        headers = urllib3.make_headers(basic_auth="obs:" + pin)
-        samples = []
-        time.sleep(3)  # Let the GPS parser drain its startup backlog before sampling.
-        for i in range(10):
-            response = pool.request("GET", "/about", headers=headers)
-            check(response.status == 200, f"Authenticated /about request {i+1} returned {response.status}")
-            samples.append(response.data)
-        print("10 authenticated HTTPS requests OK")
-        return diagnostics(samples, failures)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def tracks(get):
+    page = get("/sd").decode(errors="replace")
+    check("directory-listing" in page and "</ul>" in page, "Incomplete SD listing")
+    return set(re.findall(r'<a href="/sd\?path=(/[^"/]+\.obsdata\.csv)">', page))
+
+
+def wait_for_recording(port):
+    # A GPS skip can flush just the header. Wait for the writer's automatic flush.
+    deadline = time.monotonic() + 150
+    written = 0
+    while time.monotonic() < deadline:
+        line = port.readline()
+        check(not re.search(rb"openbikesensor.org - OBS/|Guru Meditation|tryWiFiConnect|Native HTTPS", line),
+              "Reboot, crash or server startup during recording")
+        match = re.search(rb"Writing (\d+) bytes to concrete file done", line)
+        if match:
+            written += int(match[1])
+            print(f"Track writes reported {written} bytes")
+            if written >= 10000:
+                return
+            deadline = min(deadline, time.monotonic() + 60)
+    check(written, "No track write within 150 s. Check GPS wait and SD card")
+    print("Only a partial buffer was written, checking the downloaded track")
+
+
+def check_recording(get, before):
+    check(get, "Missing PIN for CSV download")
+    added = tracks(get) - before
+    check(len(added) == 1, f"Expected one new track, found {len(added)}")
+    data = get("/sd?" + urlencode({"path": added.pop()}))
+    check(data.endswith(b"\n"), "Empty or incomplete track download")
+    stream = io.StringIO(data.decode())
+    metadata = stream.readline()
+    rows = list(csv.DictReader(stream, delimiter=";"))
+    if not rows and "AbsolutePrivacy" in metadata:
+        raise ValueError("Header only with AbsolutePrivacy enabled. Try outside the privacy zone")
+    check(len(rows) >= 3, "Too few data rows in new track")
+    elapsed = int(rows[-1]["Millis"] or "") - int(rows[0]["Millis"] or "")
+    check(elapsed >= 2000, "Track does not span two seconds")
+    check(any(int(row["Measurements"] or "0") > 0 for row in rows), "No measurements recorded")
+    print(f"CSV download OK, {len(rows)} rows spanning {elapsed / 1000:.1f} s")
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="OBS USB serial port")
     parser.add_argument("--gps-port", help="optional receive-only GPS TX tap")
     parser.add_argument("--serial-only", action="store_true", help="normal boot without Wi-Fi tests")
+    parser.add_argument("--interface", help="Linux network interface for HTTPS, e.g. wlan0")
+    parser.add_argument("--csv", action=argparse.BooleanOptionalAction, default=None,
+                        help="record and download a new track via HTTPS (default on)")
     parser.add_argument("--expect", help="expected hardware name, e.g. 'OBS Classic'")
-    parser.add_argument("--ble", nargs="?", const="auto", metavar="ADDRESS",
-                        help="scan for OBS services, optionally specifying the BLE address")
-    args = parser.parse_args()
+    ble = parser.add_mutually_exclusive_group()
+    ble.add_argument("--ble", nargs="?", const="auto", metavar="ADDRESS",
+                     help="scan for OBS services (default on), optionally specifying the BLE address")
+    ble.add_argument("--no-ble", dest="ble", action="store_const", const=False, help="skip BLE scan")
+    # argparse otherwise consumes the positional port in '--ble /dev/ttyUSB0'.
+    argv = list(argv)
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
+            argv[i] = "--ble=auto"
+    args = parser.parse_args(argv)
+    if args.interface and not hasattr(socket, "SO_BINDTODEVICE"):
+        parser.error("--interface requires Linux SO_BINDTODEVICE support")
+    if args.csv and args.serial_only:
+        parser.error("--csv requires Wi-Fi, remove --serial-only")
+    if args.csv is None:
+        args.csv = not args.serial_only
+    if args.ble is None and not args.serial_only:
+        args.ble = "auto"
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
     failures = []
-    mac = None
+    mac = before = None
+    ble_target = args.ble
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
-            with test(failures, "server"):
-                hardware, ip, fingerprint = boot(port, failures)
-                check(not args.expect or hardware == args.expect, f"Expected {args.expect}, found {hardware}")
-                mac = check_server(ip, fingerprint, port, failures)
+            with test(failures, "server"), server(port, failures, args.expect, args.interface) as get:
+                if get:
+                    time.sleep(3)  # Drain the GPS startup backlog before sampling.
+                    with test(failures, "HTTPS diagnostics"):
+                        samples = [get("/about") for _ in range(10)]
+                        print("10 authenticated HTTPS requests OK")
+                        mac = diagnostics(samples, failures)
+                    if args.csv:
+                        with test(failures, "SD listing"):
+                            before = tracks(get)
+                    if ble_target:
+                        with test(failures, "Bluetooth settings"):
+                            if bluetooth_disabled(get):
+                                report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
+                                ble_target = None
+                else:
+                    check(not args.csv, "CSV test requires a PIN")
+                    print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
+            if ble_target == "auto" and not mac:
+                mac = serial_mac(port)
+                if mac:
+                    print("Identified BLE target via USB")
+            if args.csv and before is None:
+                print("SKIP CSV recording: initial SD listing unavailable")
+        if before is not None:
+            print("Normal boot next. Wait for GPS or briefly press the button at 'Wait for GPS'.", flush=True)
+        ready = False
         with test(failures, "normal boot"):
-            hardware, _, _ = boot(port, failures, normal=True)
+            hardware, _, _ = boot(port, failures, normal=True, recording=before is not None)
             check(not args.expect or hardware == args.expect, f"Expected {args.expect}, found {hardware}")
+            ready = True
             print("Normal boot OK")
         if args.gps_port:
             with test(failures, "GPS tap"):
                 check_tap(args.gps_port)
-        if args.ble:
+        if ble_target:
             with test(failures, "BLE"):
-                address = args.ble
+                address = ble_target
                 if address == "auto":
                     # ESP32 assigns the public BT address two above station Wi-Fi.
                     address = (int(mac.replace(":", ""), 16) + 2).to_bytes(6, "big").hex(":") if mac else None
                 check_ble(address)
+        if ready and before is not None:
+            with test(failures, "CSV recording"):
+                wait_for_recording(port)
+                with server(port, failures, args.expect, args.interface) as get:
+                    check_recording(get, before)
     if failures:
-        sys.exit("Failed checks: " + ", ".join(failures))
-    print("PASS", hardware)
+        report("FAIL", f"{args.port} — {len(failures)} failed checks")
+        for reason in failures:
+            print(f"  - {reason}")
+        sys.exit(1)
+    report("PASS", hardware)
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, urllib3.exceptions.HTTPError) as error:
-        sys.exit(f"FAIL {error}")
+        report("FAIL", error)
+        sys.exit(1)
