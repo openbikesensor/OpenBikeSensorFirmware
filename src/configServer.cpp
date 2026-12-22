@@ -50,13 +50,13 @@
 #include <type_traits>
 
 #include <esp_https_server.h>
+#include <lwip/sockets.h>
 #include <esp_chip_info.h>
 #include <esp_event.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
 #include "utils/httpsSpiffsStorage.h"
-#include "utils/httpsRecordBuffers.h"
 #include "utils/httpsValidity.h"
 
 using obshttp::Request;
@@ -80,6 +80,18 @@ static CertificateAction pendingAction;
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
+static constexpr auto internalHeap = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+static size_t listenerFreeBytes;
+// One socket, owned by the HTTPS server task. Reset on each TLS handshake.
+static constexpr unsigned maxHttpsRequests = 4;
+static unsigned httpsRequests;
+static size_t tlsFreeBytes;
+static void sampleTlsHeap(esp_https_server_user_cb_arg_t *event) {
+  if (event->user_cb_state == HTTPD_SSL_USER_CB_SESS_CREATE) {
+    httpsRequests = 0;
+    tlsFreeBytes = heap_caps_get_free_size(internalHeap);
+  }
+}
 struct FirmwareDownload {
   String url;
   bool unsafe;
@@ -858,10 +870,9 @@ static void createImprovServer() {
 #if CONFIG_ESP_HTTPS_SERVER_EVENTS
 static void logHttpsError(void *, esp_event_base_t, int32_t, void *eventData) {
   const auto &error = *static_cast<const esp_https_server_last_error_t *>(eventData);
-  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
   log_w("HTTPS TLS error: %s (%d), TLS code %d, free internal heap %u bytes, largest block %u bytes",
         esp_err_to_name(error.last_error), int(error.last_error), error.esp_tls_error_code,
-        unsigned(heap_caps_get_free_size(internal)), unsigned(heap_caps_get_largest_free_block(internal)));
+        unsigned(heap_caps_get_free_size(internalHeap)), unsigned(heap_caps_get_largest_free_block(internalHeap)));
 }
 #endif
 
@@ -1136,9 +1147,13 @@ static void handleAbout(Request *req, Response *res) {
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));
-  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internal))));
-  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internal))));
+  if (req->isOnListener(secureServer)) {
+    res->print(keyValue("Listener free internal bytes", String(listenerFreeBytes)));
+    res->print(keyValue("TLS session free internal bytes", String(tlsFreeBytes)));
+    res->print(keyValue("Minimum internal bytes since boot", String(heap_caps_get_minimum_free_size(internalHeap))));
+  }
+  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internalHeap))));
+  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internalHeap))));
   res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
   String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
   chipId.toUpperCase();
@@ -2410,7 +2425,7 @@ bool matches(const char *uri, size_t pathLength, const char *path) {
   return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
-esp_err_t dispatch(httpd_req_t *request) {
+esp_err_t dispatch(httpd_req_t *request, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
       !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
@@ -2419,7 +2434,6 @@ esp_err_t dispatch(httpd_req_t *request) {
   const char *uri = request->uri;
   const size_t pathLength = strcspn(uri, "?");
   res.setHeader("Server", String("OBS/") + OBSVersion);
-  if (request->handle == secureServer) res.setHeader("Connection", "close");
   if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
     if (request->method == HTTP_GET && matches(uri, pathLength, "/cert")) {
       handleDownloadCert(&req, &res);
@@ -2432,7 +2446,20 @@ esp_err_t dispatch(httpd_req_t *request) {
   }
 
   // Check access before resolving a route or reading a potentially large body.
-  if (!checkHttpPin(req.basicPassword())) {
+  const bool authenticated = checkHttpPin(req.basicPassword());
+  if (request->handle == secureServer) {
+    ++httpsRequests;
+    reuse = authenticated && request->method == HTTP_GET && request->content_len == 0 &&
+            httpsRequests < maxHttpsRequests;
+    if (reuse && httpd_req_get_hdr_value_len(request, "Connection")) {
+      String connection = req.header("Connection");
+      connection.trim();
+      // Be conservative for unknown tokens, mixed lists and allocation failures.
+      reuse = connection.equalsIgnoreCase("keep-alive");
+    }
+    res.setHeader("Connection", reuse ? "keep-alive" : "close");
+  }
+  if (!authenticated) {
     res.setStatusCode(401);
     res.setHeader("Content-Type", "text/plain");
     res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
@@ -2458,17 +2485,32 @@ esp_err_t dispatch(httpd_req_t *request) {
   return res.finalize();
 }
 
+esp_err_t servePlain(httpd_req_t *request) {
+  bool reuse = false;
+  return dispatch(request, reuse);
+}
+
 esp_err_t serveHttps(httpd_req_t *request) {
   const int socket = httpd_req_to_sockfd(request);
-  const esp_err_t result = dispatch(request);
+  bool reuse = false;
+  const esp_err_t result = dispatch(request, reuse);
   if (result != ESP_OK) return result;
-  // Release the TLS buffers after the last chunk, even for keep-alive clients.
+  if (reuse) {
+    // IDF waits indefinitely for readable sockets between requests. Bound
+    // that wait here, after dispatch has released serverStateMutex. Leave
+    // all reads (including TLS shutdown) to the native HTTPS transport.
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(socket, &readable);
+    timeval idle{0, 300000};
+    if (select(socket + 1, &readable, nullptr, nullptr, &idle) > 0) return ESP_OK;
+  }
   return httpd_sess_trigger_close(request->handle, socket);
 }
 
 esp_err_t registerRoutes(httpd_handle_t listener) {
   for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
-    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : dispatch, nullptr};
+    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : servePlain, nullptr};
     esp_err_t result = httpd_register_uri_handler(listener, &handler);
     if (result != ESP_OK) return result;
   }
@@ -2494,7 +2536,6 @@ static void stopListeners() {
   if (secureServer) httpd_ssl_stop(secureServer);
   plainServer = nullptr;
   secureServer = nullptr;
-  releaseHttpsRecordBuffers();
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
   nativeCertLength = 0;
   activeFingerprint.clear();
@@ -2511,7 +2552,7 @@ void processFirmwareDownload() {
     nativeHttpsReady = false;
   }
   // Stop from the Arduino loop, where no HTTP request owns this task.
-  // Reclaim the server TLS buffers and prevent new handshakes during the download.
+  // Reclaim server memory and prevent new handshakes during the download.
   stopListeners();
   obsDisplay->showTextOnGrid(0, 3, "Downloading...");
   log_i("Firmware download started, free heap %u, largest internal block %u",
@@ -2625,7 +2666,7 @@ static void createNativeHttpsServer() {
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
-  // A second pair of 16 KiB TLS record buffers can exhaust internal RAM.
+  config.user_cb = sampleTlsHeap;
   // Queue concurrent connections in the TCP backlog until this response ends.
   config.httpd.max_open_sockets = 1;
   config.httpd.lru_purge_enable = false;
@@ -2640,16 +2681,13 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
-  if (!reserveHttpsRecordBuffers()) {
-    nativeHttpsError("TLS memory low");
-    return;
-  }
   esp_err_t result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
   if (result == ESP_OK) {
     std::lock_guard<std::mutex> lock(serverStateMutex);
     result = registerRoutes(secureServer);
     if (result == ESP_OK) result = registerRoutes(plainServer);
+    listenerFreeBytes = heap_caps_get_free_size(internalHeap);
     nativeHttpsReady = result == ESP_OK;
   }
   if (result != ESP_OK) {

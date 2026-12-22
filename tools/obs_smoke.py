@@ -5,13 +5,15 @@ import argparse
 import asyncio
 import csv
 import io
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing, contextmanager
 import os
 import re
 import socket
 import struct
 from statistics import median
 import sys
+from threading import Barrier
 import time
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID
@@ -142,10 +144,73 @@ class CertificateCheck:
             check(key.startswith(self.expected + " "), f"Expected {self.expected} certificate, got {key}")
 
 
+def about_fields(body):
+    return dict(re.findall(r"<b>([^<]+):</b>\s*([^<]*)", body.decode(errors="replace")))
+
+
+def tls_memory(rows):
+    if all("Listener free internal bytes" not in row for row in rows):
+        report("WARN", "Firmware lacks TLS heap samples")
+        return
+    baseline = int(rows[0]["Listener free internal bytes"])
+    check(all(int(row["Listener free internal bytes"]) == baseline for row in rows),
+          "Listener heap baseline changed during sampling")
+    free = [int(row["TLS session free internal bytes"]) for row in rows]
+    check(baseline > 0 and min(free) > 0, "Missing TLS heap measurement")
+    largest = min(int(row["Largest internal block"]) for row in rows)
+    low = min(int(row["Minimum internal bytes since boot"]) for row in rows)
+    print(f"Internal heap (bytes): listener {baseline}, TLS session free {min(free)}–{max(free)}, "
+          f"estimated median cost {baseline - median(free):g}, "
+          f"largest contiguous block (worst sample) {largest}, minimum since boot {low}")
+    if low < 4096:
+        report("WARN", f"Internal heap low-water mark since boot below 4 KiB ({low} bytes)")
+
+
+def concurrent_https(get, count, failures):
+    # The shared urllib3 pool is non-blocking, so each worker can open its own socket.
+    ready = Barrier(count)
+
+    def request():
+        ready.wait()
+        started = time.monotonic()
+        row = about_fields(get("/about"))
+        elapsed = time.monotonic() - started
+        check("Free internal bytes" in row, "Incomplete About response")
+        return elapsed, row
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=count) as workers:
+        pending = [workers.submit(request) for _ in range(count)]
+        for index, future in enumerate(as_completed(pending), 1):
+            with test(failures, f"Concurrent HTTPS {index}/{count}"):
+                elapsed, row = future.result()
+                details = ""
+                if "TLS session free internal bytes" in row:
+                    details = (f", TLS free {row['TLS session free internal bytes']}, "
+                               f"largest block {row['Largest internal block']}, "
+                               f"minimum {row['Minimum internal bytes since boot']} bytes")
+                print(f"Concurrent HTTPS {index}/{count} completed in {elapsed:.3f}s{details}")
+                rows.append(row)
+    # Always check recovery, even when a queued handshake failed.
+    with test(failures, "HTTPS after burst"):
+        row = about_fields(get("/about"))
+        check("Free internal bytes" in row, "Incomplete About response")
+        print(f"HTTPS after burst OK, {row['Free internal bytes']} internal bytes free")
+        tls_memory(rows + [row])
+
+
+def check_voltage(row):
+    voltage = float(row["Battery voltage"].rstrip("V"))
+    check(voltage > 0, "Invalid battery voltage")
+    print(f"Battery {voltage:.2f} V")
+    # A USB-powered Classic can report the supply voltage.
+    upper = 5.25 if row.get("Hardware", "").strip() == "OBS Classic" else 4.3
+    if not 3.0 <= voltage <= upper:
+        report("WARN", f"Outside expected range (3.0–{upper} V), check USB power and calibration")
+
+
 def diagnostics(samples, failures, certificate):
-    # About page fields used by the diagnostics.
-    rows = [dict(re.findall(r"<b>([^<]+):</b>\s*([^<]*)", body.decode(errors="replace")))
-            for body in samples]
+    rows = [about_fields(body) for body in samples]
     first, last = rows[0], rows[-1]
     with test(failures, "HTTPS certificate"):
         certificate.check_about(last)
@@ -154,11 +219,7 @@ def diagnostics(samples, failures, certificate):
         check(card in ("MMC", "SD", "SDHC"), "SD card missing or unknown")
         print("SD", card)
     with test(failures, "battery"):
-        voltage = float(last["Battery voltage"].rstrip("V"))
-        check(voltage > 0, "Invalid battery voltage")
-        print(f"Battery {voltage:.2f} V")
-        if not 3.0 <= voltage <= 4.3:
-            report("WARN", "Outside expected battery range (3.0–4.3 V), check USB power and calibration")
+        check_voltage(last)
     with test(failures, "GPS reception"):
         start, end = int(first["GPS valid checksum"]), int(last["GPS valid checksum"])
         print(f"Valid GPS messages {start} -> {end}")
@@ -168,6 +229,8 @@ def diagnostics(samples, failures, certificate):
         print(f"GPS checksum errors {start} -> {end}")
         if end > start:
             report("WARN", f"{end - start} new GPS checksum error(s) in server mode")
+    with test(failures, "TLS heap"):
+        tls_memory(rows)
     with test(failures, "heap"):
         # Compare like requests after the first connection has warmed up.
         heap = [int(row["Free internal bytes"]) for row in rows[1:]]
@@ -381,8 +444,50 @@ def timed_challenge(pool):
         print("HTTPS challenge", ", ".join(details))
 
 
+def check_reuse(pool, headers, competitor):
+    """Count real TLS handshakes, including reconnects on the same urllib3 object."""
+    connections = []
+
+    class CountedConnection(urllib3.connection.HTTPSConnection):
+        def connect(self):
+            super().connect()
+            connections.append(self.sock)
+
+    pool.ConnectionCls = CountedConnection
+
+    def request(expected="keep-alive", auth=True):
+        started = time.monotonic()
+        response = pool.request("GET", "/about", headers=headers if auth else {})
+        elapsed = time.monotonic() - started
+        check(response.status == (200 if auth else 401), f"Unexpected HTTPS status {response.status}")
+        check(response.headers.get("Connection", "").lower() == expected,
+              f"Request expected Connection: {expected}, got {response.headers.get('Connection')}")
+        if auth:
+            check("Free internal bytes" in about_fields(response.data), "Incomplete About response")
+        return elapsed
+
+    times = [request() for _ in range(3)]
+    times.append(request("close"))
+    check(len(connections) == 1, f"Four requests used {len(connections)} TLS handshakes")
+    print("Four About requests on one TLS session (s):", ", ".join(f"{t:.3f}" for t in times))
+
+    request()
+    request("close", auth=False)
+    check(len(connections) == 2, "Authentication challenge did not use the same session")
+    print("Reused session still requires credentials")
+
+    request()
+    idle = connections[-1]
+    check(idle.fileno() >= 0, "Session closed before idle test")
+    elapsed = competitor()
+    check(elapsed < 3, f"Second client's TLS handshake took {elapsed:.3f}s")
+    idle.settimeout(1)
+    check(idle.recv(1) == b"", "Idle session still sending data")
+    print(f"Idle session released, second client connected in {elapsed:.3f}s")
+
+
 @contextmanager
-def server(port, failures, expected, certificate, interface=None):
+def server(port, failures, expected, certificate, interface=None, reuse=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
@@ -409,9 +514,26 @@ def server(port, failures, expected, certificate, interface=None):
                 return
             headers = urllib3.make_headers(basic_auth="obs:" + pin)
 
+            if reuse:
+                def competitor():
+                    with closing(urllib3.connection.HTTPSConnection(
+                            ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",
+                            timeout=5, socket_options=options)) as client:
+                        started = time.monotonic()
+                        client.connect()
+                        return time.monotonic() - started
+
+                with test(failures, "HTTPS reuse"), urllib3.HTTPSConnectionPool(
+                        ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",
+                        retries=False, timeout=30, socket_options=options) as persistent:
+                    check_reuse(persistent, headers, competitor)
+
+            # Keep the original heap samples and concurrent clients independent.
             def get(path):
-                response = pool.request("GET", path, headers=headers)
+                response = pool.request("GET", path, headers={**headers, "Connection": "close"})
                 check(response.status == 200, f"Authenticated {path} returned {response.status}")
+                check(response.headers.get("Connection", "").lower() == "close",
+                      f"Server ignored Connection: close on {path}")
                 return response.data
 
             yield get
@@ -520,6 +642,10 @@ def parse_args(argv):
     parser.add_argument("--serial-only", action="store_true", help="normal boot without Wi-Fi tests")
     parser.add_argument("--button", action="store_true",
                         help="wait up to 60 s for a pass via BLE or USB and check confirmation if recording")
+    parser.add_argument("--https-reuse", action="store_true",
+                        help="verify bounded HTTPS reuse, authentication and idle eviction")
+    parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
+                        help="simultaneous authenticated About requests (default 2, 0 to skip)")
     parser.add_argument("--interface", help="Linux network interface for HTTPS, e.g. wlan0")
     parser.add_argument("--csv", action=argparse.BooleanOptionalAction, default=None,
                         help="record and download a new track via HTTPS (default on)")
@@ -536,6 +662,8 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.serial_only and args.https_reuse:
+        parser.error("--https-reuse requires HTTPS")
     if args.serial_only and args.expect_cert:
         parser.error("--expect-cert requires HTTPS")
     if args.serial_only and args.ble == "auto":
@@ -559,13 +687,15 @@ def main():
     certificate = CertificateCheck(args.expect_cert)
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
-            with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface) as get:
+            with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface, args.https_reuse) as get:
                 if get:
                     time.sleep(3)  # Drain the GPS startup backlog before sampling.
                     with test(failures, "HTTPS diagnostics"):
                         samples = [get("/about") for _ in range(10)]
                         print("10 authenticated HTTPS requests OK")
                         mac = diagnostics(samples, failures, certificate)
+                    if args.https_burst:
+                        concurrent_https(get, args.https_burst, failures)
                     if args.csv:
                         with test(failures, "SD listing"):
                             before = tracks(get)
@@ -575,6 +705,7 @@ def main():
                                 ble_target = None
                                 report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
                 else:
+                    check(not args.https_reuse, "--https-reuse requires a PIN")
                     check(not args.expect_cert, "--expect-cert requires a PIN for About")
                     check(not args.csv, "CSV test requires a PIN")
                     print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
@@ -615,6 +746,11 @@ def main():
                     if args.button and not usb_button and event is None:
                         report("INFO", "Skipping CSV confirmation because the BLE button check failed")
                     check_recording(get, before, ble_metadata, usb_button or event is not None)
+                    with test(failures, "HTTPS reconnect after CSV download"):
+                        row = about_fields(get("/about"))
+                        check("Free internal bytes" in row, "Incomplete About response")
+                        print("HTTPS reconnect after CSV download OK")
+                        tls_memory([row])
     if failures:
         report("FAIL", f"{args.port} — {len(failures)} failed checks")
         for reason in failures:

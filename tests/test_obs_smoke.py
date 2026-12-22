@@ -1,15 +1,102 @@
-"""Check OBS and Heart Rate notification pairing without Bluetooth hardware."""
+"""Exercise the OBS smoke checks without device hardware."""
 import asyncio
 import io
 from pathlib import Path
 from unittest.mock import Mock, patch
+from threading import Barrier, get_ident
 import struct
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from obs_smoke import (CertificateCheck, check_measurements, check_recording, parse_args, wait_for_button,
-                       wait_for_recording, wait_for_usb_button)
+from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_reuse, check_voltage,
+                       concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
+                       wait_for_usb_button)
+
+
+class HttpsTests(unittest.TestCase):
+    def test_reuse_requires_one_handshake_and_fresh_auth(self):
+        class FakeConnection:
+            def connect(self):
+                self.sock = Mock()
+                self.sock.fileno.return_value = 3
+                self.sock.recv.return_value = b""
+
+        class Pool:
+            calls = 0
+            reconnect = False
+            accept_missing = False
+
+            def request(self, method, path, headers):
+                self.calls += 1
+                if self.calls in (1, 5, 7) or self.reconnect:
+                    self.ConnectionCls().connect()
+                connection = "close" if self.calls in (4, 6) else "keep-alive"
+                return Mock(status=200 if headers or self.accept_missing else 401,
+                            headers={"Connection": connection},
+                            data=b"<b>Free internal bytes:</b> 44000<")
+
+        with patch("obs_smoke.urllib3.connection.HTTPSConnection", FakeConnection), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            headers = {"Authorization": "test"}
+            check_reuse(Pool(), headers, lambda: 0.9)
+            pool = Pool()
+            pool.reconnect = True
+            with self.assertRaisesRegex(ValueError, "4 TLS handshakes"):
+                check_reuse(pool, headers, lambda: 0.9)
+            pool = Pool()
+            pool.accept_missing = True
+            with self.assertRaisesRegex(ValueError, "Unexpected HTTPS status"):
+                check_reuse(pool, headers, lambda: 0.9)
+            with self.assertRaisesRegex(ValueError, "Second client"):
+                check_reuse(Pool(), headers, lambda: 4)
+
+    def test_usb_voltage(self):
+        for hardware, voltage, warn in [("OBS Classic", "4.78V", False),
+                                        ("OBS Classic", "5.4V", True),
+                                        ("OBS Classic", "2.9V", True),
+                                        ("OBS Pro v2.1", "4.78V", True),
+                                        ("OBS Pro v2.1", "4.12V", False)]:
+            with self.subTest(hardware=hardware, voltage=voltage), patch("obs_smoke.report") as report:
+                check_voltage({"Hardware": hardware, "Battery voltage": voltage})
+                self.assertEqual(report.called, warn)
+
+    def test_heap_delta(self):
+        rows = [{"Listener free internal bytes": "90000", "TLS session free internal bytes": free,
+                 "Largest internal block": "22000", "Minimum internal bytes since boot": "19000"}
+                for free in ("50000", "48000")]
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            tls_memory(rows)
+        self.assertIn("estimated median cost 41000", output.getvalue())
+        rows[1]["Minimum internal bytes since boot"] = "1420"
+        with patch("obs_smoke.report") as report, patch("sys.stdout", new_callable=io.StringIO):
+            tls_memory(rows)
+        report.assert_called_once_with("WARN", "Internal heap low-water mark since boot below 4 KiB (1420 bytes)")
+        rows[0]["TLS session free internal bytes"] = "0"
+        with self.assertRaisesRegex(ValueError, "Missing TLS"):
+            tls_memory(rows)
+
+    def test_burst_and_recovery(self):
+        self.assertEqual(parse_args(["port"]).https_burst, 2)
+        self.assertEqual(parse_args(["port", "--https-burst", "0"]).https_burst, 0)
+        main = get_ident()
+        overlap = Barrier(2, timeout=3)
+        recovered = []
+
+        def get(path):
+            self.assertEqual(path, "/about")
+            if get_ident() == main:
+                recovered.append(True)
+            elif overlap.wait() == 0:
+                raise TimeoutError("queued handshake")
+            return b"<b>Free internal bytes:</b> 44000<"
+
+        failures = []
+        with patch("sys.stdout", new_callable=io.StringIO):
+            concurrent_https(get, 2, failures)
+        self.assertEqual(recovered, [True])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("queued handshake", failures[0])
 
 
 class CertificateTests(unittest.TestCase):
