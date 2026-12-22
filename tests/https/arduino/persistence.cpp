@@ -8,7 +8,7 @@
 #endif
 #include "esp_spiffs.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/sha256.h"
+#include "mbedtls/md.h"
 #include "nvs_flash.h"
 
 #include "httpsSpiffsStorage.h"
@@ -64,7 +64,8 @@ bool checkIdentity(HttpsSpiffsStorage &storage, HttpsIdentityBuffers &identity,
     return false;
   }
   uint8_t fingerprint[32];
-  if (mbedtls_sha256_ret(cert, identity.certLength, fingerprint, 0) != 0) {
+  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                 cert, identity.certLength, fingerprint) != 0) {
     std::printf("obs_tls: certificate digest failed\n");
     return false;
   }

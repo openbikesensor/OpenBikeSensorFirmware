@@ -8,11 +8,11 @@
 #include "sdkconfig.h"
 #include "handshake.h"
 
-#if ESP_IDF_VERSION_MAJOR >= 6 && (CONFIG_ESP32_REV_MIN_FULL != 100 || defined(CONFIG_SPIRAM))
+#if !defined(OBS_ARDUINO_HTTPS_PROBE) && ESP_IDF_VERSION_MAJOR >= 6 && (CONFIG_ESP32_REV_MIN_FULL != 100 || defined(CONFIG_SPIRAM))
 #error "The HTTPS test app requires ESP32 minimum revision v1.0 and disabled PSRAM"
 #endif
 
-#if ESP_IDF_VERSION_MAJOR < 6
+#if defined(OBS_ARDUINO_HTTPS_PROBE) || ESP_IDF_VERSION_MAJOR < 6
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -22,7 +22,7 @@
 void run_persistence_test(void);
 #endif
 
-#if ESP_IDF_VERSION_MAJOR < 6
+#if defined(OBS_ARDUINO_HTTPS_PROBE) || ESP_IDF_VERSION_MAJOR < 6
 static void probe_task(void *arg)
 {
     (void)arg;
@@ -45,7 +45,7 @@ void app_main(void)
     const unsigned revision = chip.full_revision;
 #endif
     // Print probe results even on SDKs compiled with error-only logging.
-#if ESP_IDF_VERSION_MAJOR >= 6
+#if !defined(OBS_ARDUINO_HTTPS_PROBE) && ESP_IDF_VERSION_MAJOR >= 6
     printf("obs_https_test: ESP-IDF %s, ESP32 revision v%u.%u, PSRAM disabled\n",
            esp_get_idf_version(), revision / 100U, revision % 100U);
 #else
@@ -67,7 +67,7 @@ void app_main(void)
         ESP_LOGE("obs_https_test", "Expected running and configured OBS ota_0");
         return;
     }
-#if ESP_IDF_VERSION_MAJOR >= 6
+#if !defined(OBS_ARDUINO_HTTPS_PROBE) && ESP_IDF_VERSION_MAJOR >= 6
     run_handshake_test();
 #else
     // Let each probe decide whether to initialize NVS. Use the same crypto

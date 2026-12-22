@@ -4,7 +4,7 @@
 
 The production `obs` build now uses Arduino-ESP32 4.0.0 and ESP-IDF 6.1.1. The port uses Arduino 4's BLE API with the existing service UUIDs and payload formats. The Bluetooth device name is sent in the scan response so both service UUIDs and the preferred connection interval fit in the primary advertisement.
 
-The production build, partition layout, local flash ZIP payloads, native HTTPS tests and simulated application-only upload tests passed. The OTA images still use the released 4 MB layout. The application-only Arduino handshake probe uses the legacy SDK for its known Pro bootloader and its RAM-only test setup. The Arduino 4 prebuilt SDK enables PHY calibration storage and PSRAM support, so it cannot satisfy that probe's build-time requirements.
+The production build, partition layout, local flash ZIP payloads, native HTTPS tests and simulated application-only upload tests passed. The OTA images still use the released 4 MB layout. The Arduino HTTPS probes now build on Arduino 4. The Wi-Fi probes check that default NVS is uninitialized before starting the radio so the prebuilt SDK cannot save PHY calibration data there. The upload simulator designates one of its real ESP32 images as the known bootloader to test both digest matches and mismatches.
 
 Classic and Pro still need on-device verification of boot, GPS and battery readings, Bluetooth advertising and subscriptions, HTTPS, and the complete Flash App update and reboot. The remote CI and SonarCloud run also remain to be checked.
 

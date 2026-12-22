@@ -163,51 +163,55 @@ static const char* const xhrUpload =
   "hide(document.getElementById('prgbar'));"
   "hide(document.getElementById('prg'));"
   ""
-  "var fileName = '';"
-  "document.getElementById('file').addEventListener('change', function(e){"
-  "fileNameParts = e.target.value.split('\\\\');"
-  "fileName = fileNameParts[fileNameParts.length-1];"
-  "console.log(fileName);"
-  "document.getElementById('file-input').innerHTML = fileName;"
-  "});"
-  ""
   "const form = document.getElementById('upload-form');"
+  "const fileInput = document.getElementById('file');"
+  "const fileLabel = document.getElementById('file-input');"
+  "const button = document.getElementById('btn');"
+  "const status = document.getElementById('prg');"
+  "fileInput.addEventListener('change', function() {"
+  "fileLabel.textContent = fileInput.files.length ? fileInput.files[0].name : 'Choose file...';"
+  "});"
   "form.addEventListener('submit', function(e){"
   "e.preventDefault();"
-  "if (fileName == '') { alert('No file chosen'); return; }"
-  "console.log('Start upload...');"
+  "if (!fileInput.files.length) { alert('No file chosen'); return; }"
   ""
-  "var data = new FormData(form);"
-  "console.log(data);"
-  //https://developer.mozilla.org/en-US/docs/Web/API/FormData/values
-  "for (var v of data.values()) { console.log(v); }"
-  ""
-  "hide(document.getElementById('file-input'));"
-  "hide(document.getElementById('btn'));"
+  "hide(fileLabel);"
+  "hide(button);"
   "show(document.getElementById('prgbar'));"
-  "show(document.getElementById('prg'));"
+  "show(status);"
+  "const bar = document.getElementById('bar');"
+  "bar.style.width = '0%';"
+  "status.textContent = 'Uploading file...';"
   ""
-  "var xhr = new XMLHttpRequest();"
+  "const xhr = new XMLHttpRequest();"
   "xhr.open(form.method, form.action, true);"
-  "xhr.onreadystatechange = function(s) {"
-  "console.log(xhr.responseText);"
-  "if (xhr.readyState == 4 && xhr.status == 200) {"
-  "document.getElementById('prg').innerHTML = xhr.responseText;"
-  "} else if (xhr.readyState == 4 && xhr.status == 500) {"
-  "document.getElementById('prg').innerHTML = 'Upload error:' + xhr.responseText;"
-  "} else {"
-  "document.getElementById('prg').innerHTML = 'Unknown error';"
+  "function failed(message) {"
+  "status.textContent = message;"
+  "show(fileLabel);"
+  "show(button);"
   "}"
+  "xhr.onload = function() {"
+  "if (xhr.status === 200) status.textContent = xhr.responseText;"
+  "else failed('Upload failed (HTTP ' + xhr.status + '): ' + xhr.responseText);"
   "};"
+  "let uploaded = false;"
+  "xhr.onerror = function() {"
+  "failed(uploaded ? 'Connection lost while waiting for the result. Check the sensor before retrying.'"
+  " : 'Connection lost during upload. Reconnect to the sensor and try again.');"
+  "};"
+  "xhr.upload.addEventListener('load', function() {"
+  "uploaded = true;"
+  "bar.style.width = '100%';"
+  "status.textContent = 'File sent. Waiting for the sensor to process it...';"
+  "});"
   "xhr.upload.addEventListener('progress', function(evt) {"
   "if (evt.lengthComputable) {"
-  "var per = Math.round((evt.loaded * 100) / evt.total);"
-  "if(per == 100) document.getElementById('prg').innerHTML = 'Updating...';"
-  "else document.getElementById('prg').innerHTML = 'Upload progress: ' + per + '%';"
-  "document.getElementById('bar').style.width = per + '%';"
+  "const percent = Math.floor((evt.loaded * 100) / evt.total);"
+  "status.textContent = 'Upload progress: ' + percent + '%';"
+  "bar.style.width = percent + '%';"
   "}"
   "}, false);"
-  "xhr.send( data );"
+  "xhr.send(new FormData(form));"
   "});"
   ""
   "</script>";
@@ -2320,11 +2324,17 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   File file = SD.open(stagedFirmware, FILE_WRITE);
   size_t written = 0;
+  bool sdWriteFailed = false;
   bool received = false;
+  log_i("Receiving firmware file for SD staging");
   if (file) {
     received = req->upload([&](const uint8_t *data, size_t count) {
-      if (file.write(data, count) != count) return false;
-      written += count;
+      const size_t stored = file.write(data, count);
+      written += stored;
+      if (stored != count) {
+        sdWriteFailed = true;
+        return false;
+      }
       if (written / 16384 != (written - count) / 16384) {
         obsDisplay->drawWaitBar(4, written / 16384);
       }
@@ -2333,15 +2343,21 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   file.close();
   obsDisplay->clearProgressBar(4);
+  if (received && written) {
+    log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
+  }
   const String error = activateSdFirmware(received && written);
   if (error.isEmpty()) {
-    sendHtml(res, "Upload ok, will reboot!");
+    log_i("Firmware validated. Rebooting into the Flash App.");
+    sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
     res->finalize();
     delay(1000);
     ESP.restart();
   } else {
+    const String message = sdWriteFailed ? String("SD write failed.") : error;
+    log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
     res->setStatusCode(500);
-    res->print(error);
+    sendPlainText(res, message);
   }
 }
 
