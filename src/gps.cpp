@@ -1537,6 +1537,20 @@ void Gps::checkForCharThatCausesMessageReset(uint8_t data) {
   }
 }
 
+void Gps::logFixFlags(const char *source, uint8_t flags) {
+  const uint8_t bits = flags & (GpsRecord::FIX_OK | GpsRecord::DIFF_SOLN);
+  if (bits == mLastFixBits) {
+    return;
+  }
+  mLastFixBits = bits;
+  // Include iTOW so the statistics queue preserves repeated transitions.
+  char message[80];
+  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%u",
+           source, flags, (bits & GpsRecord::FIX_OK) != 0,
+           (bits & GpsRecord::DIFF_SOLN) != 0, mIncomingGpsRecord.getTow());
+  addStatisticsMessage(message);
+}
+
 /* Note: splitting this up eats memory */
 void Gps::parseUbxMessage() {
   const uint32_t receivedMs = millis();
@@ -1697,8 +1711,9 @@ void Gps::parseUbxMessage() {
         mLastGpsWeek = mGpsBuffer.navSol.week;
         mIncomingGpsRecord.setWeek(mLastGpsWeek);
       }
-      prepareGpsData(mGpsBuffer.navDop.iTow, mMessageStarted);
+      prepareGpsData(mGpsBuffer.navSol.iTow, mMessageStarted);
       mIncomingGpsRecord.setInfo(mGpsBuffer.navSol.numSv, mGpsBuffer.navSol.gpsFix, mGpsBuffer.navSol.flags);
+      logFixFlags("NAV-SOL", mGpsBuffer.navSol.flags);
     }
       break;
     case (uint16_t) UBX_MSG::NAV_PVT: {
@@ -1707,6 +1722,7 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.navPvt.numSV, mGpsBuffer.navPvt.pDOP);
       prepareGpsData(mGpsBuffer.navPvt.iTow, mMessageStarted);
       mIncomingGpsRecord.setInfo(mGpsBuffer.navPvt.numSV, mGpsBuffer.navPvt.fixType, mGpsBuffer.navPvt.flags);
+      logFixFlags("NAV-PVT", mGpsBuffer.navPvt.flags);
     }
       break;
     case (uint16_t) UBX_MSG::NAV_VELNED: {

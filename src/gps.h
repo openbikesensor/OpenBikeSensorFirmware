@@ -663,6 +663,8 @@ class Gps {
     GpsRecord mCurrentGpsRecord;
     /* record that is currently filled with data. */
     GpsRecord mIncomingGpsRecord;
+    uint8_t mLastFixBits = 0xff; // report the first solution, including no fix
+    void logFixFlags(const char *source, uint8_t flags);
     /* last time, when the ESP clock was adjusted to the GPR UTC time,
      * in millis ticker. */
     uint32_t mLastTimeTimeSet = 0;
