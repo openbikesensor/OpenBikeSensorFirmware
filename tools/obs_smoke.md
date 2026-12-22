@@ -99,6 +99,26 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
 
+### Legacy certificate regression check
+
+Use an upgraded board that still has its original RSA certificate. Run from
+the repository root with the usual USB port and a PIN available.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --expect-cert RSA --no-ble
+```
+
+The test checks the authenticated About page for an RSA public key and
+compares its SHA-256 certificate fingerprint with the USB fingerprint used
+to pin HTTPS. Every server boot in the run must present the same fingerprint,
+including retries and the CSV download boot. Leave CSV enabled to cover the
+reboot. To verify continuity across a firmware upgrade, separately compare
+the USB fingerprint before and after flashing.
+
+Use `--expect-cert EC` on a board with a newly generated EC certificate.
+Without this option either key type is accepted. The test does not install
+or renew certificates, or exercise browser trust and cached credentials.
+
 ## Recording check
 
 The script lists the SD root before normal boot. Let the OBS acquire GPS
@@ -159,28 +179,37 @@ changes settings.
 
 ## Optional button check
 
-The `--button` check passed on an OBS Classic with a physical button press.
-The same check is still pending on the Pro.
-
-Run one board at a time outside a privacy zone. The default unattended
-test subscribes to pass events without waiting for a press. To require one,
-run the following command and substitute your USB port.
+Run one board at a time outside a privacy zone. Choose one command and
+substitute the USB port. Without `--button` the test stays unattended.
 
 ```sh
+# BLE pass event and CSV confirmation
 python3 tools/obs_smoke.py /dev/ttyUSB0 --button
+
+# USB button log and CSV confirmation, no Bluetooth required
+python3 tools/obs_smoke.py /dev/ttyUSB0 --button --no-ble
+
+# USB button log alone, no Bluetooth or Wi-Fi required
+python3 tools/obs_smoke.py /dev/ttyUSB0 --button --serial-only
 ```
 
-Wait for the prompt after the Heart Rate check. If the OBS still displays
-**Wait for GPS**, briefly press and release once to skip GPS. During recording,
-briefly press and release once to confirm a pass. The test allows
-60 seconds for an eight-byte BLE pass event after the prompt.
+Wait for the prompt. If the OBS still displays **Wait for GPS**, briefly
+press and release once to skip GPS. During recording, briefly press and
+release once to confirm a pass. The test allows 60 seconds for the event.
 
-With CSV enabled by default, the test also waits for the matching timestamp in the USB
-log and a subsequent SD write. The new track must contain a positive
-`Confirmed` value. Look for `BLE pass event at` and `CSV contains a confirmed pass`
-in the output. Use `--button --no-csv` to skip the recording check.
-Bluetooth and Bleak are required. With `--serial-only`, supply the Bluetooth
-address explicitly using `--ble ADDRESS`.
+With BLE, the tool checks the eight-byte pass notification. With CSV enabled,
+it also matches the event timestamp in the USB log. If BLE is skipped,
+the tool listens for `Pass button released` on USB instead. This includes
+runs with Bluetooth disabled on the OBS or Bleak unavailable on the host.
+
+With CSV enabled (the default outside `--serial-only`), the tool waits for
+an SD write after the event and requires a positive `Confirmed` value in
+the new track. Older firmware without the USB button log can still pass
+via CSV after the 60-second wait. Without BLE or CSV, the USB log is required.
+
+Physical button checks with BLE and CSV passed on the Classic and Pro v2.1.
+The Pro v2.3 passed the recording test with Bluetooth disabled. Its BLE and
+button checks and the USB-only button path still need hardware verification.
 
 ## Results
 

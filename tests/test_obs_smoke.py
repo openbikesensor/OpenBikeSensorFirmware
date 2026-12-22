@@ -2,12 +2,33 @@
 import asyncio
 import io
 from pathlib import Path
+from unittest.mock import Mock
 import struct
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from obs_smoke import check_measurements, check_recording, parse_args, wait_for_button, wait_for_recording
+from obs_smoke import (CertificateCheck, check_measurements, check_recording, parse_args, wait_for_button,
+                       wait_for_recording, wait_for_usb_button)
+
+
+class CertificateTests(unittest.TestCase):
+    def test_legacy_survives_reboot(self):
+        args = parse_args(["port", "--expect-cert", "rsa"])
+        cert = CertificateCheck(args.expect_cert)
+        cert.observe_boot("ab" * 32)
+        cert.check_about({"Certificate SHA-256": "ab" * 32, "Public key": "RSA 2048 bits"})
+        cert.observe_boot("AB" * 32)
+
+    def test_unexpected_replacement(self):
+        cert = CertificateCheck("RSA")
+        cert.observe_boot("ab" * 32)
+        with self.assertRaisesRegex(ValueError, "Expected RSA"):
+            cert.check_about({"Certificate SHA-256": "ab" * 32, "Public key": "EC 256 bits"})
+        with self.assertRaisesRegex(ValueError, "differs from USB"):
+            cert.check_about({"Certificate SHA-256": "cd" * 32, "Public key": "RSA 2048 bits"})
+        with self.assertRaisesRegex(ValueError, "changed between"):
+            cert.observe_boot("cd" * 32)
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
@@ -33,6 +54,29 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(parse_args(["port"]).button)
         self.assertTrue(parse_args(["port", "--button"]).button)
 
+    def test_button_without_ble(self):
+        for mode in ("--no-ble", "--serial-only"):
+            args = parse_args(["port", "--button", mode])
+            self.assertTrue(args.button)
+            self.assertFalse(args.ble)
+            self.assertEqual(args.csv, mode == "--no-ble")
+
+    def test_usb_press_and_subsequent_write(self):
+        port = Mock()
+        port.readline.side_effect = [b"Writing 10000 bytes to concrete file done",
+                                     b"Skipped get GPS...", b"Pass button released",
+                                     b"Writing 400 bytes to concrete file done"]
+        written, pending = wait_for_usb_button(port, True)
+        port.reset_input_buffer.assert_called_once()
+        self.assertEqual((written, pending), (10000, True))
+        wait_for_recording(port, written=written, awaiting_write=pending)
+        self.assertEqual(port.readline.call_count, 4)
+
+    def test_usb_timeout_requires_csv_or_fails(self):
+        with self.assertRaisesRegex(ValueError, "No USB pass"):
+            wait_for_usb_button(Mock(), False, timeout=0)
+        self.assertEqual(wait_for_usb_button(Mock(), True, timeout=0), (0, False))
+
     def test_wait_for_write_after_matching_press(self):
         log = io.BytesIO(b"Writing 10000 bytes to concrete file done\n"
                          b"BLE new pass event at 123, left: 10cm, right: 12cm\n"
@@ -48,9 +92,9 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
 
         confirmed = b"0\n"
         with self.assertRaisesRegex(ValueError, "No confirmed pass"):
-            check_recording(get, set(), None, 123)
+            check_recording(get, set(), None, button=True)
         confirmed = b"1\n"
-        check_recording(get, set(), None, 123)
+        check_recording(get, set(), None, button=True)
 
     async def test_complete_windows(self):
         packets = asyncio.Queue()

@@ -650,6 +650,7 @@ void loop() {
 
       transmitConfirmedData = true;
       numButtonReleased++;
+      log_i("Pass button released");
       if (datasetToConfirm != nullptr) {
         datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
         datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
