@@ -270,7 +270,10 @@ def check_ble(mac, version, button=False):
     check(mac, "Could not identify the device, supply --ble ADDRESS")
     required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
 
+    stage = "scanning for advertisements"
+
     async def probe():
+        nonlocal stage
         devices = await BleakScanner.discover(timeout=10, return_adv=True)
         for device, adv in devices.values():
             if device.address.upper() == mac.upper():
@@ -287,44 +290,52 @@ def check_ble(mac, version, button=False):
         def standard(number):
             return f"0000{number:04x}-0000-1000-8000-00805f9b34fb"
 
+        stage = "connecting and discovering GATT services"
         async with BleakClient(device, timeout=15) as client:
-            async def read(uuid, length=None):
-                data = bytes(await client.read_gatt_char(uuid))
+            print("BLE connected, GATT discovery complete", flush=True)
+
+            async def read(uuid, name, length=None):
+                nonlocal stage
+                stage = f"reading {name} ({uuid})"
+                data = bytes(await asyncio.wait_for(client.read_gatt_char(uuid), timeout=15))
                 check(length is None or len(data) == length, f"Unexpected BLE length for {uuid}: {len(data)}")
                 return data
 
-            manufacturer = await read(standard(0x2a29))
+            manufacturer = await read(standard(0x2a29), "manufacturer")
             check(manufacturer == b"openbikesensor.org", "Unexpected BLE manufacturer")
-            check(await read(standard(0x2a26)) == version.encode(), "BLE firmware differs from USB")
-            battery = (await read(standard(0x2a19), 1))[0]
+            check(await read(standard(0x2a26), "firmware version") == version.encode(), "BLE firmware differs from USB")
+            battery = (await read(standard(0x2a19), "battery", 1))[0]
             check(battery <= 100, f"Invalid BLE battery level {battery}")
-            offsets = struct.unpack("<HH", await read(obs(4), 4))
-            track = (await read(obs(5), 36)).decode("ascii")
+            offsets = struct.unpack("<HH", await read(obs(4), "offsets", 4))
+            track = (await read(obs(5), "track UUID", 36)).decode("ascii")
             check(str(UUID(track)) == track.lower(), "Malformed BLE track ID")
             print(f"BLE device info OK, battery {battery}%, offsets {offsets}, track UUID OK")
 
             packets = asyncio.Queue()
-            def enqueue(kind):
-                return lambda _, data: packets.put_nowait((kind, bytes(data)))
+            for uuid, kind in ((obs(3), "button"), (obs(2), "distance"), (standard(0x2a37), "heart")):
+                stage = f"subscribing to {kind} notifications"
 
-            # Subscribe without requiring a physical press during automated tests.
-            await client.start_notify(obs(3), enqueue("button"))
-            await client.start_notify(obs(2), enqueue("distance"))
-            await client.start_notify(standard(0x2a37), enqueue("heart"))
-            start = int.from_bytes(await read(obs(1), 4), "little")
+                def enqueue(_, data, kind=kind):
+                    packets.put_nowait((kind, bytes(data)))
+
+                await asyncio.wait_for(client.start_notify(uuid, enqueue), timeout=15)
+            start = int.from_bytes(await read(obs(1), "clock", 4), "little")
+            stage = "waiting for distance and Heart Rate notifications"
+            print("BLE subscriptions active, waiting for measurements", flush=True)
             await asyncio.wait_for(check_measurements(packets), timeout=15)
-            end = int.from_bytes(await read(obs(1), 4), "little")
+            end = int.from_bytes(await read(obs(1), "clock", 4), "little")
             check(0 < (end - start) % (1 << 32) < 30000, "BLE clock did not advance normally")
             metadata = {"TrackId": track, "OffsetLeft": str(offsets[0]), "OffsetRight": str(offsets[1])}
             event = await wait_for_button(packets) if button else None
+            stage = "disconnecting"
             return metadata, event
 
     try:
         return asyncio.run(probe())
     except asyncio.TimeoutError as error:
-        raise ValueError("Timed out connecting or waiting for BLE distance notifications") from error
+        raise ValueError(f"Timed out while {stage}") from error
     except BleakError as error:
-        raise ValueError(str(error)) from error
+        raise ValueError(f"Error while {stage}: {error}") from error
 
 
 def serial_pin(port):
@@ -415,6 +426,9 @@ def tracks(get):
 
 def recording_line(port):
     line = port.readline()
+    for message in (b"BTLE connected!", b"BTLE disconnected!"):
+        if message in line:
+            print("USB log:", message.decode())
     check(not re.search(rb"openbikesensor.org - OBS/|Guru Meditation|tryWiFiConnect|Native HTTPS", line),
           "Reboot, crash or server startup during recording")
     return line
@@ -594,7 +608,9 @@ def main():
             with test(failures, "CSV recording"):
                 wait_for_recording(port, event, written, awaiting_write)
                 with server(port, failures, args.expect, certificate, args.interface) as get:
-                    check_recording(get, before, ble_metadata, args.button)
+                    if args.button and not usb_button and event is None:
+                        report("INFO", "Skipping CSV confirmation because the BLE button check failed")
+                    check_recording(get, before, ble_metadata, usb_button or event is not None)
     if failures:
         report("FAIL", f"{args.port} — {len(failures)} failed checks")
         for reason in failures:
