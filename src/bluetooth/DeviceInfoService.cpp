@@ -28,18 +28,20 @@ const BLEUUID DeviceInfoService::FIRMWARE_VERSION_CHARACTERISTIC_UUID = BLEUUID(
 const BLEUUID DeviceInfoService::MANUFACTURER_NAME_CHARACTERISTIC_UUID = BLEUUID((uint16_t)0x2a29);
 
 
-void DeviceInfoService::setup(BLEServer *pServer) {
-  mService = pServer->createService(SERVICE_UUID);
-  mService->addCharacteristic(&mFirmwareRevisionCharacteristic);
-  mFirmwareRevisionCharacteristic.setValue(OBSVersion);
-  mService->addCharacteristic(&mManufacturerNameCharacteristic);
-  mManufacturerNameCharacteristic.setValue("openbikesensor.org");
+void DeviceInfoService::setup(BLEServer &server) {
+  mService = server.createService(SERVICE_UUID);
+  mService.createCharacteristic(
+    FIRMWARE_VERSION_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
+  ).setValue(String(OBSVersion));
+  mService.createCharacteristic(
+    MANUFACTURER_NAME_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
+  ).setValue(String("openbikesensor.org"));
 }
 
 bool DeviceInfoService::shouldAdvertise() {
   return false;
 }
 
-BLEService* DeviceInfoService::getService() {
+BLEService DeviceInfoService::getService() const {
   return mService;
 }

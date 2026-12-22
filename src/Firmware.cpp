@@ -29,6 +29,7 @@
 #include <Update.h>
 #include <esp_image_format.h>
 #include <esp_ota_ops.h>
+#include <mbedtls/md.h>
 
 #include "utils/caBundle.h"
 

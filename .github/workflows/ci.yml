@@ -72,7 +72,7 @@ jobs:
           --sdkconfig tests/https/sdkconfig.https-idf \
           --factory-csv "$partition_tools/partitions_singleapp.csv" --negative-tests
 
-    - name: Build and verify the production SDK handshake probe
+    - name: Build and verify the Arduino 2.0.17 handshake and upload fixture
       run: |
         pio run -d tests/https/arduino -e https-arduino
         generator="${PLATFORMIO_CORE_DIR:-$HOME/.platformio}/packages/framework-espidf/components/partition_table/gen_esp32part.py"
@@ -154,7 +154,7 @@ jobs:
     - name: Update TLS Truststore
       run: |
         cd src/truststore/
-        curl --remote-name https://raw.githubusercontent.com/espressif/arduino-esp32/3.3.12/tools/gen_crt_bundle.py
+        curl --remote-name https://raw.githubusercontent.com/espressif/arduino-esp32/4.0.0/tools/gen_crt_bundle.py
         curl --remote-name https://curl.se/ca/cacert.pem
         /usr/bin/python3 gen_crt_bundle.py --input cacert.pem
 

@@ -28,16 +28,14 @@
 
 class HeartRateService : public IBluetoothService {
   public:
-    void setup(BLEServer *pServer) override;
+    void setup(BLEServer &server) override;
     bool shouldAdvertise() override;
-    BLEService* getService() override;
+    BLEService getService() const override;
     void newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
 
   private:
-    BLEService *mService = nullptr;
-    BLECharacteristic mHeartRateMeasurementCharacteristics
-      = BLECharacteristic(BLEUUID((uint16_t)ESP_GATT_HEART_RATE_MEAS), BLECharacteristic::PROPERTY_NOTIFY);
-    BLE2902 mHeartRateMeasurementConfiguration;
+    BLEService mService;
+    BLECharacteristic mHeartRateMeasurement;
     unsigned long mCollectionStartTime = 0;
     uint16_t mMinimumDistance = MAX_SENSOR_VALUE;
     uint8_t mValue[4];

@@ -24,7 +24,7 @@
 #include "obsutils.h"
 #include <esp_wifi.h>
 #include "writer.h"
-#include "BLEServer.h"
+#include <BLE.h>
 
 static const uint32_t BYTES_PER_KIB = 1 << 10;
 static const uint32_t BYTES_PER_MIB = 1 << 20;
@@ -33,7 +33,7 @@ static const uint32_t BYTES_PER_GIB = 1 << 30;
 String ObsUtils::createTrackUuid() {
   uint8_t data[16];
   esp_fill_random(data, 16);
-  return String(BLEUUID(data, 16, false).toString().c_str());
+  return BLEUUID(data, 16, false).toString();
 }
 
 String ObsUtils::stripCsvFileName(const String &fileName) {

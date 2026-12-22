@@ -30,6 +30,7 @@
 #include "SPIFFS.h"
 #include <algorithm>
 #include <driver/rtc_io.h>
+#include <esp_bt.h>
 #include <esp_partition.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>

@@ -31,17 +31,12 @@
  */
 class DeviceInfoService : public IBluetoothService {
   public:
-    void setup(BLEServer *pServer) override;
+    void setup(BLEServer &server) override;
     bool shouldAdvertise() override;
-    BLEService* getService() override;
+    BLEService getService() const override;
 
   private:
-    BLEService *mService = nullptr;
-    BLECharacteristic mFirmwareRevisionCharacteristic
-      = BLECharacteristic(FIRMWARE_VERSION_CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_READ);
-    BLECharacteristic mManufacturerNameCharacteristic
-      = BLECharacteristic(MANUFACTURER_NAME_CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_READ);
-
+    BLEService mService;
     static const BLEUUID SERVICE_UUID;
     static const BLEUUID FIRMWARE_VERSION_CHARACTERISTIC_UUID;
     static const BLEUUID MANUFACTURER_NAME_CHARACTERISTIC_UUID;

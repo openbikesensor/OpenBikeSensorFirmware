@@ -25,6 +25,7 @@
 #define OBS_BLUETOOTH_BLUETOOTHMANAGER_H
 
 #include <Arduino.h>
+#include <atomic>
 #include <list>
 
 #include "_IBluetoothService.h"
@@ -33,7 +34,7 @@
 #include "BatteryService.h"
 #include "ObsService.h"
 
-class BluetoothManager: public BLEServerCallbacks  {
+class BluetoothManager {
   public:
     /**
      * Initializes all defined services and starts the bluetooth server.
@@ -80,15 +81,12 @@ class BluetoothManager: public BLEServerCallbacks  {
     bool hasConnectedClients();
 
   private:
-    BLEServer *pServer;
+    BLEServer server;
     std::list<IBluetoothService*> services;
-    void onDisconnect(BLEServer *pServer) override;
-    void onConnect(BLEServer *pServer) override;
     void setFastAdvertising();
     void setSlowAdvertising();
-    bool deviceConnected;
-    bool fastAdvertising;
-    uint32_t lastDisconnected;
+    std::atomic<bool> fastAdvertising{false};
+    std::atomic<uint32_t> lastDisconnected{0};
     static const uint32_t HIGH_ADVERTISEMENT_TIME_MS;
 
 };

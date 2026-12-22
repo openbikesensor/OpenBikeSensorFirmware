@@ -41,7 +41,7 @@
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <esp_arduino_version.h>
-#include <mbedtls/sha256.h>
+#include <mbedtls/md.h>
 #include <mbedtls/base64.h>
 #include <cstdlib>
 #include <mbedtls/x509_crt.h>
@@ -1065,7 +1065,7 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   }
 
   uint8_t digest[32];
-  if (mbedtls_sha256(der, length, digest, 0) == 0) {
+  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der, length, digest) == 0) {
     res->print("<div style='overflow-wrap:anywhere'>");
     res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
     res->print("</div>");
@@ -1074,11 +1074,19 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   mbedtls_x509_crt cert;
   mbedtls_x509_crt_init(&cert);
   if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
-    res->print(keyValue("Public key", String(mbedtls_pk_get_name(&cert.pk)) + " " +
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+    const auto keyType = mbedtls_pk_get_key_type(&cert.pk);
+    const bool isEc = PSA_KEY_TYPE_IS_ECC(keyType);
+    const char *keyName = isEc ? "EC" : (PSA_KEY_TYPE_IS_RSA(keyType) ? "RSA" : "Unknown");
+#else
+    const bool isEc = mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY);
+    const char *keyName = mbedtls_pk_get_name(&cert.pk);
+#endif
+    res->print(keyValue("Public key", String(keyName) + " " +
                         String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
     res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
     res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
-    if (mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY)) {
+    if (isEc) {
       res->print(keyValue("Validity by device clock", certificateStatus(cert)));
     }
   } else {
@@ -2608,7 +2616,8 @@ static void createNativeHttpsServer() {
     return;
   }
   uint8_t digest[32];
-  if (mbedtls_sha256(nativeCert, nativeCertLength, digest, 0) == 0) {
+  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                 nativeCert, nativeCertLength, digest) == 0) {
     std::lock_guard<std::mutex> lock(serverStateMutex);
     activeFingerprint = ObsUtils::sha256ToString(digest);
     toggleCertificateDisplay();

@@ -1,0 +1,29 @@
+# Espressif32 8.x checkpoint and 9.x handoff
+
+## Espressif32 9.0.0 checkpoint
+
+The production `obs` build now uses Arduino-ESP32 4.0.0 and ESP-IDF 6.1.1. The port uses Arduino 4's BLE API with the existing service UUIDs and payload formats. The Bluetooth device name is sent in the scan response so both service UUIDs and the preferred connection interval fit in the primary advertisement.
+
+The production build, partition layout, local flash ZIP payloads, native HTTPS tests and simulated application-only upload tests passed. The OTA images still use the released 4 MB layout. The application-only Arduino handshake probe uses the legacy SDK for its known Pro bootloader and its RAM-only test setup. The Arduino 4 prebuilt SDK enables PHY calibration storage and PSRAM support, so it cannot satisfy that probe's build-time requirements.
+
+Classic and Pro still need on-device verification of boot, GPS and battery readings, Bluetooth advertising and subscriptions, HTTPS, and the complete Flash App update and reboot. The remote CI and SonarCloud run also remain to be checked.
+
+## Status as of 2026-12-21
+
+The tested baseline is `feature/espressif-upgrade` at `70ad298`. The production `obs` build is pinned to PlatformIO Espressif32 **8.0.0**, with Arduino-ESP32 **3.3.12** and ESP-IDF **5.5.5**. The next target is Espressif32 **9.0.0**, with Arduino-ESP32 **4.0.0** and ESP-IDF **6.1.1**. The 9.x port has yet to start. [PlatformIO configuration](platformio.ini) · [8.0.0 release notes](https://github.com/platformio/platform-espressif32/releases/tag/v8.0.0) · [9.0.0 release notes](https://github.com/platformio/platform-espressif32/releases/tag/v9.0.0)
+
+| Area | Evidence on 8.0.0 |
+| --- | --- |
+| Build and release artifacts | The production build and local partition and ZIP checks passed through `70ad298`. The existing native HTTPS and application-only upload tests passed during the port. The HTTPS probe builds passed with ESP-IDF 4.4, 5.5 and 6.0 after the server certificate fix. |
+| Pro v2.1 | Boot and GPS smoke test passed after the UART and GPIO fixes. Server mode started and the HTTPS configuration page opened after the certificate fix. The firmware update path on Pro still needs a device test. |
+| Classic | The Flash App download and install worked after the transfer fix. A complete main-firmware update through the Flash App and reboot has yet to be confirmed in this session. |
+| Other coverage | Confirm the remote workflow, including SonarQube. Pro v2.2/v2.3 and the oldest supported ESP32 hardware have yet to be checked in this session. |
+
+## What we learned on hardware
+
+- **Use the board's GPS pins explicitly.** Arduino 3 changed ESP32 UART2 defaults from RX 16 / TX 17 to RX 4 / TX 25. GPIO 25 is a PGA460 clock on Pro v2.1, so starting GPS claimed it from the sensor driver. The GPS driver now sets GPIO 16/17 explicitly. The PGA driver sets idle output levels through ESP-IDF before enabling GPIO output. [GPS UART setup](src/gps.cpp) · [PGA bus setup](src/pgaSensor.cpp) · [Arduino migration guide](https://docs.espressif.com/projects/arduino-esp32/en/latest/migration_guides/2.x_to_3.0.html#uart-hardwareserial)
+- **Keep ADC ownership consistent.** The battery meter uses ESP-IDF calibration and shares Arduino's oneshot ADC driver with Pro board detection. If moving ADC to ESP-IDF directly, migrate the battery and board-ID callers together and account for the GPS code's remaining `analogRead` call. Verify the Pro v2.1 and v2.2/v2.3 identification threshold and battery readings on hardware. [Battery meter](src/VoltageMeter.cpp) · [Board detection](src/variant.cpp) · [GPS](src/gps.cpp)
+- **Supply the device certificate in `servercert`.** ESP-IDF 5.5 expects the server identity there and uses `cacert_pem` for authenticating clients. The same fields apply to the ESP-IDF 6 probe. A successful start logs `Native HTTPS ready on port 443`. Later handshake EOFs or timeouts are per-connection errors. Check whether a single browser tab can open the HTTPS page before treating those log lines as a server startup failure. [Server startup](src/configServer.cpp) · [ESP-IDF HTTPS server API](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32/api-reference/protocols/esp_https_server.html)
+- **Test both update pages in the browser.** The firmware page passes a fixed JavaScript asset filter into a script element. Escaping its quotes as HTML produced a syntax error at `&`, followed by `selectFirmware is not defined`. The Flash App page passed because its extra filter was empty. Local JavaScript checks exercised Pro, Classic and Flash App selection. [Update page handlers](src/configServer.cpp)
+- **Treat Flash App installation and main firmware update as two operations.** A complete firmware download to SD can still fail if the Flash App at `0x390000` is invalid. The descriptor survived on the Classic and made the helper look installed until boot validation rejected its header. The firmware now verifies the helper before staging an update. The Flash App downloader waits through short TLS data gaps, logs HTTP status and byte counts, and preserves the transfer error before aborting the flash write. If testing only the installer, the release's `flash.bin` can also be uploaded from the computer through **Update Flash App**. [Flash App download and validation](src/Firmware.cpp) · [Released partition table](src/sd-partition-table.csv) · [Update instructions](README.md#details)
+- **Use the OBS version to identify the release.** The About page's **OTA-0 App** row displays the ESP image descriptor. On 8.0.0 that can contain `arduino-lib-builder`, SDK version metadata, and the shortened ELF digest. The OBS version shown separately is the firmware release identifier. [About page](src/configServer.cpp) · [OBS version](src/OpenBikeSensorFirmware.cpp)
