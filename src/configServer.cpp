@@ -1888,20 +1888,24 @@ static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
   res->setStatusCode(202);
   res->setStatusText("Accepted");
   sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
-<p id="status" role="status">Downloading firmware. The web interface will reconnect when the update finishes.</p>
+<p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
+<p><button id="check-status" type="button">Check update status</button></p>
 <p><a href="/about">About</a> · <a href="/updatesd">Update Firmware</a></p>
 <script>
-function checkStatus() {
+const checkStatus = document.getElementById('check-status');
+checkStatus.addEventListener('click', function() {
+  checkStatus.disabled = true;
   const xhr = new XMLHttpRequest();
   xhr.open('GET', '/updateStatus');
   xhr.timeout = 4000;
   xhr.onloadend = function() {
-    if (xhr.status === 200) document.getElementById('status').textContent = xhr.responseText;
-    else setTimeout(checkStatus, 2000);
+    checkStatus.disabled = false;
+    document.getElementById('status').textContent = xhr.status === 200
+      ? xhr.responseText
+      : 'Status unavailable. Check again when the sensor is back in server mode.';
   };
   xhr.send();
-}
-setTimeout(checkStatus, 2000);
+});
 </script>)HTML");
   if (res->finalize() == ESP_OK) {
     touchConfigServerHttp();
