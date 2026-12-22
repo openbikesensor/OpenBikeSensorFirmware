@@ -213,13 +213,36 @@ async def check_measurements(packets):
     print(f"BLE distance and heart rate OK, last left/right {left}/{right}, left minima {verified}")
 
 
-def check_ble(mac, version):
+async def wait_for_button(packets, timeout=60):
+    # Ignore events queued before the prompt, including any GPS skip.
+    while not packets.empty():
+        packets.get_nowait()
+
+    async def next_event():
+        while True:
+            kind, packet = await packets.get()
+            if kind == "button":
+                check(len(packet) == 8, f"Expected 8 BLE button bytes, got {len(packet)}")
+                return struct.unpack("<IHH", packet)
+
+    print(f"If still waiting for GPS, skip it first. During recording, briefly press and "
+          f"release the OBS button once within {timeout}s.", flush=True)
+    try:
+        timestamp, left, right = await asyncio.wait_for(next_event(), timeout)
+    except asyncio.TimeoutError as error:
+        raise ValueError("No BLE pass event after button prompt") from error
+    print(f"BLE pass event at {timestamp} ms, raw left/right {left}/{right}")
+    return timestamp
+
+
+def check_ble(mac, version, button=False):
     try:
         from bleak import BleakClient, BleakScanner
         from bleak.exc import BleakError
     except ImportError:
+        check(not button, "--button requires Bleak")
         report("WARN", "BLE skipped, install python3-bleak or pip install bleak")
-        return
+        return None, None
     check(mac, "Could not identify the device, supply --ble ADDRESS")
     required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
 
@@ -268,7 +291,9 @@ def check_ble(mac, version):
             await asyncio.wait_for(check_measurements(packets), timeout=15)
             end = int.from_bytes(await read(obs(1), 4), "little")
             check(0 < (end - start) % (1 << 32) < 30000, "BLE clock did not advance normally")
-            return {"TrackId": track, "OffsetLeft": str(offsets[0]), "OffsetRight": str(offsets[1])}
+            metadata = {"TrackId": track, "OffsetLeft": str(offsets[0]), "OffsetRight": str(offsets[1])}
+            event = await wait_for_button(packets) if button else None
+            return metadata, event
 
     try:
         return asyncio.run(probe())
@@ -363,26 +388,38 @@ def tracks(get):
     return set(re.findall(r'<a href="/sd\?path=(/[^"/]+\.obsdata\.csv)">', page))
 
 
-def wait_for_recording(port):
+def wait_for_recording(port, event=None):
     # A GPS skip can flush just the header. Wait for the writer's automatic flush.
     deadline = time.monotonic() + 150
     written = 0
+    awaiting_event = event is not None
+    awaiting_write = awaiting_event
     while time.monotonic() < deadline:
         line = port.readline()
         check(not re.search(rb"openbikesensor.org - OBS/|Guru Meditation|tryWiFiConnect|Native HTTPS", line),
               "Reboot, crash or server startup during recording")
+        if awaiting_event:
+            # A full buffer may already have been written before the press.
+            marker = re.search(rb"BLE new pass event at (-?\d+),", line)
+            if marker and int(marker[1]) % (1 << 32) == event:
+                awaiting_event = False
         match = re.search(rb"Writing (\d+) bytes to concrete file done", line)
         if match:
             written += int(match[1])
             print(f"Track writes reported {written} bytes")
+            if awaiting_event:
+                continue
+            awaiting_write = False
             if written >= 10000:
                 return
             deadline = min(deadline, time.monotonic() + 60)
+    check(not awaiting_event, "Missing matching USB pass event")
+    check(not awaiting_write, "No SD write after the pass event")
     check(written, "No track write within 150 s. Check GPS wait and SD card")
     print("Only a partial buffer was written, checking the downloaded track")
 
 
-def check_recording(get, before, ble_metadata):
+def check_recording(get, before, ble_metadata, event=None):
     check(get, "Missing PIN for CSV download")
     added = tracks(get) - before
     check(len(added) == 1, f"Expected one new track, found {len(added)}")
@@ -402,6 +439,9 @@ def check_recording(get, before, ble_metadata):
     elapsed = int(rows[-1]["Millis"] or "") - int(rows[0]["Millis"] or "")
     check(elapsed >= 2000, "Track does not span two seconds")
     check(any(int(row["Measurements"] or "0") > 0 for row in rows), "No measurements recorded")
+    if event is not None:
+        check(any(int(row["Confirmed"] or "0") > 0 for row in rows), "No confirmed pass in CSV")
+        print("CSV contains a confirmed pass")
     print(f"CSV download OK, {len(rows)} rows spanning {elapsed / 1000:.1f} s")
 
 
@@ -410,6 +450,8 @@ def parse_args(argv):
     parser.add_argument("port", help="OBS USB serial port")
     parser.add_argument("--gps-port", help="optional receive-only GPS TX tap")
     parser.add_argument("--serial-only", action="store_true", help="normal boot without Wi-Fi tests")
+    parser.add_argument("--button", action="store_true",
+                        help="wait up to 60 s for a physical BLE pass event and check confirmation if recording")
     parser.add_argument("--interface", help="Linux network interface for HTTPS, e.g. wlan0")
     parser.add_argument("--csv", action=argparse.BooleanOptionalAction, default=None,
                         help="record and download a new track via HTTPS (default on)")
@@ -424,6 +466,8 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.button and (args.ble is False or (args.serial_only and args.ble in (None, "auto"))):
+        parser.error("--button requires BLE and, with --serial-only, an explicit --ble ADDRESS")
     if args.interface and not hasattr(socket, "SO_BINDTODEVICE"):
         parser.error("--interface requires Linux SO_BINDTODEVICE support")
     if args.csv and args.serial_only:
@@ -438,7 +482,7 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     failures = []
-    mac = before = ble_metadata = None
+    mac = before = ble_metadata = event = None
     ble_target = args.ble
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
@@ -455,8 +499,9 @@ def main():
                     if ble_target:
                         with test(failures, "Bluetooth settings"):
                             if bluetooth_disabled(get):
-                                report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
                                 ble_target = None
+                                check(not args.button, "--button requires Bluetooth enabled on the OBS")
+                                report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
                 else:
                     check(not args.csv, "CSV test requires a PIN")
                     print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
@@ -483,12 +528,12 @@ def main():
                 if address == "auto":
                     # ESP32 assigns the public BT address two above station Wi-Fi.
                     address = (int(mac.replace(":", ""), 16) + 2).to_bytes(6, "big").hex(":") if mac else None
-                ble_metadata = check_ble(address, version)
+                ble_metadata, event = check_ble(address, version, args.button)
         if ready and before is not None:
             with test(failures, "CSV recording"):
-                wait_for_recording(port)
+                wait_for_recording(port, event)
                 with server(port, failures, args.expect, args.interface) as get:
-                    check_recording(get, before, ble_metadata)
+                    check_recording(get, before, ble_metadata, event)
     if failures:
         report("FAIL", f"{args.port} — {len(failures)} failed checks")
         for reason in failures:

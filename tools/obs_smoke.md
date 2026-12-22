@@ -157,6 +157,31 @@ Use `--ble AA:BB:CC:DD:EE:FF` with the actual Bluetooth address to
 override it or to scan with `--serial-only`. The script never pairs or
 changes settings.
 
+## Optional button check
+
+The `--button` check passed on an OBS Classic with a physical button press.
+The same check is still pending on the Pro.
+
+Run one board at a time outside a privacy zone. The default unattended
+test subscribes to pass events without waiting for a press. To require one,
+run the following command and substitute your USB port.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --button
+```
+
+Wait for the prompt after the Heart Rate check. If the OBS still displays
+**Wait for GPS**, briefly press and release once to skip GPS. During recording,
+briefly press and release once to confirm a pass. The test allows
+60 seconds for an eight-byte BLE pass event after the prompt.
+
+With CSV enabled by default, the test also waits for the matching timestamp in the USB
+log and a subsequent SD write. The new track must contain a positive
+`Confirmed` value. Look for `BLE pass event at` and `CSV contains a confirmed pass`
+in the output. Use `--button --no-csv` to skip the recording check.
+Bluetooth and Bleak are required. With `--serial-only`, supply the Bluetooth
+address explicitly using `--ble ADDRESS`.
+
 ## Results
 
 Terminal output highlights failures in red, warnings in yellow and success
@@ -172,6 +197,6 @@ appears can indicate a TLS or network problem.
 The script does not identify the installed Espressif package from the OBS
 version. Record the flashed build separately. It does not verify GPS accuracy,
 sustained reception, battery calibration, sensor distances, full CSV format
-compliance, BLE pass events, buttons, display, browser
+compliance, long button presses, display, browser
 JavaScript, Wi-Fi provisioning, uploads or Flash App installation and OTA.
 Keep those checks manual. The USB reset also misses cold power-on behavior.
