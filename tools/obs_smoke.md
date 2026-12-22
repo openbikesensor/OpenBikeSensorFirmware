@@ -4,8 +4,29 @@ Run from the repository root with Python 3.9+ and a powered test unit.
 Close serial monitors first. The script resets the board with DTR/RTS,
 interrupting any active ride. It needs the firmware's info logs at 115200 baud.
 
+## Install dependencies
+
+On Debian or Ubuntu, install the full test dependencies for the system Python.
+BlueZ provides Bluetooth support on Linux.
+
 ```sh
-python3 -m pip install pyserial urllib3
+sudo apt-get update
+sudo apt-get install python3 python3-serial python3-urllib3 python3-bleak bluez
+/usr/bin/python3 -c 'import serial, urllib3, bleak'
+```
+
+If you use a virtual environment instead, install the Python packages there
+with `python3 -m pip install pyserial urllib3 bleak`. Linux still needs BlueZ
+and a powered Bluetooth adapter. For `--no-ble` runs you can omit Bleak
+and BlueZ. Use the same interpreter for installation and testing. If a
+virtual environment hides the apt packages, use `/usr/bin/python3` below.
+
+## Run the test
+
+List the ports first, then choose the command for your board. BLE and CSV
+checks are enabled by default.
+
+```sh
 python3 -m serial.tools.list_ports -v
 python3 tools/obs_smoke.py /dev/ttyUSB0
 python3 tools/obs_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --gps-port /dev/ttyUSB3
@@ -19,7 +40,7 @@ The tap checks for a checksum-valid UBX navigation frame at 115200 baud within
 six seconds. No satellite fix is required.
 
 With just the USB port, the script tests HTTPS, reboots into normal mode
-to record a track and scan for BLE, then returns to server mode to download
+to record a track and check BLE notifications, then returns to server mode to download
 the track. The recording remains on the SD card and may contain your location.
 Use `--no-csv` to skip the download and leave the device in normal mode,
 `--no-ble` to skip Bluetooth, or `--serial-only` for an offline boot check.
@@ -38,10 +59,21 @@ If the initial challenge times out while reading or the TLS connection
 closes unexpectedly, the script warns and reboots into server mode up to
 two more times, reading the IP and fingerprint again. Fingerprint
 mismatches and failures during authenticated requests are not retried.
+Each challenge reports TCP connection time, TLS negotiation including the
+fingerprint check, and HTTP request through the complete response. A failed
+phase includes time spent before the error. Count every attempt when
+investigating startup reliability.
 
-On Linux, if the host has multiple routes to the OBS, use
-`--interface wlan0` with the actual interface name from `ip -brief address`.
-This binds only the test's HTTPS sockets. By default the OS chooses the route.
+**Use one active host interface on the OBS subnet.** If the test computer
+has both Ethernet and Wi-Fi on that subnet, disconnect its Wi-Fi for the
+test and leave the OBS connected to Wi-Fi. Preferring Ethernet for outgoing
+traffic can still allow replies to arrive on Wi-Fi. See the
+[bench comparison](../wifi-tls-investigation.md#controlled-ethernet-only-comparison-and-restoration).
+
+By default the OS chooses the route. For Linux diagnostics,
+`--interface wlan0` binds the HTTPS sockets to one interface. Substitute
+the name from `ip -brief address`. This can miss replies arriving through
+another interface and leaves both interfaces active.
 
 The script uses `OBS_PIN` first, then waits up to five seconds for the
 `HTTP password` serial message. Treat raw serial logs as sensitive. The
@@ -82,7 +114,8 @@ minute within that limit. Resetting can discard rows still in RAM.
 The script then reboots into server mode, lists the SD root again and
 downloads the single new `.obsdata.csv` file over authenticated HTTPS.
 It checks for at least three rows spanning two seconds and some sensor
-measurements. It does not validate individual fields or require coordinates.
+measurements. When BLE data is available, it also compares the track UUID
+and both offsets with the CSV header. Coordinates are optional.
 The download stays in memory. The track remains on the SD card and may
 include your location. The OBS stays in server mode after download.
 
@@ -90,23 +123,33 @@ With `AbsolutePrivacy` enabled, a recording inside a privacy zone can contain
 only headers. The test reports this as a failed recording check because it
 cannot verify any measurements. Run outside the zone to test data generation.
 
-## Bluetooth scan
+## Bluetooth scan and subscription
 
 The default run checks the Bluetooth checkbox in General settings. If it
 is off, the script prints INFO and skips the scan. A missing Bleak library
 produces a warning and skips the scan. A missing advertisement from an
-enabled device fails the check. On Linux with a powered BlueZ
-adapter, install Bleak in the same Python environment as the script.
-For Debian's system Python, use `sudo apt install python3-bleak`. In a
-virtual environment, use pip.
-
-```sh
-python3 -m pip install bleak
-python3 tools/obs_smoke.py /dev/ttyUSB0 --ble
-```
+enabled device fails the check. To confirm BLE coverage, look for
+`BLE distance and heart rate OK` in the output.
 
 The ten-second scan checks a nonempty name and both the OBS and Heart Rate
-service UUIDs. The default target is the ESP32 station MAC from About plus
+service UUIDs. Disconnect other BLE clients before running the test.
+The script connects and checks the following values.
+
+- Manufacturer, firmware version against USB, battery level (0–100%), an
+  advancing 32-bit millisecond clock, left/right offsets and track UUID.
+  When recording, the offsets and track ID must match the CSV header.
+- Subscription to pass events. If a button event arrives during sampling,
+  its packet must be eight bytes. No physical press is required.
+- Eight-byte distance packets with advancing timestamps and nonzero raw
+  distances. A distance of 65535 means no measurement.
+- Three complete Heart Rate windows after ignoring the partial first one.
+  OBS repurposes this characteristic to send the minimum raw left distance
+  over approximately 500 ms. The test decodes both 8-bit and 16-bit values
+  and treats missing distance as 999 on this characteristic.
+
+Run `python3 tests/test_obs_smoke.py` for hardware-free packet checks.
+
+The default target is the ESP32 station MAC from About plus
 two. If About is unavailable, the script asks the USB Improv service for
 the device ID before leaving server mode. Some IDs omit leading zeros
 and cannot be decoded unambiguously.
@@ -120,7 +163,8 @@ Terminal output highlights failures in red, warnings in yellow and success
 in green. Set `NO_COLOR=1` to disable color. Redirected output is plain text.
 The final failure summary repeats each reason.
 Independent checks continue after failures. A failed check gives a nonzero
-exit status even if later checks pass. A timeout after the Wi-Fi address
+exit status even if later checks pass. A final PASS can include skipped
+checks, warnings and a successful retry of the initial HTTPS challenge. A timeout after the Wi-Fi address
 appears can indicate a TLS or network problem.
 
 ## Gaps
@@ -128,6 +172,6 @@ appears can indicate a TLS or network problem.
 The script does not identify the installed Espressif package from the OBS
 version. Record the flashed build separately. It does not verify GPS accuracy,
 sustained reception, battery calibration, sensor distances, full CSV format
-compliance, BLE connections and subscriptions, buttons, display, browser
+compliance, BLE pass events, buttons, display, browser
 JavaScript, Wi-Fi provisioning, uploads or Flash App installation and OTA.
 Keep those checks manual. The USB reset also misses cold power-on behavior.

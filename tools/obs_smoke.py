@@ -9,10 +9,12 @@ from contextlib import contextmanager
 import os
 import re
 import socket
+import struct
 from statistics import median
 import sys
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
+from uuid import UUID
 
 import serial
 import urllib3
@@ -55,6 +57,9 @@ def boot(port, failures, normal=False, recording=False):
         line = port.readline().decode(errors="replace")
         check(not re.search(r"Guru Meditation|Brownout detector|panic'ed|abort\(\)|watchdog got triggered", line),
               "Crash or brownout on serial")
+        if "Failed to set hostname" in line or "esp_wifi_set_ps(WIFI_PS_NONE)" in line:
+            failures.append("Wi-Fi hostname or power-save configuration failed")
+            report("FAIL", failures[-1])
         if normal:
             check(not re.search(r"start in server mode|tryWiFiConnect|Adding wifi SID|Native HTTPS|Initialize SoftAP", line),
                   "Unexpected server mode")
@@ -94,7 +99,7 @@ def boot(port, failures, normal=False, recording=False):
         report("FAIL", failures[-1])
     if not normal:
         check(ip and len(fingerprint) == 4, "Missing Wi-Fi address or TLS fingerprint")
-    return hardware, ip, "".join(fingerprint)
+    return hardware, ip, "".join(fingerprint), version
 
 
 def check_tap(path):
@@ -173,26 +178,104 @@ def bluetooth_disabled(get):
     return field is not None and not re.search(rb"\bchecked\b", field[0])
 
 
-def check_ble(mac):
+async def check_measurements(packets):
+    # HeartRateService notifies immediately BEFORE the OBS distance for
+    # the closing sample. Ignore the first (partially observed) window.
+    previous = pending = None
+    synced = False
+    samples = []
+    verified = []
+    while len(verified) < 3:
+        kind, packet = await packets.get()
+        if kind == "heart":
+            check(packet and packet[0] in (0, 1) and len(packet) == 2 + packet[0],
+                  "Malformed BLE heart rate flags or length")
+            check(pending is None, "Missing OBS sample between heart rate notifications")
+            pending = int.from_bytes(packet[1:], "little")
+            continue
+        check(len(packet) == 8, f"Expected 8 BLE {kind} bytes, got {len(packet)}")
+        timestamp, left, right = struct.unpack("<IHH", packet)
+        if kind == "button":
+            continue
+        check(left and right, f"Zero raw BLE distance {left}/{right}, expected cm or 65535")
+        if previous is not None:
+            check(0 < (timestamp - previous) % (1 << 32) < (1 << 31),
+                  "BLE distance timestamps did not advance")
+        previous = timestamp
+        samples.append(999 if left == 65535 else left)
+        if pending is not None:
+            if synced:
+                check(pending == min(samples), f"Heart rate {pending} differs from left minimum {min(samples)}")
+                verified.append(pending)
+            synced = True
+            pending = None
+            samples.clear()
+    print(f"BLE distance and heart rate OK, last left/right {left}/{right}, left minima {verified}")
+
+
+def check_ble(mac, version):
     try:
-        from bleak import BleakScanner
+        from bleak import BleakClient, BleakScanner
         from bleak.exc import BleakError
     except ImportError:
         report("WARN", "BLE skipped, install python3-bleak or pip install bleak")
         return
     check(mac, "Could not identify the device, supply --ble ADDRESS")
     required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
+
+    async def probe():
+        devices = await BleakScanner.discover(timeout=10, return_adv=True)
+        for device, adv in devices.values():
+            if device.address.upper() == mac.upper():
+                break
+        else:
+            raise ValueError(f"No advertisement from {mac}, check Bluetooth is enabled on the OBS")
+        check(adv.local_name, "No BLE name in scan response")
+        check(required <= set(adv.service_uuids), f"Missing services {required - set(adv.service_uuids)}")
+        print(f"BLE {adv.local_name} ({mac}), OBS and Heart Rate services OK")
+
+        def obs(index):
+            return f"1fe7faf9-ce63-4236-0004-{index:012x}"
+
+        def standard(number):
+            return f"0000{number:04x}-0000-1000-8000-00805f9b34fb"
+
+        async with BleakClient(device, timeout=15) as client:
+            async def read(uuid, length=None):
+                data = bytes(await client.read_gatt_char(uuid))
+                check(length is None or len(data) == length, f"Unexpected BLE length for {uuid}: {len(data)}")
+                return data
+
+            manufacturer = await read(standard(0x2a29))
+            check(manufacturer == b"openbikesensor.org", "Unexpected BLE manufacturer")
+            check(await read(standard(0x2a26)) == version.encode(), "BLE firmware differs from USB")
+            battery = (await read(standard(0x2a19), 1))[0]
+            check(battery <= 100, f"Invalid BLE battery level {battery}")
+            offsets = struct.unpack("<HH", await read(obs(4), 4))
+            track = (await read(obs(5), 36)).decode("ascii")
+            check(str(UUID(track)) == track.lower(), "Malformed BLE track ID")
+            print(f"BLE device info OK, battery {battery}%, offsets {offsets}, track UUID OK")
+
+            packets = asyncio.Queue()
+            def enqueue(kind):
+                return lambda _, data: packets.put_nowait((kind, bytes(data)))
+
+            # Subscribe without requiring a physical press during automated tests.
+            await client.start_notify(obs(3), enqueue("button"))
+            await client.start_notify(obs(2), enqueue("distance"))
+            await client.start_notify(standard(0x2a37), enqueue("heart"))
+            start = int.from_bytes(await read(obs(1), 4), "little")
+            await asyncio.wait_for(check_measurements(packets), timeout=15)
+            end = int.from_bytes(await read(obs(1), 4), "little")
+            check(0 < (end - start) % (1 << 32) < 30000, "BLE clock did not advance normally")
+            return {"TrackId": track, "OffsetLeft": str(offsets[0]), "OffsetRight": str(offsets[1])}
+
     try:
-        devices = asyncio.run(BleakScanner.discover(timeout=10, return_adv=True))
+        return asyncio.run(probe())
+    except asyncio.TimeoutError as error:
+        raise ValueError("Timed out connecting or waiting for BLE distance notifications") from error
     except BleakError as error:
         raise ValueError(str(error)) from error
-    for device, adv in devices.values():
-        if device.address.upper() == mac.upper():
-            check(adv.local_name, "No BLE name in scan response")
-            check(required <= set(adv.service_uuids), f"Missing services {required - set(adv.service_uuids)}")
-            print(f"BLE {adv.local_name} ({mac}), OBS and Heart Rate services OK")
-            return
-    raise ValueError(f"No advertisement from {mac}, check Bluetooth is enabled on the OBS")
 
 
 def serial_pin(port):
@@ -204,19 +287,53 @@ def serial_pin(port):
             return match[1].decode("ascii")
 
 
+def timed_challenge(pool):
+    """Time the real pinned request, including failures, without opening a probe socket."""
+    started = time.monotonic()
+    phases = {}
+
+    class TimedConnection(urllib3.connection.HTTPSConnection):
+        def _new_conn(self):
+            sock = super()._new_conn()
+            phases["TCP"] = time.monotonic()
+            return sock
+
+        def connect(self):
+            super().connect()
+            phases["TLS"] = time.monotonic()
+
+    original = pool.ConnectionCls
+    pool.ConnectionCls = TimedConnection
+    try:
+        response = pool.request("GET", "/about")
+        phases["HTTP"] = time.monotonic()
+        return response
+    finally:
+        pool.ConnectionCls = original
+        previous = started
+        details = []
+        for name in ("TCP", "TLS", "HTTP"):
+            if name not in phases:
+                details.append(f"{name} failed after {time.monotonic() - previous:.3f}s")
+                break
+            details.append(f"{name} {phases[name] - previous:.3f}s")
+            previous = phases[name]
+        print("HTTPS challenge", ", ".join(details))
+
+
 @contextmanager
 def server(port, failures, expected, interface=None):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
     for attempt in range(3):
-        hardware, ip, fingerprint = boot(port, failures)
+        hardware, ip, fingerprint, _ = boot(port, failures)
         check(not expected or hardware == expected, f"Expected {expected}, found {hardware}")
         with urllib3.HTTPSConnectionPool(ip, assert_fingerprint=fingerprint,
                                          cert_reqs="CERT_NONE", retries=False, timeout=30,
                                          socket_options=options) as pool:
             try:
-                response = pool.request("GET", "/about")
+                response = timed_challenge(pool)
             except (urllib3.exceptions.SSLError, urllib3.exceptions.ReadTimeoutError) as error:
                 if attempt == 2 or (isinstance(error, urllib3.exceptions.SSLError) and "EOF" not in str(error)):
                     raise
@@ -224,7 +341,7 @@ def server(port, failures, expected, interface=None):
                 continue
             check(response.status == 401 and response.headers.get("WWW-Authenticate", "").startswith("Basic"),
                   f"Expected HTTPS Basic challenge, got {response.status}")
-            print("HTTPS fingerprint and authentication challenge OK")
+            print(f"HTTPS fingerprint and authentication challenge OK (attempt {attempt + 1})")
             pin = os.getenv("OBS_PIN") or serial_pin(port)
             if not pin:
                 yield None
@@ -265,7 +382,7 @@ def wait_for_recording(port):
     print("Only a partial buffer was written, checking the downloaded track")
 
 
-def check_recording(get, before):
+def check_recording(get, before, ble_metadata):
     check(get, "Missing PIN for CSV download")
     added = tracks(get) - before
     check(len(added) == 1, f"Expected one new track, found {len(added)}")
@@ -273,6 +390,11 @@ def check_recording(get, before):
     check(data.endswith(b"\n"), "Empty or incomplete track download")
     stream = io.StringIO(data.decode())
     metadata = stream.readline()
+    if ble_metadata:
+        fields = dict(parse_qsl(metadata.strip()))
+        for key, value in ble_metadata.items():
+            check(fields.get(key) == value, f"BLE and CSV disagree on {key}")
+        print("BLE track ID and left/right offsets match CSV")
     rows = list(csv.DictReader(stream, delimiter=";"))
     if not rows and "AbsolutePrivacy" in metadata:
         raise ValueError("Header only with AbsolutePrivacy enabled. Try outside the privacy zone")
@@ -316,7 +438,7 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     failures = []
-    mac = before = None
+    mac = before = ble_metadata = None
     ble_target = args.ble
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
@@ -348,25 +470,25 @@ def main():
             print("Normal boot next. Wait for GPS or briefly press the button at 'Wait for GPS'.", flush=True)
         ready = False
         with test(failures, "normal boot"):
-            hardware, _, _ = boot(port, failures, normal=True, recording=before is not None)
+            hardware, _, _, version = boot(port, failures, normal=True, recording=before is not None)
             check(not args.expect or hardware == args.expect, f"Expected {args.expect}, found {hardware}")
             ready = True
             print("Normal boot OK")
         if args.gps_port:
             with test(failures, "GPS tap"):
                 check_tap(args.gps_port)
-        if ble_target:
+        if ble_target and ready:
             with test(failures, "BLE"):
                 address = ble_target
                 if address == "auto":
                     # ESP32 assigns the public BT address two above station Wi-Fi.
                     address = (int(mac.replace(":", ""), 16) + 2).to_bytes(6, "big").hex(":") if mac else None
-                check_ble(address)
+                ble_metadata = check_ble(address, version)
         if ready and before is not None:
             with test(failures, "CSV recording"):
                 wait_for_recording(port)
                 with server(port, failures, args.expect, args.interface) as get:
-                    check_recording(get, before)
+                    check_recording(get, before, ble_metadata)
     if failures:
         report("FAIL", f"{args.port} — {len(failures)} failed checks")
         for reason in failures:
