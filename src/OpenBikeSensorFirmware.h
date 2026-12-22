@@ -25,7 +25,6 @@
 #define OBS_OPENBIKESENSORFIRMWARE_H
 
 #include <Arduino.h>
-#define CIRCULAR_BUFFER_INT_SAFE
 #include <CircularBuffer.hpp>
 
 #include "config.h"

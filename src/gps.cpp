@@ -1074,7 +1074,7 @@ bool Gps::handle() {
   }
   auto between = handleStart - messageStarted;
   // ~150ms is needed if we write to SD
-  if (between > 160 && bytesProcessed > 0 || bytesProcessed > 1024) {
+  if ((between > 160 && bytesProcessed > 0) || bytesProcessed > 1024) {
     addStatisticsMessage(String("readGPSData(longDelay: ") + String(between)
       + "ms received " + String(bytesProcessed) + "(" + String(bytesAvailable) + ") in " + String(millis() - handleStart) + "ms)");
   }
@@ -1629,7 +1629,7 @@ void Gps::parseUbxMessage() {
     }
       break;
     case (uint16_t) UBX_MSG::MON_HW: {
-      const char* aStatus;
+      [[maybe_unused]] const char* aStatus;
       if (is_neo6()) {
         switch (mGpsBuffer.monHw.aStatus) {
           case mGpsBuffer.monHw.INIT: aStatus = "init"; break;

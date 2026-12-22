@@ -295,7 +295,7 @@ static bool showPro21ShutdownProgress(bool canUpload = false) {
 
 static void setupHardware(ObsVariant variant) {
   const bool pro21 = variant == ObsVariant::Pro21;
-  if (pro21 && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
+  if (pro21 && (esp_sleep_get_wakeup_causes() & (1U << ESP_SLEEP_WAKEUP_EXT1))) {
     rtc_gpio_deinit(static_cast<gpio_num_t>(PUSHBUTTON_PIN));
   }
   button.begin(pro21);
@@ -705,12 +705,12 @@ void loop() {
     delete dataset;
   }
 
-  // After confirmation make sure it will be written to SD card directly
-  if (transmitConfirmedData ||
-    // also write if we are inside a privacy area ...
-    (isInsidePrivacyArea
-    // ... and privacy mode does not require to write all sets
-      && (config.privacyConfig & AbsolutePrivacy) || (config.privacyConfig & OverridePrivacy))) {
+  static bool wasInsidePrivacyArea = false;
+  const bool enteredPrivacyArea = isInsidePrivacyArea && !wasInsidePrivacyArea;
+  wasInsidePrivacyArea = isInsidePrivacyArea;
+
+  // Flush buffered rows when entering a zone that may suppress new rows.
+  if (transmitConfirmedData || (enteredPrivacyArea && (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy)))) {
     // so no confirmed sets might be lost
     if (writer) {
       writer->flush();
