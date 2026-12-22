@@ -39,7 +39,7 @@ understand.
 | `PresetId` | `Wade` | Id to identify the selected preset. A owner might define multiple presets |
 | `BluetoothEnabled` | `1` | 1 if bluetooth is enabled, 0 otherwise
 | `TrackId` | `38605ba-76...` | A uuid that can be used to uniquely identify the track.
-| `TimeZone` | `GPS` | The time zone used to write Date and Time data. Typically this is GPS which is some leap seconds ahead of UTC (as of today 18). UTC is also a allowed value and the default if not TimeZone is given.
+| `TimeZone` | `UTC` | The time scale used for Date and Time. New recordings use UTC. Older recordings can specify GPS time, which is 18 seconds ahead of UTC for those recordings. The default is UTC when the field is omitted.
 
 ## CSV
 
