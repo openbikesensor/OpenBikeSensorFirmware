@@ -24,8 +24,10 @@ ObsVariant detectObsVariant() {
   if (firstPga || newerWiring || olderWiring) {
     // The PCB uses 0 V for v2.1 and nominally 0.5 V for v2.2/v2.3.
     pinMode(HARDWARE_ID_PIN, INPUT);
-    analogSetPinAttenuation(HARDWARE_ID_PIN, ADC_0db);
+    // Arduino calibrates against the unit-wide attenuation on the ESP32.
+    analogSetAttenuation(ADC_0db);
     const auto hardwareIdMv = static_cast<unsigned long>(analogReadMilliVolts(HARDWARE_ID_PIN));
+    analogSetAttenuation(ADC_11db);
     log_i("Pro hardware ID on GPIO35: %lu mV", hardwareIdMv);
     if (newerWiring) {
       hardware = ObsVariant::Pro22Or23;

@@ -27,22 +27,21 @@ const BLEUUID BatteryService::BATTERY_SERVICE_UUID = BLEUUID((uint16_t)0x180f);
 const BLEUUID BatteryService::BATTERY_LEVEL_CHARACTERISTIC_UUID = BLEUUID((uint16_t)0x2a19);
 
 
-void BatteryService::setup(BLEServer *pServer) {
-  mService = pServer->createService(BATTERY_SERVICE_UUID);
+void BatteryService::setup(BLEServer &server) {
+  mService = server.createService(BATTERY_SERVICE_UUID);
 
-  mService->addCharacteristic(&mBatteryLevelCharacteristic);
-  mBatteryLevelCharacteristic.setCallbacks(&mBatteryLevelCallback);
+  auto level = mService.createCharacteristic(
+    BATTERY_LEVEL_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
+  level.onRead([this](BLECharacteristic &characteristic, const BLEConnInfo &) {
+    const uint8_t value = mGetLevel();
+    characteristic.setValue(&value, sizeof(value));
+  });
 }
 
 bool BatteryService::shouldAdvertise() {
   return false;
 }
 
-BLEService* BatteryService::getService() {
+BLEService BatteryService::getService() const {
   return mService;
-}
-
-void BatteryLevelCallback::onRead(BLECharacteristic *pCharacteristic) {
-  *mValue = mGetLevel();
-  pCharacteristic->setValue(mValue, 1);
 }

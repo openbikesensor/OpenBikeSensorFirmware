@@ -27,40 +27,22 @@
 #include "_IBluetoothService.h"
 
 
-class ObsTimeServiceCallback : public BLECharacteristicCallbacks {
-  public:
-    void onRead(BLECharacteristic *pCharacteristic) override;
-};
-
-
 class ObsService : public IBluetoothService {
   public:
     ObsService(uint16_t leftOffset, uint16_t rightOffset, const String &trackId);
-    void setup(BLEServer *pServer) override;
+    void setup(BLEServer &server) override;
     bool shouldAdvertise() override;
-    BLEService* getService() override;
+    BLEService getService() const override;
     void newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
     void newPassEvent(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
 
   private:
-    BLEService *mService = nullptr;
+    BLEService mService;
 
-    BLECharacteristic mTimeCharacteristic
-      = BLECharacteristic(OBS_TIME_CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_READ);
-    ObsTimeServiceCallback mTimeCharacteristicsCallback;
-
-    BLECharacteristic mDistanceCharacteristic
-      = BLECharacteristic(OBS_DISTANCE_CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-    BLE2902 mDistanceConfiguration;
-
-    BLECharacteristic mButtonCharacteristic
-      = BLECharacteristic(OBS_BUTTON_CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-
-    BLECharacteristic mOffsetCharacteristic
-      = BLECharacteristic(OBS_OFFSET_CHARACTERISTIC_UUID,BLECharacteristic::PROPERTY_READ);
-
-    BLECharacteristic mTrackIdCharacteristic
-      = BLECharacteristic(OBS_TRACK_ID_CHARACTERISTIC_UUID,BLECharacteristic::PROPERTY_READ);
+    BLECharacteristic mDistanceCharacteristic;
+    BLECharacteristic mButtonCharacteristic;
+    const uint16_t mOffsets[2];
+    const String mTrackId;
 
     static const BLEUUID OBS_SERVICE_UUID;
     static const BLEUUID OBS_TIME_CHARACTERISTIC_UUID;
@@ -68,7 +50,7 @@ class ObsService : public IBluetoothService {
     static const BLEUUID OBS_BUTTON_CHARACTERISTIC_UUID;
     static const BLEUUID OBS_OFFSET_CHARACTERISTIC_UUID;
     static const BLEUUID OBS_TRACK_ID_CHARACTERISTIC_UUID;
-    static void sendEventData(BLECharacteristic *characteristic,
+    static void sendEventData(BLECharacteristic &characteristic,
                               uint32_t millis, uint16_t leftValue, uint16_t rightValue);
 
 };

@@ -25,12 +25,17 @@
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
 #include <cstring>
+#include <cinttypes>
+#include <iterator>
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
 
 // Typical bicycle speed and acceleration fit the u-blox pedestrian model;
 // use it consistently across GPS generations.
 constexpr uint8_t GPS_DYNAMIC_MODEL_PEDESTRIAN = 3;
+constexpr int8_t GPS_RX_PIN = 16;
+constexpr int8_t GPS_TX_PIN = 17;
+constexpr uint32_t TIMEGPS_POLL_INTERVAL_MS = 2000;
 constexpr uint32_t RECOVERY_STAGE1_S = 90;
 constexpr uint32_t RECOVERY_STAGE2_S = 240;
 constexpr uint32_t RECOVERY_REPEAT_S = 900;
@@ -101,6 +106,7 @@ void Gps::begin() {
 
   const uint8_t timeGpsInterval = (mLastTimeTimeSet == 0) ? 1 : 240;
   mTimeGpsInterval = timeGpsInterval;
+  log_i("Requesting NAV-TIMEGPS every %u navigation cycles", unsigned(timeGpsInterval));
   if (usesValset()) {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeGpsInterval);
   } else {
@@ -848,7 +854,7 @@ bool Gps::setBaud() {
   // 1024 holds two bursts. More is useless, handle() drops data > 600ms old.
   mSerial.setRxBufferSize(1024);
 
-  mSerial.begin(115200, SERIAL_8N1);
+  mSerial.begin(115200, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   while(mSerial.read() >= 0) ;
 
   const uint32_t baudRates[] = {115200, 38400, 9600};
@@ -1072,7 +1078,7 @@ bool Gps::handle() {
   }
   auto between = handleStart - messageStarted;
   // ~150ms is needed if we write to SD
-  if (between > 160 && bytesProcessed > 0 || bytesProcessed > 1024) {
+  if ((between > 160 && bytesProcessed > 0) || bytesProcessed > 1024) {
     addStatisticsMessage(String("readGPSData(longDelay: ") + String(between)
       + "ms received " + String(bytesProcessed) + "(" + String(bytesAvailable) + ") in " + String(millis() - handleStart) + "ms)");
   }
@@ -1101,7 +1107,7 @@ static const String STATIC_MSG_PREFIX[] = {
 
 void Gps::addStatisticsMessage(String newMessage) {
   int prefix = -1;
-  for (int i = 0; i < (sizeof(STATIC_MSG_PREFIX)/sizeof(*STATIC_MSG_PREFIX)); i++) {
+  for (int i = 0; i < static_cast<int>(std::size(STATIC_MSG_PREFIX)); i++) {
     if (newMessage.startsWith(STATIC_MSG_PREFIX[i])) {
       prefix = i;
     }
@@ -1545,7 +1551,7 @@ void Gps::logFixFlags(const char *source, uint8_t flags) {
   mLastFixBits = bits;
   // Include iTOW so the statistics queue preserves repeated transitions.
   char message[80];
-  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%u",
+  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%" PRIu32,
            source, flags, (bits & GpsRecord::FIX_OK) != 0,
            (bits & GpsRecord::DIFF_SOLN) != 0, mIncomingGpsRecord.getTow());
   addStatisticsMessage(message);
@@ -1603,7 +1609,7 @@ void Gps::parseUbxMessage() {
       addStatisticsMessage("hwVersion: " + String(mGpsBuffer.monVer.hwVersion));
 
       // 30 byte blocks after swVersion and hwVersion, e.g. "PROTVER=40.00" or "GPS;GAL;BDS"
-      const size_t maxExtensions = sizeof(mGpsBuffer.monVer.extension) / sizeof(mGpsBuffer.monVer.extension[0]);
+      const size_t maxExtensions = std::size(mGpsBuffer.monVer.extension);
       size_t extensions = mGpsPayloadLength > 40 ? (mGpsPayloadLength - 40) / 30 : 0;
       if (extensions > maxExtensions) {
         extensions = maxExtensions;
@@ -1641,30 +1647,30 @@ void Gps::parseUbxMessage() {
     }
       break;
     case (uint16_t) UBX_MSG::MON_HW: {
-      const char* aStatus;
+      [[maybe_unused]] const char* antennaStatusText;
       if (is_neo6()) {
         switch (mGpsBuffer.monHw.aStatus) {
-          case mGpsBuffer.monHw.INIT: aStatus = "init"; break;
-          case mGpsBuffer.monHw.DONTKNOW: aStatus = "?"; break;
-          case mGpsBuffer.monHw.OK: aStatus = "ok"; break;
-          case mGpsBuffer.monHw.SHORT: aStatus = "short"; break;
-          case mGpsBuffer.monHw.OPEN: aStatus = "open"; break;
-          default: aStatus = "invalid";
+          case mGpsBuffer.monHw.INIT: antennaStatusText = "init"; break;
+          case mGpsBuffer.monHw.DONTKNOW: antennaStatusText = "?"; break;
+          case mGpsBuffer.monHw.OK: antennaStatusText = "ok"; break;
+          case mGpsBuffer.monHw.SHORT: antennaStatusText = "short"; break;
+          case mGpsBuffer.monHw.OPEN: antennaStatusText = "open"; break;
+          default: antennaStatusText = "invalid";
         }
-        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHw.aStatus, aStatus, mGpsBuffer.monHw.aPower, mGpsBuffer.monHw.agcCnt, mGpsBuffer.monHw.noisePerMs);
+        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHw.aStatus, antennaStatusText, mGpsBuffer.monHw.aPower, mGpsBuffer.monHw.agcCnt, mGpsBuffer.monHw.noisePerMs);
         mLastNoiseLevel = mGpsBuffer.monHw.noisePerMs;
         mLastGain = mGpsBuffer.monHw.agcCnt;
         mLastJamInd = mGpsBuffer.monHw.jamInd;
       } else {
         switch (mGpsBuffer.monHwNew.aStatus) {
-          case mGpsBuffer.monHwNew.INIT: aStatus = "init"; break;
-          case mGpsBuffer.monHwNew.DONTKNOW: aStatus = "?"; break;
-          case mGpsBuffer.monHwNew.OK: aStatus = "ok"; break;
-          case mGpsBuffer.monHwNew.SHORT: aStatus = "short"; break;
-          case mGpsBuffer.monHwNew.OPEN: aStatus = "open"; break;
-          default: aStatus = "invalid";
+          case mGpsBuffer.monHwNew.INIT: antennaStatusText = "init"; break;
+          case mGpsBuffer.monHwNew.DONTKNOW: antennaStatusText = "?"; break;
+          case mGpsBuffer.monHwNew.OK: antennaStatusText = "ok"; break;
+          case mGpsBuffer.monHwNew.SHORT: antennaStatusText = "short"; break;
+          case mGpsBuffer.monHwNew.OPEN: antennaStatusText = "open"; break;
+          default: antennaStatusText = "invalid";
         }
-        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHwNew.aStatus, aStatus, mGpsBuffer.monHwNew.aPower, mGpsBuffer.monHwNew.agcCnt, mGpsBuffer.monHwNew.noisePerMs);
+        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHwNew.aStatus, antennaStatusText, mGpsBuffer.monHwNew.aPower, mGpsBuffer.monHwNew.agcCnt, mGpsBuffer.monHwNew.noisePerMs);
         mLastNoiseLevel = mGpsBuffer.monHwNew.noisePerMs;
         mLastGain = mGpsBuffer.monHwNew.agcCnt;
         mLastJamInd = mGpsBuffer.monHwNew.jamInd;
@@ -1723,6 +1729,13 @@ void Gps::parseUbxMessage() {
       prepareGpsData(mGpsBuffer.navPvt.iTow, mMessageStarted);
       mIncomingGpsRecord.setInfo(mGpsBuffer.navPvt.numSV, mGpsBuffer.navPvt.fixType, mGpsBuffer.navPvt.flags);
       logFixFlags("NAV-PVT", mGpsBuffer.navPvt.flags);
+      if (usesValset() && mLastTimeTimeSet == 0 && mCurrentGpsRecord.hasValidFix()
+          && delayMs < 100 && receivedMs - mLastTimeGpsActivityMs >= TIMEGPS_POLL_INTERVAL_MS) {
+        // Poll alongside a fresh navigation solution if periodic TIMEGPS output is missing.
+        mLastTimeGpsActivityMs = receivedMs;
+        log_i("Valid GPS fix but no recent TIMEGPS, polling receiver");
+        sendUbx(UBX_MSG::NAV_TIMEGPS);
+      }
     }
       break;
     case (uint16_t) UBX_MSG::NAV_VELNED: {
@@ -1920,6 +1933,7 @@ void Gps::handleUbxNavSvInfo() {
 }
 
 void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uint32_t receivedMs, const uint32_t delayMs) {
+  mLastTimeGpsActivityMs = receivedMs;
   if (mCheckingBackupData) {
     mBbrTimeReplied = true;
     mBbrRtcValid = (message.valid & 0x03) == 0x03;
@@ -1943,8 +1957,13 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     mLastGpsWeek = message.week;
     mIncomingGpsRecord.setWeek(mLastGpsWeek);
   }
+  // A poll response can arrive in a separate UART burst. For initial sync
+  // on these receivers, include the time since the navigation epoch arrived.
+  const uint32_t timeDelayMs = usesValset() && mLastTimeTimeSet == 0
+    ? receivedMs - mIncomingGpsRecord.getCreatedAtMillisTicks()
+    : delayMs;
   if (!weekValid || !(message.valid & 1)
-      || delayMs >= 1000
+      || timeDelayMs >= 1000
       || message.tAcc >= (20 * 1000 * 1000 /* 20ms */)
       || (mLastTimeTimeSet != 0
           && (mLastTimeTimeSet + (2 * 60 * 1000 /* 2 minutes */)) >= receivedMs)) {
@@ -1956,7 +1975,7 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
   if (oldTime != newTime) {
     log_i("TIMEGPS set: %s -> %s", oldTime.c_str(), newTime.c_str());
     addStatisticsMessage(String("TIMEGPS set: ")
-                         + oldTime + " -> " + newTime + " delay " + String(delayMs)
+                         + oldTime + " -> " + newTime + " delay " + String(timeDelayMs)
                          + "ms. tAcc:" + String(message.tAcc) + "ns");
   }
   if (mLastTimeTimeSet != 0) {
@@ -1964,7 +1983,7 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     return;
   }
   int timeMessageInterval = 5;
-  if (delayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delayMs
+  if (timeDelayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delay
     mLastTimeTimeSet = receivedMs;
     timeMessageInterval = 4 * 60; // every 4 minutes
   }

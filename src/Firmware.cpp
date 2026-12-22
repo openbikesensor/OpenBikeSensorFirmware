@@ -23,14 +23,15 @@
 #include "Arduino.h"
 #include "Firmware.h"
 #include <algorithm>
-#include <WiFiClientSecure.h>
+#include <WiFi.h>
 #include <HTTPClient.h>
 #include <SD.h>
 #include <Update.h>
+#include <esp_image_format.h>
 #include <esp_ota_ops.h>
+#include <mbedtls/md.h>
 
-// https://docs.platformio.org/en/latest/platforms/espressif32.html#embedding-binary-data
-extern const uint8_t x509_crt_bundle_start[] asm("_binary_src_truststore_x509_crt_bundle_start");
+#include "utils/caBundle.h"
 
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
 static const size_t APP_PARTITION_SIZE = 0x380000; // read from part?
@@ -45,7 +46,7 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
     }
 
     WiFiClientSecure client;
-    if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
+    if (!unsafe) setObsCaBundle(client);
     else client.setInsecure();
     HTTPClient http;
     http.setUserAgent(mUserAgent);
@@ -75,43 +76,61 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
 bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
+  constexpr uint16_t idleTimeoutMs = 10000;
   WiFiClientSecure client;
-  if (!unsafe) client.setCACertBundle(x509_crt_bundle_start);
+  if (!unsafe) setObsCaBundle(client);
   else client.setInsecure();
   HTTPClient http;
   http.setUserAgent(mUserAgent);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  // Read the binary body directly, without HTTP/1.1 chunk framing.
+  http.useHTTP10(true);
+  http.setTimeout(idleTimeoutMs);
   progress(0, 999);
-  if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
+  const int status = http.begin(client, url) ? http.GET() : HTTPC_ERROR_NOT_CONNECTED;
+  log_i("Flash App download got HTTP result %d", status);
+  if (status != HTTP_CODE_OK) {
     http.end();
-    mLastMessage = "Download failed";
+    mLastMessage = "Flash App download failed (HTTP result " + String(status) + ")";
     return false;
   }
 
   const int expected = http.getSize();
-  bool ok = expected != 0 && Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN);
-  if (ok) {
-    Update.onProgress(progress);
-    Stream &stream = http.getStream();
-    byte buffer[1024];
-    size_t written = 0;
-    while (expected < 0 || written < size_t(expected)) {
-      const size_t wanted = expected < 0 ? sizeof(buffer) : std::min(sizeof(buffer), size_t(expected) - written);
-      const size_t count = stream.readBytes(buffer, wanted);
-      if (!count) break;
-      if (Update.write(buffer, count) != count) {
-        ok = false;
-        break;
-      }
-      written += count;
-    }
-    ok = ok && written && (expected < 0 || written == size_t(expected));
+  if (expected == 0 || !Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN)) {
+    http.end();
+    mLastMessage = expected == 0 ? "Flash App download was empty"
+                                 : (Update.hasError() ? Update.errorString() : "Could not start Flash App write");
+    return false;
   }
+
+  Update.onProgress(progress);
+  uint8_t buffer[1024];
+  size_t written = 0;
+  uint32_t lastData = millis();
+  auto &stream = http.getStream();
+  while (expected < 0 || written < size_t(expected)) {
+    const int available = stream.available();
+    if (available <= 0) {
+      if (!stream.connected() || millis() - lastData >= idleTimeoutMs) break;
+      delay(2);
+      continue;
+    }
+    size_t wanted = std::min(sizeof(buffer), size_t(available));
+    if (expected >= 0) wanted = std::min(wanted, size_t(expected) - written);
+    const int count = stream.read(buffer, wanted);
+    if (count <= 0 || Update.write(buffer, size_t(count)) != size_t(count)) break;
+    written += size_t(count);
+    lastData = millis();
+  }
+  const bool complete = written && (expected >= 0 ? written == size_t(expected) : !stream.connected());
   http.end();
+  log_i("Flash App download wrote %u bytes, expected %d", unsigned(written), expected);
+
   // Installing the helper must leave OBS selected for the next boot.
-  if (!ok || !Update.end(expected < 0)) {
+  if (!complete || !Update.end(expected < 0)) {
+    mLastMessage = Update.hasError() ? Update.errorString()
+                   : "Incomplete Flash App download after " + String(written) + " bytes";
     if (Update.isRunning()) Update.abort();
-    mLastMessage = Update.hasError() ? Update.errorString() : "Incomplete download";
     return false;
   }
   if (esp_ota_set_boot_partition(esp_ota_get_running_partition()) != ESP_OK) {
@@ -127,24 +146,23 @@ String Firmware::getLastMessage() {
 };
 
 const esp_partition_t* Firmware::findEspFlashAppPartition() {
-  const esp_partition_t *part
-    = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  for (const auto subtype : {ESP_PARTITION_SUBTYPE_APP_OTA_0, ESP_PARTITION_SUBTYPE_APP_OTA_1}) {
+    const auto *part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, subtype, nullptr);
+    esp_app_desc_t appDesc;
+    if (!part || esp_ota_get_partition_description(part, &appDesc) != ESP_OK ||
+        OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME != appDesc.project_name) {
+      continue;
+    }
 
-  esp_app_desc_t app_desc;
-  esp_err_t ret = ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_get_partition_description(part, &app_desc));
-
-  if (ret != ESP_OK || OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME != app_desc.project_name) {
-    part
-      = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1,
-                                 nullptr);
-    ret = ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_get_partition_description(part, &app_desc));
+    // A readable app description can survive damage to the boot image header.
+    const esp_partition_pos_t position{.offset = part->address, .size = part->size};
+    esp_image_metadata_t metadata{.start_addr = part->address};
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &position, &metadata) == ESP_OK) {
+      return part;
+    }
+    log_w("Invalid Flash App image in partition %s", part->label);
   }
-
-  if (ret == ESP_OK && OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME == app_desc.project_name) {
-    return part;
-  } else {
-    return nullptr;
-  }
+  return nullptr;
 }
 
 String Firmware::getFlashAppVersion() {

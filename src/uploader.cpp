@@ -28,8 +28,7 @@
 #include "utils/timeutils.h"
 #include "writer.h"
 
-// https://docs.platformio.org/en/latest/platforms/espressif32.html#embedding-binary-data
-extern const uint8_t x509_crt_bundle_start[] asm("_binary_src_truststore_x509_crt_bundle_start");
+#include "utils/caBundle.h"
 
 static char const *const HTTP_LOCATION_HEADER = "location";
 
@@ -37,7 +36,7 @@ Uploader::Uploader(String portalUrl, String userToken) :
     mPortalUrl(std::move(portalUrl)),
     mPortalUserToken(std::move(userToken)) {
   TimeUtils::setClockByNtpAndWait();
-  mWiFiClient.setCACertBundle(x509_crt_bundle_start);
+  setObsCaBundle(mWiFiClient);
 }
 
 /* Upload file as track data to "The Portal" as multipart form data.

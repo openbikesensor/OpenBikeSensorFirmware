@@ -41,14 +41,17 @@
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <esp_arduino_version.h>
-#include <mbedtls/sha256.h>
+#include <mbedtls/md.h>
 #include <mbedtls/base64.h>
 #include <cstdlib>
 #include <mbedtls/x509_crt.h>
 #include <memory>
 #include <new>
+#include <type_traits>
 
 #include <esp_https_server.h>
+#include <esp_chip_info.h>
+#include <esp_event.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
@@ -162,51 +165,55 @@ static const char* const xhrUpload =
   "hide(document.getElementById('prgbar'));"
   "hide(document.getElementById('prg'));"
   ""
-  "var fileName = '';"
-  "document.getElementById('file').addEventListener('change', function(e){"
-  "fileNameParts = e.target.value.split('\\\\');"
-  "fileName = fileNameParts[fileNameParts.length-1];"
-  "console.log(fileName);"
-  "document.getElementById('file-input').innerHTML = fileName;"
-  "});"
-  ""
   "const form = document.getElementById('upload-form');"
+  "const fileInput = document.getElementById('file');"
+  "const fileLabel = document.getElementById('file-input');"
+  "const button = document.getElementById('btn');"
+  "const status = document.getElementById('prg');"
+  "fileInput.addEventListener('change', function() {"
+  "fileLabel.textContent = fileInput.files.length ? fileInput.files[0].name : 'Choose file...';"
+  "});"
   "form.addEventListener('submit', function(e){"
   "e.preventDefault();"
-  "if (fileName == '') { alert('No file chosen'); return; }"
-  "console.log('Start upload...');"
+  "if (!fileInput.files.length) { alert('No file chosen'); return; }"
   ""
-  "var data = new FormData(form);"
-  "console.log(data);"
-  //https://developer.mozilla.org/en-US/docs/Web/API/FormData/values
-  "for (var v of data.values()) { console.log(v); }"
-  ""
-  "hide(document.getElementById('file-input'));"
-  "hide(document.getElementById('btn'));"
+  "hide(fileLabel);"
+  "hide(button);"
   "show(document.getElementById('prgbar'));"
-  "show(document.getElementById('prg'));"
+  "show(status);"
+  "const bar = document.getElementById('bar');"
+  "bar.style.width = '0%';"
+  "status.textContent = 'Uploading file...';"
   ""
-  "var xhr = new XMLHttpRequest();"
+  "const xhr = new XMLHttpRequest();"
   "xhr.open(form.method, form.action, true);"
-  "xhr.onreadystatechange = function(s) {"
-  "console.log(xhr.responseText);"
-  "if (xhr.readyState == 4 && xhr.status == 200) {"
-  "document.getElementById('prg').innerHTML = xhr.responseText;"
-  "} else if (xhr.readyState == 4 && xhr.status == 500) {"
-  "document.getElementById('prg').innerHTML = 'Upload error:' + xhr.responseText;"
-  "} else {"
-  "document.getElementById('prg').innerHTML = 'Unknown error';"
+  "function failed(message) {"
+  "status.textContent = message;"
+  "show(fileLabel);"
+  "show(button);"
   "}"
+  "xhr.onload = function() {"
+  "if (xhr.status === 200) status.textContent = xhr.responseText;"
+  "else failed('Upload failed (HTTP ' + xhr.status + '): ' + xhr.responseText);"
   "};"
+  "let uploaded = false;"
+  "xhr.onerror = function() {"
+  "failed(uploaded ? 'Connection lost while waiting for the result. Check the sensor before retrying.'"
+  " : 'Connection lost during upload. Reconnect to the sensor and try again.');"
+  "};"
+  "xhr.upload.addEventListener('load', function() {"
+  "uploaded = true;"
+  "bar.style.width = '100%';"
+  "status.textContent = 'File sent. Waiting for the sensor to process it...';"
+  "});"
   "xhr.upload.addEventListener('progress', function(evt) {"
   "if (evt.lengthComputable) {"
-  "var per = Math.round((evt.loaded * 100) / evt.total);"
-  "if(per == 100) document.getElementById('prg').innerHTML = 'Updating...';"
-  "else document.getElementById('prg').innerHTML = 'Upload progress: ' + per + '%';"
-  "document.getElementById('bar').style.width = per + '%';"
+  "const percent = Math.floor((evt.loaded * 100) / evt.total);"
+  "status.textContent = 'Upload progress: ' + percent + '%';"
+  "bar.style.width = percent + '%';"
   "}"
   "}, false);"
-  "xhr.send( data );"
+  "xhr.send(new FormData(form));"
   "});"
   ""
   "</script>";
@@ -532,7 +539,7 @@ static String ensureSdIsAvailable();
 static void moveToUploaded(const String &fileName);
 
 String getIp() {
-  if (WiFiClass::status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED) {
     return WiFi.softAPIP().toString();
   } else {
     return WiFi.localIP().toString();
@@ -549,7 +556,7 @@ void updateDisplay(DisplayDevice * const display, String action = "") {
     display->showTextOnGrid(0, 0, "Ver.:");
     display->showTextOnGrid(1, 0, OBSVersion);
 
-    if (WiFiClass::status() == WL_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED) {
       display->showTextOnGrid(0, 1, "SSID:");
       display->showTextOnGrid(1, 1, WiFi.SSID());
       display->showTextOnGrid(0, 2, "IP:");
@@ -759,6 +766,8 @@ bool CreateWifiSoftAP() {
 
 /* Actions to be taken when we get internet. */
 static void wifiConnectedActions() {
+  // Prefer low latency over battery life while serving configuration requests.
+  ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
   log_i("Connected to %s, IP: %s",
         WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   if (dnsServer) { // was used to announce AP ip
@@ -770,10 +779,10 @@ static void wifiConnectedActions() {
   } else {
     log_e("Error setting up MDNS responder!");
   }
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     TimeUtils::setClockByNtpAndWait(WiFi.gatewayIP().toString().c_str());
   }
-  if (SD.begin() && WiFiClass::status() == WL_CONNECTED 
+  if (SD.begin() && WiFi.status() == WL_CONNECTED
        && (!gps.moduleIsAlive() || gps.is_neo6())) {
     AlpData::update(obsDisplay);
   }
@@ -802,7 +811,7 @@ bool initWifi(const std::string & ssid, const std::string & password) {
   httpOptIn = wifiNetworkIsTrusted = false;
   WiFi.disconnect();
   tryWiFiConnect();
-  bool connected = WiFiClass::status() == WL_CONNECTED;
+  bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) {
     theObsConfig->saveConfig();
     wifiConnectedActions();
@@ -816,7 +825,7 @@ bool initWifi(const std::string & ssid, const std::string & password) {
 /* Callback for improv - status of device */
 static ObsImprov::State improvCallbackGetWifiStatus() {
   ObsImprov::State result;
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     result = ObsImprov::State::PROVISIONED;
   } else  { // not sure for STATE_PROVISIONING
     result = ObsImprov::State::READY;
@@ -826,7 +835,7 @@ static ObsImprov::State improvCallbackGetWifiStatus() {
 
 static std::string improvCallbackGetDeviceUrl() {
   std::string url = "";
-  if (WiFiClass::status() == WL_CONNECTED) {
+  if (WiFi.status() == WL_CONNECTED) {
     theObsConfig->saveConfig();
     url += "https://";
     url += WiFi.localIP().toString().c_str();
@@ -845,6 +854,16 @@ static void createImprovServer() {
                            ESP.getChipModel(),
                            OBS_ID.c_str());
 }
+
+#if CONFIG_ESP_HTTPS_SERVER_EVENTS
+static void logHttpsError(void *, esp_event_base_t, int32_t, void *eventData) {
+  const auto &error = *static_cast<const esp_https_server_last_error_t *>(eventData);
+  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  log_w("HTTPS TLS error: %s (%d), TLS code %d, free internal heap %u bytes, largest block %u bytes",
+        esp_err_to_name(error.last_error), int(error.last_error), error.esp_tls_error_code,
+        unsigned(heap_caps_get_free_size(internal)), unsigned(heap_caps_get_largest_free_block(internal)));
+}
+#endif
 
 void startServer(ObsConfig *obsConfig) {
   theObsConfig = obsConfig;
@@ -874,7 +893,7 @@ void startServer(ObsConfig *obsConfig) {
 
   tryWiFiConnect();
 
-  if (WiFiClass::status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
     WiFi.setHostname("obs");
     CreateWifiSoftAP();
@@ -884,6 +903,10 @@ void startServer(ObsConfig *obsConfig) {
     wifiConnectedActions();
   }
 
+#if CONFIG_ESP_HTTPS_SERVER_EVENTS
+  ESP_ERROR_CHECK_WITHOUT_ABORT(
+    esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, HTTPS_SERVER_EVENT_ERROR, logHttpsError, nullptr));
+#endif
   createNativeHttpsServer();
   createImprovServer();
 }
@@ -901,7 +924,7 @@ static void setWifiMultiAps() {
 }
 
 static void tryWiFiConnect() {
-  if (WiFiClass::setHostname("obs")) {
+  if (!WiFiClass::setHostname("obs")) {
     log_e("Failed to set hostname to 'obs'.");
   }
   if (theObsConfig->getNumberOfWifiConfigs() == 0) {
@@ -932,17 +955,9 @@ static String keyValue(const String& key, const String& value, const String& suf
   return "<b>" + ObsUtils::encodeForXmlText(key) + ":</b> " + value + suffix + "<br />";
 }
 
-static String keyValue(const String& key, const uint32_t value, const String& suffix = "") {
+template <typename Number, std::enable_if_t<std::is_integral<Number>::value, int> = 0>
+static String keyValue(const String& key, Number value, const String& suffix = "") {
   return keyValue(key, String(value), suffix);
-}
-
-static String keyValue(const String& key, const int32_t value, const String& suffix = "") {
-  return keyValue(key, String(value), suffix);
-}
-
-static String keyValue(const String& key, const uint64_t value, const String& suffix = "") {
-  // is long this sufficient?
-  return keyValue(key, String((unsigned long) value), suffix);
 }
 
 static String appVersion(const esp_partition_t *partition) {
@@ -962,7 +977,7 @@ static String appVersion(const esp_partition_t *partition) {
 }
 
 static String wifiSatusAsString() {
-  switch (WiFiClass::status()) {
+  switch (WiFi.status()) {
     case WL_NO_SHIELD:
       return "No WiFi shield";
     case WL_IDLE_STATUS:
@@ -1017,7 +1032,7 @@ static bool currentUtc(HttpsUtc &now) {
 static HttpsStoreResult generateIdentity(HttpsSpiffsStorage &storage, bool recovering) {
   // Wi-Fi supplies entropy. Station addresses change, so use the configured
   // fallback AP address in station mode and the live address in AP mode.
-  const bool station = WiFiClass::status() == WL_CONNECTED;
+  const bool station = WiFi.status() == WL_CONNECTED;
   const IPAddress ip = station ? obsApAddress : WiFi.softAPIP();
   if ((!station && !(WiFi.getMode() & WIFI_MODE_AP)) || !uint32_t(ip)) return HttpsStoreResult::Invalid;
   const uint8_t address[] = {ip[0], ip[1], ip[2], ip[3]};
@@ -1072,7 +1087,7 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   }
 
   uint8_t digest[32];
-  if (mbedtls_sha256_ret(der, length, digest, 0) == 0) {
+  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der, length, digest) == 0) {
     res->print("<div style='overflow-wrap:anywhere'>");
     res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
     res->print("</div>");
@@ -1081,11 +1096,19 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
   mbedtls_x509_crt cert;
   mbedtls_x509_crt_init(&cert);
   if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
-    res->print(keyValue("Public key", String(mbedtls_pk_get_name(&cert.pk)) + " " +
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+    const auto keyType = mbedtls_pk_get_key_type(&cert.pk);
+    const bool isEc = PSA_KEY_TYPE_IS_ECC(keyType);
+    const char *keyName = isEc ? "EC" : (PSA_KEY_TYPE_IS_RSA(keyType) ? "RSA" : "Unknown");
+#else
+    const bool isEc = mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY);
+    const char *keyName = mbedtls_pk_get_name(&cert.pk);
+#endif
+    res->print(keyValue("Public key", String(keyName) + " " +
                         String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
     res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
     res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
-    if (mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY)) {
+    if (isEc) {
       res->print(keyValue("Validity by device clock", certificateStatus(cert)));
     }
   } else {
@@ -1107,7 +1130,9 @@ static void handleAbout(Request *req, Response *res) {
 
   res->print("<h3>ESP32</h3>");
   res->print(keyValue("Chip Model", ESP.getChipModel()));
-  res->print(keyValue("Chip Revision", ESP.getChipRevision()));
+  esp_chip_info_t chip;
+  esp_chip_info(&chip);
+  res->print(keyValue("Chip Revision", String("v") + chip.revision / 100 + "." + chip.revision % 100));
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));
@@ -1266,7 +1291,6 @@ static void handleAbout(Request *req, Response *res) {
     page += keyValue("RSSI", WiFi.RSSI(), "dBm");
     page += keyValue("DNS", WiFi.dnsIP().toString());
     page += keyValue("Status", wifiSatusAsString());
-    page += keyValue("AutoConnect", WiFi.getAutoConnect() == 0 ? "Disabled" : "Enabled");
     page += keyValue("AutoReconnect", WiFi.getAutoReconnect() == 0 ? "Disabled" : "Enabled");
     page += keyValue("BSSID", WiFi.BSSIDstr());
   }
@@ -1333,7 +1357,7 @@ static void handleBackupDownload(Request *, Response * res) {
 
 static void handleBackupRestore(Request *req, Response *res) {
   String json;
-  const bool received = req->upload([&](const uint8_t *bytes, size_t count) {
+  const bool received = req->upload([&json](const uint8_t *bytes, size_t count) {
     return json.length() + count <= 16384 && !memchr(bytes, 0, count) &&
            json.concat(reinterpret_cast<const char *>(bytes), count);
   });
@@ -1843,7 +1867,7 @@ static void handleFlashUpdate(Request *, Response * res) {
                        "Installed Flash App version is " + flashAppVersion + ".");
   } else {
     html.replace("{description}",
-                        "Flash App not installed.");
+                        "Install or repair the Flash App here before updating OBS firmware.");
   }
   replaceHtml(html, "{method}", "/updateFlash");
   replaceHtml(html, "{accept}", ".bin");
@@ -1866,20 +1890,24 @@ static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
   res->setStatusCode(202);
   res->setStatusText("Accepted");
   sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
-<p id="status" role="status">Downloading firmware. The web interface will reconnect when the update finishes.</p>
+<p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
+<p><button id="check-status" type="button">Check update status</button></p>
 <p><a href="/about">About</a> · <a href="/updatesd">Update Firmware</a></p>
 <script>
-function checkStatus() {
+const checkStatus = document.getElementById('check-status');
+checkStatus.addEventListener('click', function() {
+  checkStatus.disabled = true;
   const xhr = new XMLHttpRequest();
   xhr.open('GET', '/updateStatus');
   xhr.timeout = 4000;
   xhr.onloadend = function() {
-    if (xhr.status === 200) document.getElementById('status').textContent = xhr.responseText;
-    else setTimeout(checkStatus, 2000);
+    checkStatus.disabled = false;
+    document.getElementById('status').textContent = xhr.status === 200
+      ? xhr.responseText
+      : 'Status unavailable. Check again when the sensor is back in server mode.';
   };
   xhr.send();
-}
-setTimeout(checkStatus, 2000);
+});
 </script>)HTML");
   if (res->finalize() == ESP_OK) {
     touchConfigServerHttp();
@@ -1904,7 +1932,7 @@ static void handleFlashFileUpdateAction(Request *req, Response *res) {
     obsDisplay->drawProgressBar(4, pos, all);
   });
   bool started = false;
-  const bool received = req->upload([&](const uint8_t *data, size_t count) {
+  const bool received = req->upload([&started](const uint8_t *data, size_t count) {
     if (!started) started = Update.begin();
     return started && Update.write(const_cast<uint8_t *>(data), count) == count;
   });
@@ -2174,7 +2202,7 @@ static bool checkHttpPin(const String &incomingPassword) {
   if (httpPin.length() < 1) {
     // Generate a new random PIN
     char defaultHttpPin[7];
-    snprintf(defaultHttpPin, 7, "%06u", esp_random() % 1000000);
+    snprintf(defaultHttpPin, 7, "%06u", static_cast<unsigned>(esp_random() % 1000000));
     httpPin = String(defaultHttpPin);
 
     // Store the PIN so it does not change
@@ -2192,6 +2220,9 @@ static bool checkHttpPin(const String &incomingPassword) {
   obsDisplay->cleanGridCell(0, 4);
   obsDisplay->cleanGridCell(1, 3);
   obsDisplay->cleanGridCell(1, 4);
+  // Intentionally expose the PIN over USB as well as on the display.
+  // It guards against unexpected remote access, not possession of a lost device.
+  log_i("HTTP password: %s", httpPin.c_str());
   obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
   return false;
 }
@@ -2238,9 +2269,10 @@ void configServerHandle() {
 static void handleFirmwareUpdateSd(Request *, Response * res) {
   String html = createPage(updateSdIndex, xhrUpload);
   replaceDefault(html, "Update Firmware", "/updateSdUrl");
-  replaceHtml(html, "{firmwareFilter}", isObsPro()
-                     ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
-                     : " || asset.name.endsWith(\"firmware.bin\")");
+  // Both branches are fixed JavaScript expressions inside a script element.
+  html.replace("{firmwareFilter}", isObsPro()
+                ? " || asset.name.endsWith(\"firmware-obspro.bin\")"
+                : " || asset.name.endsWith(\"firmware.bin\")");
   replaceHtml(html, "{releaseApiUrl}",
               "https://api.github.com/repos/openbikesensor/OpenBikeSensorFirmware/releases?per_page=5");
   String flashAppVersion = Firmware::getFlashAppVersion();
@@ -2250,7 +2282,7 @@ static void handleFirmwareUpdateSd(Request *, Response * res) {
                        "Current Flash App version is " + flashAppVersion + ".");
   } else {
     html.replace("{description}",
-                       "<a href='/updateFlash'>Install Flash App 1st!</a>");
+                       "<a href='/updateFlash'>Install or repair the Flash App first.</a>");
   }
   replaceHtml(html, "{method}", "/updatesd");
   replaceHtml(html, "{accept}", ".bin");
@@ -2272,6 +2304,7 @@ static bool mkSdFlashDir() {
 }
 
 static constexpr auto stagedFirmware = "/sdflash/obsnew.tmp";
+static constexpr auto flashAppRequired = "Flash App missing or invalid. Reinstall it from Update Flash App.";
 
 static String activateSdFirmware(bool received) {
   // FatFS cannot rename over an existing file. Keep the previous image
@@ -2279,7 +2312,7 @@ static String activateSdFirmware(bool received) {
   constexpr auto target = "/sdflash/app.bin";
   constexpr auto previous = "/sdflash/obsold.tmp";
   String error = received ? Firmware::checkSdFirmware(stagedFirmware) : String("SD transfer failed.");
-  if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = "Flash App not installed!";
+  if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = flashAppRequired;
   const bool replace = SD.exists(target);
   if (error.isEmpty() && replace && (SD.exists(previous) || !SD.rename(target, previous))) {
     error = "Cannot back up app.bin.";
@@ -2304,6 +2337,11 @@ static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
 }
 
 static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
+  if (Firmware::getFlashAppVersion().isEmpty()) {
+    res->setStatusCode(409);
+    sendPlainText(res, flashAppRequired);
+    return;
+  }
   if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     obsDisplay->showTextOnGrid(0, 3, "Error");
     obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
@@ -2313,11 +2351,17 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   File file = SD.open(stagedFirmware, FILE_WRITE);
   size_t written = 0;
+  bool sdWriteFailed = false;
   bool received = false;
+  log_i("Receiving firmware file for SD staging");
   if (file) {
-    received = req->upload([&](const uint8_t *data, size_t count) {
-      if (file.write(data, count) != count) return false;
-      written += count;
+    received = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
+      const size_t stored = file.write(data, count);
+      written += stored;
+      if (stored != count) {
+        sdWriteFailed = true;
+        return false;
+      }
       if (written / 16384 != (written - count) / 16384) {
         obsDisplay->drawWaitBar(4, written / 16384);
       }
@@ -2326,15 +2370,21 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   file.close();
   obsDisplay->clearProgressBar(4);
+  if (received && written) {
+    log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
+  }
   const String error = activateSdFirmware(received && written);
   if (error.isEmpty()) {
-    sendHtml(res, "Upload ok, will reboot!");
+    log_i("Firmware validated. Rebooting into the Flash App.");
+    sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
     res->finalize();
     delay(1000);
     ESP.restart();
   } else {
+    const String message = sdWriteFailed ? String("SD write failed.") : error;
+    log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
     res->setStatusCode(500);
-    res->print(error);
+    sendPlainText(res, message);
   }
 }
 
@@ -2479,7 +2529,7 @@ void processFirmwareDownload() {
   } else if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     error = "SD staging unavailable.";
   } else if (Firmware::getFlashAppVersion().isEmpty()) {
-    error = "Flash App not installed!";
+    error = flashAppRequired;
   } else {
     error = activateSdFirmware(firmware.downloadToSd(download.url, stagedFirmware, download.unsafe));
     if (error.isEmpty()) {
@@ -2570,13 +2620,8 @@ static void createNativeHttpsServer() {
   nativeCertLength = identity.certLength;
 
   httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
-#if ESP_IDF_VERSION_MAJOR >= 6
   config.servercert = nativeCert;
   config.servercert_len = nativeCertLength;
-#else
-  config.cacert_pem = nativeCert;
-  config.cacert_len = nativeCertLength;
-#endif
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
@@ -2614,7 +2659,8 @@ static void createNativeHttpsServer() {
     return;
   }
   uint8_t digest[32];
-  if (mbedtls_sha256_ret(nativeCert, nativeCertLength, digest, 0) == 0) {
+  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                 nativeCert, nativeCertLength, digest) == 0) {
     std::lock_guard<std::mutex> lock(serverStateMutex);
     activeFingerprint = ObsUtils::sha256ToString(digest);
     toggleCertificateDisplay();

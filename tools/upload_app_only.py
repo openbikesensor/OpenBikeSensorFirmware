@@ -30,6 +30,12 @@ TABLE_SHA256 = "de21d7594719a129d527a16d37e4747f63d48b24590e265a6c4f1d758b243ac9
 PRO_BOOTLOADER_SHA256 = "3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8"
 
 
+# Espressif32 9.0.0 OBS bootloader and complete stock boot_app0.bin.
+# Both boards booted ota_0 with this exact pair, including the unused zero record.
+OBS9_BOOTLOADER_SHA256 = "5ec0756f2ef2b3c921799e02d9df74613eb7a3ae37b4c7f668c13390e41433c1"
+STOCK_OTADATA_SHA256 = "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+
+
 def check_boot_selection(otadata, *, allow_undefined_zero=False):
     selections = []
     for offset in (0, SECTOR_SIZE):
@@ -110,9 +116,12 @@ def upload(args):
             raise ValueError("Installed partition table differs from the released OBS layout")
         if before[BOOTLOADER_OFFSET:BOOTLOADER_OFFSET + len(bootloader)] != bootloader:
             raise ValueError("Installed bootloader differs from the supplied known OBS bootloader")
+        otadata = before[OTADATA_OFFSET:APP_OFFSET]
+        digest = hashlib.sha256(bootloader).hexdigest()
+        stock_obs9 = (digest == OBS9_BOOTLOADER_SHA256 and
+                      hashlib.sha256(otadata).hexdigest() == STOCK_OTADATA_SHA256)
         sequence = check_boot_selection(
-            before[OTADATA_OFFSET:APP_OFFSET],
-            allow_undefined_zero=hashlib.sha256(bootloader).hexdigest() == PRO_BOOTLOADER_SHA256,
+            otadata, allow_undefined_zero=digest == PRO_BOOTLOADER_SHA256 or stock_obs9,
         )
         original_app = before[APP_OFFSET:APP_END]
         check_image(original_app, application=True, exact=False)

@@ -22,6 +22,7 @@
  */
 
 #include <utils/timeutils.h>
+#include <cinttypes>
 #include "writer.h"
 #include "utils/file.h"
 
@@ -56,14 +57,15 @@ void FileWriter::correctFilename() {
   auto start = time(nullptr);
   unsigned long passedSeconds = (millis() - mStartedMillis) / 1000L;
   start -= passedSeconds;
-  gmtime_r(&start, &startTm);
-  if (startTm.tm_year + 1900 > 2022) {
+  if (gmtime_r(&start, &startTm) && startTm.tm_year > 2022 - 1900) {
     char name[32];
-    snprintf(name, sizeof (name), "/%04d-%02d-%02dT%02d.%02d.%02d-%4x",
-             startTm.tm_year + 1900, startTm.tm_mon + 1, startTm.tm_mday,
-             startTm.tm_hour, startTm.tm_min, startTm.tm_sec,
-             (uint16_t)(ESP.getEfuseMac() >> 32));
-    const String newName = name + mFileExtension;
+    if (!strftime(name, sizeof(name), "/%Y-%m-%dT%H.%M.%S-", &startTm)) {
+      return;
+    }
+    char chipSuffix[5];
+    snprintf(chipSuffix, sizeof(chipSuffix), "%4x",
+             unsigned(uint16_t(ESP.getEfuseMac() >> 32)));
+    const String newName = String(name) + chipSuffix + mFileExtension;
     if(!SD.exists(mFileName.c_str()) || // already written
       SD.rename(mFileName.c_str(), newName.c_str())) {
       mFileName = newName;
@@ -72,7 +74,7 @@ void FileWriter::correctFilename() {
   }
 }
 
-uint16_t FileWriter::getBufferLength() const {
+size_t FileWriter::getBufferLength() const {
   return mBuffer.length();
 }
 
@@ -92,7 +94,7 @@ bool FileWriter::appendString(const String &s) {
 #ifdef DEVELOP
   if (!stored) {
     Serial.printf("File buffer overflow, not allowed to write - "
-                  "will skip, memory is at %dk, buffer at %u.\n",
+                  "will skip, memory is at %dk, buffer at %zu.\n",
                   ESP.getFreeHeap() / 1024, getBufferLength());
   }
 #endif
@@ -121,7 +123,7 @@ unsigned long FileWriter::getWriteTimeMillis() const {
   return mWriteTimeMillis;
 }
 
-bool CSVFileWriter::writeHeader(String trackId) {
+bool CSVFileWriter::writeHeader(const String &trackId) {
   String header;
   header += "OBSDataFormat=2&";
   header += "OBSFirmwareVersion=" + String(OBSVersion) + "&";
@@ -199,14 +201,16 @@ bool CSVFileWriter::append(DataSet &set) {
   }
 
   tm time;
-  gmtime_r(&(set.time), &time);
   char date[32];
-  snprintf(date, sizeof(date),
-    "%02d.%02d.%04d;%02d:%02d:%02d;%u;",
-    time.tm_mday, time.tm_mon + 1, time.tm_year + 1900,
-    time.tm_hour, time.tm_min, time.tm_sec, set.millis);
+  if (!gmtime_r(&set.time, &time) ||
+      !strftime(date, sizeof(date), "%d.%m.%Y;%H:%M:%S;", &time)) {
+    return false;
+  }
+  char millisField[sizeof("4294967295;")];
+  snprintf(millisField, sizeof(millisField), "%" PRIu32 ";", set.millis);
 
   csv += date;
+  csv += millisField;
   csv += set.comment;
 
 // FIXME #ifdef DEVELOP

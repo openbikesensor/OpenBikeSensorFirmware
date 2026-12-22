@@ -2,6 +2,7 @@
 """Exercise the application-only uploader with real images and simulated flash."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import struct
 import sys
@@ -40,6 +41,12 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.original = (images.installed / "firmware.bin").read_bytes()
         self.candidate = self.args.app.read_bytes()
         self.assertNotEqual(self.original, self.candidate)
+        # Designate one of the real ESP32 images as the known Pro bootloader
+        # in simulated flash, while exercising the uploader's digest check.
+        self.known_bootloader = images.firmware / "bootloader.bin"
+        digest = hashlib.sha256(self.known_bootloader.read_bytes()).hexdigest()
+        self.assertNotEqual(digest, hashlib.sha256(self.args.bootloader.read_bytes()).hexdigest())
+        self.enterContext(patch.object(uploader, "PRO_BOOTLOADER_SHA256", digest))
         self.enterContext(patch.dict("os.environ", {"OBS_APP_ONLY_BACKUP_DIR": str(directory)}))
 
         self.rom = Mock(spec=uploader.ESP32ROM)
@@ -95,8 +102,23 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.simulate_flash(records=(ota_record(11), ota_record(12)))
         self.assert_rejected("Expected a stable ota_0 selection")
 
+    def test_obs9_stock_metadata(self):
+        # Stock records have erased labels, unlike the zero-filled simulator labels.
+        records = tuple(r[:4] + b"\xff" * 20 + r[24:] for r in PRO_OTA_RECORDS)
+        self.simulate_flash(records=records)
+        self.assert_rejected("invalid sequence or CRC")
+        digest = hashlib.sha256(self.args.bootloader.read_bytes()).hexdigest()
+        with patch.object(uploader, "OBS9_BOOTLOADER_SHA256", digest):
+            self.simulate_flash(records=PRO_OTA_RECORDS)
+            self.assert_rejected("invalid sequence or CRC")
+            self.simulate_flash(records=records)
+            uploader.upload(self.args)
+            self.transport.write_flash.assert_called_once_with(
+                self.stub, [(uploader.APP_OFFSET, self.candidate)]
+            )
+
     def test_pro_preflight_accepts_older_zero_for_known_bootloader(self):
-        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.args.bootloader = self.known_bootloader
         self.simulate_flash(records=PRO_OTA_RECORDS)
         uploader.upload(self.args)
         self.transport.write_flash.assert_called_once_with(
@@ -109,17 +131,17 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.assert_rejected("invalid sequence or CRC")
 
     def test_pro_preflight_rejects_zero_as_the_only_valid_sequence(self):
-        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.args.bootloader = self.known_bootloader
         self.simulate_flash(records=(PRO_OTA_RECORDS[1], ota_record(1, state=3)))
         self.assert_rejected("Expected a stable ota_0 selection")
 
     def test_pro_preflight_rejects_zero_with_corrupt_crc(self):
-        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.args.bootloader = self.known_bootloader
         self.simulate_flash(records=(PRO_OTA_RECORDS[0], ota_record(0, 0xFFFFFFFF, valid_crc=False)))
         self.assert_rejected("invalid sequence or CRC")
 
     def test_pro_preflight_rejects_zero_with_unverified_state(self):
-        self.args.bootloader = images.firmware / "bootloader.bin"
+        self.args.bootloader = self.known_bootloader
         self.simulate_flash(records=(PRO_OTA_RECORDS[0], ota_record(0, state=2)))
         self.assert_rejected("invalid sequence or CRC")
 

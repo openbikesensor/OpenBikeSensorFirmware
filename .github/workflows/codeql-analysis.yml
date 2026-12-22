@@ -41,6 +41,9 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v7
 
+    - name: Mark checkout as safe for Git
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
     # Initializes the CodeQL tools for scanning.
     - name: Initialize CodeQL
       uses: github/codeql-action/init@v4

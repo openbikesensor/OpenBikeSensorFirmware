@@ -30,56 +30,51 @@ const BLEUUID ObsService::OBS_BUTTON_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE6
 const BLEUUID ObsService::OBS_OFFSET_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000004");
 const BLEUUID ObsService::OBS_TRACK_ID_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000005");
 
-ObsService::ObsService(const uint16_t leftOffset, const uint16_t rightOffset, const String &trackId) {
-  uint8_t offsets[4];
-  memcpy(offsets, &leftOffset, 2);
-  memcpy(&offsets[2], &rightOffset, 2);
-  mOffsetCharacteristic.setValue(offsets, 4);
-  mTrackIdCharacteristic.setValue(trackId.c_str());
-}
+ObsService::ObsService(uint16_t leftOffset, uint16_t rightOffset, const String &trackId)
+  : mOffsets{leftOffset, rightOffset}, mTrackId(trackId) {}
 
-void ObsService::setup(BLEServer *pServer) {
-  // Each characteristic needs 2 handles and descriptor 1 handle.
-  mService = pServer->createService(OBS_SERVICE_UUID); // Keep the default, 18);
+void ObsService::setup(BLEServer &server) {
+  mService = server.createService(OBS_SERVICE_UUID);
 
-  mService->addCharacteristic(&mTimeCharacteristic);
-  mTimeCharacteristic.setCallbacks(&mTimeCharacteristicsCallback);
+  auto time = mService.createCharacteristic(
+    OBS_TIME_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
+  time.onRead([](BLECharacteristic &characteristic, const BLEConnInfo &) {
+    characteristic.setValue(static_cast<uint32_t>(millis()));
+  });
 
-  mService->addCharacteristic(&mDistanceCharacteristic);
-  mDistanceCharacteristic.addDescriptor(&mDistanceConfiguration);
+  mDistanceCharacteristic = mService.createCharacteristic(
+    OBS_DISTANCE_CHARACTERISTIC_UUID, BLEProperty::Notify, BLEPermission::None);
+  mButtonCharacteristic = mService.createCharacteristic(
+    OBS_BUTTON_CHARACTERISTIC_UUID, BLEProperty::Notify, BLEPermission::None);
 
-  mService->addCharacteristic(&mButtonCharacteristic);
-  mButtonCharacteristic.addDescriptor(new BLE2902);
+  auto offset = mService.createCharacteristic(
+    OBS_OFFSET_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
+  offset.setValue(reinterpret_cast<const uint8_t *>(mOffsets), sizeof(mOffsets));
 
-  mService->addCharacteristic(&mOffsetCharacteristic);
-
-  mService->addCharacteristic(&mTrackIdCharacteristic);
+  mService.createCharacteristic(
+    OBS_TRACK_ID_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
+  ).setValue(mTrackId);
 }
 
 bool ObsService::shouldAdvertise() {
   return true;
 }
 
-BLEService* ObsService::getService() {
+BLEService ObsService::getService() const {
   return mService;
 }
 
 void ObsService::newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
-  if (mDistanceConfiguration.getNotifications()) {
-    sendEventData(&mDistanceCharacteristic, millis, leftValue, rightValue);
+  if (mDistanceCharacteristic.getSubscribedCount() != 0) {
+    sendEventData(mDistanceCharacteristic, millis, leftValue, rightValue);
   }
 }
 
 void ObsService::newPassEvent(uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
-  sendEventData(&mButtonCharacteristic, millis, leftValue, rightValue);
+  sendEventData(mButtonCharacteristic, millis, leftValue, rightValue);
 }
 
-void ObsTimeServiceCallback::onRead(BLECharacteristic *pCharacteristic) {
-  uint32_t value = millis();
-  pCharacteristic->setValue(value);
-}
-
-void ObsService::sendEventData(BLECharacteristic *characteristic, uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
+void ObsService::sendEventData(BLECharacteristic &characteristic, uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
   uint8_t event[8];
   memcpy(event, &millis, sizeof(millis));
   if (leftValue == MAX_SENSOR_VALUE) {
@@ -90,6 +85,6 @@ void ObsService::sendEventData(BLECharacteristic *characteristic, uint32_t milli
     rightValue = 0xffff;
   }
   memcpy(&event[6], &rightValue, sizeof(rightValue));
-  characteristic->setValue(event, 8);
-  characteristic->notify();
+  characteristic.setValue(event, 8);
+  characteristic.notify();
 }

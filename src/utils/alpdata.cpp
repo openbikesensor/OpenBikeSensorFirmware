@@ -27,7 +27,7 @@
 #include "alpdata.h"
 #include "timeutils.h"
 
-extern const uint8_t x509_crt_bundle_start[] asm("_binary_src_truststore_x509_crt_bundle_start");
+#include "caBundle.h"
 
 /* Download http://alp.u-blox.com/current_14d.alp (ssl?) if there is a new one
  * Takes 5 seconds to update the data.
@@ -57,7 +57,7 @@ void AlpData::update(DisplayDevice *display) {
   display->showTextOnGrid(0, 5, "ALP data...");
 
   WiFiClientSecure wiFiClient;
-  wiFiClient.setCACertBundle(x509_crt_bundle_start);
+  setObsCaBundle(wiFiClient);
   HTTPClient httpClient;
   httpClient.begin(wiFiClient, ALP_DOWNLOAD_URL);
   const char *lastModifiedHeaderName = "Last-Modified";
@@ -147,7 +147,8 @@ uint16_t AlpData::fill(uint8_t *data, size_t ofs, uint16_t dataSize) {
   }
 // not closing the file saves 10ms per message
 // - need to take care when writing!
-  return read;
+  // A failed read must reach the GPS caller as an empty result.
+  return read > 0 && read <= dataSize ? static_cast<uint16_t>(read) : 0;
 }
 
 /* Used to save AidIni data. */
@@ -176,7 +177,8 @@ size_t AlpData::loadMessage(uint8_t *data, size_t size) {
   return result;
 }
 
-void AlpData::save(const uint8_t *data, size_t offset, int length) {
+void AlpData::save([[maybe_unused]] const uint8_t *data, [[maybe_unused]] size_t offset,
+                   [[maybe_unused]] int length) {
 #ifdef RANDOM_ACCESS_FILE_AVAILAVLE
   // this is currently not possible to seek and modify data within an existing
   // file, we can only append :(

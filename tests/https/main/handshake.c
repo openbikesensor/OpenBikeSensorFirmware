@@ -17,7 +17,9 @@
 #include "httpsCredentials.h"
 #include "handshake.h"
 
-#if ESP_IDF_VERSION_MAJOR >= 6 && CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE
+#if defined(OBS_ARDUINO_HTTPS_PROBE)
+#include "nvs.h"
+#elif ESP_IDF_VERSION_MAJOR >= 6 && CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE
 #error "The application-only test must not write PHY calibration to NVS"
 #endif
 
@@ -120,7 +122,7 @@ static esp_err_t restart_listener(httpd_req_t *req)
 static httpd_handle_t start_server(identity_t *id, bool accept_fixture)
 {
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
-#if ESP_IDF_VERSION_MAJOR >= 6
+#if ESP_IDF_VERSION_MAJOR >= 5
     config.servercert = id->cert;
     config.servercert_len = id->cert_len;
 #else
@@ -168,6 +170,14 @@ static void stop_server(httpd_handle_t server)
 
 void start_test_ap(uint8_t ap_ipv4[4])
 {
+#ifdef OBS_ARDUINO_HTTPS_PROBE
+    // The prebuilt SDK enables PHY persistence. With the default NVS
+    // partition uninitialized, the PHY driver cannot open it to save data.
+    nvs_handle_t handle;
+    const esp_err_t nvs_status = nvs_open("phy", NVS_READONLY, &handle);
+    if (nvs_status == ESP_OK) nvs_close(handle);
+    ESP_ERROR_CHECK(nvs_status == ESP_ERR_NVS_NOT_INITIALIZED ? ESP_OK : ESP_ERR_INVALID_STATE);
+#endif
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_t *ap = esp_netif_create_default_wifi_ap();

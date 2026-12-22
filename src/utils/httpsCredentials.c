@@ -11,7 +11,11 @@
 #if ESP_IDF_VERSION_MAJOR >= 6
 #include "psa/crypto.h"
 #else
+#if ESP_IDF_VERSION_MAJOR == 5
+#include "esp_random.h"
+#else
 #include "esp_system.h"
+#endif
 #include "mbedtls/ecp.h"
 
 static int random_bytes(void *context, unsigned char *output, size_t length)
@@ -47,7 +51,11 @@ int obs_tls_check_pair(const uint8_t *key_der, size_t key_len,
     mbedtls_x509_crt cert;
     mbedtls_pk_init(&key);
     mbedtls_x509_crt_init(&cert);
+#if ESP_IDF_VERSION_MAJOR == 5
+    int ret = mbedtls_pk_parse_key(&key, key_der, key_len, NULL, 0, random_bytes, NULL);
+#else
     int ret = mbedtls_pk_parse_key(&key, key_der, key_len, NULL, 0);
+#endif
     if (ret == 0) ret = mbedtls_x509_crt_parse_der(&cert, cert_der, cert_len);
 #if ESP_IDF_VERSION_MAJOR >= 6
     psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
@@ -62,11 +70,22 @@ int obs_tls_check_pair(const uint8_t *key_der, size_t key_len,
     psa_reset_key_attributes(&attrs);
 #else
     const mbedtls_pk_type_t key_type = is_rsa ? MBEDTLS_PK_RSA : MBEDTLS_PK_ECKEY;
-    if (ret == 0 && (!mbedtls_pk_can_do(&key, key_type) ||
-                     (!is_rsa && mbedtls_pk_ec(key)->grp.id != MBEDTLS_ECP_DP_SECP256R1))) {
+    if (ret == 0 && !mbedtls_pk_can_do(&key, key_type)) {
         ret = MBEDTLS_ERR_PK_TYPE_MISMATCH;
     }
+    if (ret == 0 && !is_rsa) {
+#if ESP_IDF_VERSION_MAJOR == 5
+        const mbedtls_ecp_group_id group = mbedtls_ecp_keypair_get_group_id(mbedtls_pk_ec(key));
+#else
+        const mbedtls_ecp_group_id group = mbedtls_pk_ec(key)->grp.id;
+#endif
+        if (group != MBEDTLS_ECP_DP_SECP256R1) ret = MBEDTLS_ERR_PK_TYPE_MISMATCH;
+    }
+#if ESP_IDF_VERSION_MAJOR == 5
+    if (ret == 0) ret = mbedtls_pk_check_pair(&cert.pk, &key, random_bytes, NULL);
+#else
     if (ret == 0) ret = mbedtls_pk_check_pair(&cert.pk, &key);
+#endif
 #endif
     mbedtls_x509_crt_free(&cert);
     mbedtls_pk_free(&key);
@@ -110,7 +129,7 @@ static int set_random_serial(mbedtls_x509write_cert *writer)
     esp_fill_random(serial, sizeof(serial));
 #endif
     serial[0] = (serial[0] & 0x7f) | 1;
-#if ESP_IDF_VERSION_MAJOR >= 6
+#if ESP_IDF_VERSION_MAJOR >= 5
     return mbedtls_x509write_crt_set_serial_raw(writer, serial, sizeof(serial));
 #else
     mbedtls_mpi value;

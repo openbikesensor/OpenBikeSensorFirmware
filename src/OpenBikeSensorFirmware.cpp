@@ -30,6 +30,7 @@
 #include "SPIFFS.h"
 #include <algorithm>
 #include <driver/rtc_io.h>
+#include <esp_bt.h>
 #include <esp_partition.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
@@ -294,7 +295,7 @@ static bool showPro21ShutdownProgress(bool canUpload = false) {
 
 static void setupHardware(ObsVariant variant) {
   const bool pro21 = variant == ObsVariant::Pro21;
-  if (pro21 && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
+  if (pro21 && (esp_sleep_get_wakeup_causes() & (1U << ESP_SLEEP_WAKEUP_EXT1))) {
     rtc_gpio_deinit(static_cast<gpio_num_t>(PUSHBUTTON_PIN));
   }
   button.begin(pro21);
@@ -651,6 +652,7 @@ void loop() {
 
       transmitConfirmedData = true;
       numButtonReleased++;
+      log_i("Pass button released");
       if (datasetToConfirm != nullptr) {
         datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
         datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
@@ -694,10 +696,20 @@ void loop() {
     }
   }
 
+  // A privacy zone often ends a ride and power may be cut shortly afterwards.
+  // Save pre-zone rows even if confirmation delayed them past zone entry.
+  // Leave pending measurements alone and defer SD access while the button is held.
+  static bool privacyFlushPending = false;
+  const bool suppressingRows = isInsidePrivacyArea &&
+      (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy));
+
   // convert all data that does not wait for confirmation.
   while ((!dataBuffer.isEmpty() && dataBuffer.first() != datasetToConfirm) || dataBuffer.isFull()) {
     DataSet* dataset = dataBuffer.shift();
     writeDataset(confirmationSensorID, dataset);
+    if (suppressingRows && !dataset->isInsidePrivacyArea) {
+      privacyFlushPending = true;
+    }
     // if we are about to delete the to be confirmed dataset, take care for this.
     if (datasetToConfirm == dataset) {
       datasetToConfirm = nullptr;
@@ -706,12 +718,14 @@ void loop() {
     delete dataset;
   }
 
-  // After confirmation make sure it will be written to SD card directly
-  if (transmitConfirmedData ||
-    // also write if we are inside a privacy area ...
-    (isInsidePrivacyArea
-    // ... and privacy mode does not require to write all sets
-      && (config.privacyConfig & AbsolutePrivacy) || (config.privacyConfig & OverridePrivacy))) {
+  static bool wasInsidePrivacyArea = false;
+  if (suppressingRows && !wasInsidePrivacyArea) {
+    privacyFlushPending = true;
+  }
+  wasInsidePrivacyArea = isInsidePrivacyArea;
+
+  if (transmitConfirmedData || (privacyFlushPending && !button.read())) {
+    privacyFlushPending = false;
     // so no confirmed sets might be lost
     if (writer) {
       writer->flush();

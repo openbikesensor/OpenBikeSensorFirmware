@@ -25,13 +25,14 @@
 #define OPENBIKESENSORFIRMWARE_VOLTAGEMETER_H
 
 #include <cstdint>
-#include <esp_adc_cal.h>
+#include <esp_adc/adc_cali.h>
 
 class VoltageMeter {
   public:
-    explicit VoltageMeter(
-      uint8_t batteryPin = 34,
-      adc1_channel_t channel = ADC1_CHANNEL_6);
+    explicit VoltageMeter(uint8_t batteryPin = 34);
+    ~VoltageMeter();
+    VoltageMeter(const VoltageMeter&) = delete;
+    VoltageMeter& operator=(const VoltageMeter&) = delete;
     /* Returns the (smoothed) value in Volts. */
     double read();
     int8_t readPercentage();
@@ -51,11 +52,9 @@ class VoltageMeter {
     constexpr static const double BATTERY_NO_READ_LEVEL = 3.00;
 
     const uint8_t mBatteryPin;
-    const adc1_channel_t mBatteryAdcChannel;
-    esp_adc_cal_characteristics_t adc_chars;
+    adc_cali_handle_t mCalibration = nullptr;
     int16_t lastSmoothedReading;
     int readSmoothed();
-    int readRaw() const;
 };
 
 
