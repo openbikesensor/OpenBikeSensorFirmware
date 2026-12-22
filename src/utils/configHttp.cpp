@@ -67,12 +67,15 @@ void setTimeout(httpd_req_t *req, unsigned seconds) {
   setDeadline(httpd_req_to_sockfd(req), seconds);
 }
 
+const char *Request::headerView(const char *name) const {
+  const char *value = nullptr;
+  size_t length = 0;
+  return httpd_req_get_hdr_value_str_ptr(req, name, &value, &length) == ESP_OK ? value : nullptr;
+}
+
 String Request::header(const char *name) const {
-  const size_t length = httpd_req_get_hdr_value_len(req, name);
-  if (!length) return {};
-  std::unique_ptr<char[]> value(new (std::nothrow) char[length + 1]);
-  if (!value || httpd_req_get_hdr_value_str(req, name, value.get(), length + 1) != ESP_OK) return {};
-  return String(value.get());
+  const char *value = headerView(name);
+  return value ? String(value) : String();
 }
 
 String Request::basicPassword() const {
@@ -122,9 +125,29 @@ int Request::receive(uint8_t *data, size_t capacity) {
   return count;
 }
 
+int Request::prepare(Body body) {
+  if (body.kind == Body::None) return remaining ? 400 : 0;
+  // Bound the multipart envelope too, before a handler opens files or starts OTA.
+  const size_t overhead = body.kind == Body::Multipart ? 4096 : 0;
+  if (remaining > body.limit + overhead) return 413;
+
+  const char *contentType = headerView("Content-Type");
+  String type = contentType ? contentType : "";
+  const int separator = type.indexOf(';');
+  if (separator >= 0) type.remove(separator);
+  type.trim();
+  if (body.kind == Body::Multipart) {
+    if (!type.equalsIgnoreCase("multipart/form-data")) return 415;
+    if (!remaining || separator < 0) return 400;
+    uploadLimit = body.limit;
+    return 0;
+  }
+  // Existing clients also submit URL-encoded fields without a Content-Type.
+  if (contentType && !type.equalsIgnoreCase("application/x-www-form-urlencoded")) return 415;
+  return readForm() ? 0 : 400;
+}
+
 bool Request::readForm() {
-  // Bound both the encoded data and the number of small String allocations.
-  if (remaining > 8192) return false;
   std::unique_ptr<char[]> body(new (std::nothrow) char[remaining + 1]);
   if (!body) return false;
   char *cursor = body.get();
@@ -149,11 +172,19 @@ bool Request::readForm() {
   return true;
 }
 
-bool Request::upload(const Sink &sink) {
-  // Allow the largest app partition (3.5 MiB) plus multipart overhead.
-  if (remaining > 4 * 1024 * 1024) return false;
-  return readUpload(header("Content-Type").c_str(),
-                    [this](uint8_t *data, size_t capacity) { return receive(data, capacity); }, sink);
+int Request::upload(const Sink &sink) {
+  const char *contentType = headerView("Content-Type");
+  if (!uploadLimit || !contentType) return 400;
+  int error = 0;
+  const bool received = readUpload(contentType,
+    [this](uint8_t *data, size_t capacity) { return receive(data, capacity); },
+    [&](const uint8_t *data, size_t count) {
+      if (count > uploadLimit) error = 413;
+      else if (!sink(data, count)) error = 500;
+      else uploadLimit -= count;
+      return error == 0;
+    });
+  return received ? 0 : (error ? error : 400);
 }
 
 Response::Response(httpd_req_t *req) : ResponseBody(req) {}
@@ -173,23 +204,38 @@ void Response::setHeader(const char *name, const String &value) {
   }
 }
 
-void Response::setStatusCode(int value) {
-  code = value;
+static const char *statusLine(int code) {
   switch (code) {
-    case 200: return setStatusText("OK");
-    case 302: return setStatusText("Found");
-    case 400: return setStatusText("Bad Request");
-    case 401: return setStatusText("Unauthorized");
-    case 404: return setStatusText("Not Found");
-    case 503: return setStatusText("Service Unavailable");
-    default: return setStatusText("Internal Server Error");
+    case 200: return "200 OK";
+    case 202: return "202 Accepted";
+    case 204: return "204 No Content";
+    case 302: return "302 Found";
+    case 303: return "303 See Other";
+    case 304: return "304 Not Modified";
+    case 400: return "400 Bad Request";
+    case 401: return "401 Unauthorized";
+    case 403: return "403 Forbidden";
+    case 404: return "404 Not Found";
+    case 405: return "405 Method Not Allowed";
+    case 406: return "406 Not Acceptable";
+    case 408: return "408 Request Timeout";
+    case 409: return "409 Conflict";
+    case 413: return "413 Content Too Large";
+    case 415: return "415 Unsupported Media Type";
+    case 503: return "503 Service Unavailable";
+    default: return "500 Internal Server Error";
   }
 }
 
-void Response::setStatusText(const String &text) {
-  if (started || result != ESP_OK || text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) return;
-  status = String(code) + " " + text;
-  result = httpd_resp_set_status(req, status.c_str());
+void Response::setStatusCode(int code) {
+  if (!started && result == ESP_OK) result = httpd_resp_set_status(req, statusLine(code));
+}
+
+esp_err_t Response::error(int code) {
+  setStatusCode(code);
+  setHeader("Content-Type", "text/plain");
+  const char *message = code == 401 ? "401: See OBS display" : statusLine(code);
+  return send(req->method == HTTP_HEAD ? nullptr : message, strlen(message));
 }
 
 } // namespace obshttp

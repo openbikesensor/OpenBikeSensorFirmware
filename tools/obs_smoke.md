@@ -99,6 +99,41 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
 
+### HTTPS routes and static assets
+
+The optional page at `/ui-demo/` uses the normal PIN and leaves the settings
+page at `/` unchanged. The HTML revalidates on each visit. The script URL
+includes a content hash and allows a private cache to reuse it for a year.
+Both files are stored as gzip bytes in flash. Regenerate the checked-in
+`src/utils/httpAssets.inc` with `python3 tools/generate_http_assets.py` after
+editing the demo in that script.
+
+Run with a PIN to check the authenticated demo and its linked script.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-routes
+```
+
+The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
+responses and private caching. It exercises missing credentials, unknown
+paths, disallowed methods, unsupported encodings and invalid forms.
+The form checks supply no update URL, settings or firmware. HEAD is
+supported on static assets only. An existing dynamic GET may change device
+state and is never invoked by HEAD.
+
+Form routes accept up to 8192 URL-encoded bytes. The file limits are 16 KiB
+for settings, 256 KiB for the Flash App and 3584 KiB for OBS firmware. Each
+multipart request may contain up to the file limit plus 4096 bytes in total.
+The checks declare oversized lengths and send just the first byte needed
+for ESP-IDF to dispatch the request. Both routes must return 413 without
+waiting for the remaining bytes.
+
+On 2026-12-22 both Classic and Pro v2.1 passed `--https-routes --https-reuse
+--https-burst 6 --no-ble --no-csv`. The two demo responses contained 252
+and 106 compressed bytes. The boot low-water mark on Classic dropped to
+7456 bytes during the burst. Pro recorded 29056 bytes. These values cover
+the entire run and do not measure asset delivery in isolation.
+
 ### HTTPS connection reuse and recovery
 
 Run the optional reuse and recovery checks on firmware that supports persistent HTTPS.

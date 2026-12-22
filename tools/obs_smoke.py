@@ -4,6 +4,8 @@
 import argparse
 import asyncio
 import csv
+import gzip
+import hashlib
 import io
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
@@ -17,6 +19,7 @@ from threading import Barrier
 import time
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID
+import zlib
 
 import serial
 import urllib3
@@ -38,7 +41,7 @@ def check(condition, message):
 def test(failures, name):
     try:
         yield
-    except (OSError, ValueError, KeyError, urllib3.exceptions.HTTPError) as error:
+    except (OSError, ValueError, KeyError, EOFError, zlib.error, urllib3.exceptions.HTTPError) as error:
         failures.append(f"{name}: {error}")
         report("FAIL", failures[-1])
 
@@ -444,6 +447,58 @@ def timed_challenge(pool):
         print("HTTPS challenge", ", ".join(details))
 
 
+def check_routes(pool, headers):
+    def request(method, path, status, *, extra=None, auth=True, body=None):
+        options = {"Accept-Encoding": "gzip", "Connection": "close", **(headers if auth else {})}
+        try:
+            response = pool.request(method, path, headers={**options, **(extra or {})}, body=body,
+                                    decode_content=False, redirect=False)
+        except (OSError, urllib3.exceptions.HTTPError) as error:
+            raise ValueError(f"{method} {path} expected {status}: {error}") from error
+        check(response.status == status, f"{method} {path} expected {status}, got {response.status}")
+        return response
+
+    def asset(path, media, policy):
+        response = request("GET", path, 200)
+        fields = response.headers
+        check(fields["Content-Type"].split(";")[0] == media and fields["Content-Encoding"] == "gzip",
+              f"Wrong type or encoding for {path}")
+        check(int(fields["Content-Length"]) == len(response.data), f"Incorrect size for {path}")
+        check(fields["Vary"].lower() == "accept-encoding", f"Missing Vary for {path}")
+        tag = fields["ETag"]
+        check(tag == '"' + hashlib.sha256(response.data).hexdigest()[:16] + '"', f"Wrong ETag for {path}")
+        check(policy in fields["Cache-Control"] and "private" in fields["Cache-Control"],
+              f"Incorrect caching policy for {path}")
+        head = request("HEAD", path, 200)
+        check(not head.data and head.headers["Content-Length"] == fields["Content-Length"]
+              and head.headers["ETag"] == tag, f"Incorrect HEAD response for {path}")
+        cached = request("GET", path, 304, extra={"If-None-Match": tag})
+        check(not cached.data and cached.headers["ETag"] == tag, f"Invalid revalidation for {path}")
+        return gzip.decompress(response.data)
+
+    demo = "/ui-demo/"
+    request("GET", demo, 401, auth=False)
+    page = asset(demo, "text/html", "no-cache")
+    script = re.search(rb'src="(/ui-demo/app\.[a-f0-9]+\.js)"', page)
+    check(script, "Missing demo script URL")
+    check(asset(script[1].decode(), "text/javascript", "immutable"), "Empty demo script")
+    request("GET", demo, 406, extra={"Accept-Encoding": "identity"})
+    rejected = request("POST", demo, 405)
+    check({m.strip() for m in rejected.headers["Allow"].split(",")} == {"GET", "HEAD"}, "Wrong Allow")
+    request("GET", "/obs-smoke/missing", 404)
+    dynamic = request("HEAD", "/about", 405)
+    check(dynamic.headers["Allow"] == "GET", "Wrong method list on dynamic route")
+    # IDF dispatches a nonempty POST on its first body byte. Withhold the
+    # remainder so waiting for the declared length would fail this check.
+    request("POST", "/settings/restore", 413,
+            extra={"Content-Type": "multipart/form-data; boundary=obs", "Content-Length": "20481"}, body=b"x")
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    request("POST", "/updateSdUrl", 400, extra=form, body=b"unused=%ZZ")
+    request("POST", "/updateSdUrl", 415, extra={"Content-Type": "application/json"}, body=b"{}")
+    request("POST", "/updateSdUrl", 413, extra={**form, "Content-Length": "8193"}, body=b"x")
+    print("HTTPS demo assets, cache validation and route errors OK")
+
+
 def check_response_framing(pool, headers):
     headers = {**headers, "Connection": "close"}
     page = pool.request("GET", "/", headers=headers)
@@ -560,7 +615,7 @@ def check_recovery(pool, headers, client, failures):
 
 
 @contextmanager
-def server(port, failures, expected, certificate, interface=None, reuse=False):
+def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
@@ -586,6 +641,10 @@ def server(port, failures, expected, certificate, interface=None, reuse=False):
                 yield None
                 return
             headers = urllib3.make_headers(basic_auth="obs:" + pin)
+
+            if routes:
+                with test(failures, "HTTPS routes"):
+                    check_routes(pool, headers)
 
             if reuse:
                 with test(failures, "HTTPS response framing"):
@@ -722,6 +781,8 @@ def parse_args(argv):
     parser.add_argument("--serial-only", action="store_true", help="normal boot without Wi-Fi tests")
     parser.add_argument("--button", action="store_true",
                         help="wait up to 60 s for a pass via BLE or USB and check confirmation if recording")
+    parser.add_argument("--https-routes", action="store_true",
+                        help="verify the static demo, cache validation and route errors")
     parser.add_argument("--https-reuse", action="store_true",
                         help="verify HTTPS reuse, authentication and recovery from stalled clients")
     parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
@@ -742,6 +803,8 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.serial_only and args.https_routes:
+        parser.error("--https-routes requires HTTPS")
     if args.serial_only and args.https_reuse:
         parser.error("--https-reuse requires HTTPS")
     if args.serial_only and args.expect_cert:
@@ -767,7 +830,8 @@ def main():
     certificate = CertificateCheck(args.expect_cert)
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
-            with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface, args.https_reuse) as get:
+            with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface,
+                                                  reuse=args.https_reuse, routes=args.https_routes) as get:
                 if get:
                     time.sleep(3)  # Drain the GPS startup backlog before sampling.
                     with test(failures, "HTTPS diagnostics"):
@@ -785,6 +849,7 @@ def main():
                                 ble_target = None
                                 report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
                 else:
+                    check(not args.https_routes, "--https-routes requires a PIN")
                     check(not args.https_reuse, "--https-reuse requires a PIN")
                     check(not args.expect_cert, "--expect-cert requires a PIN for About")
                     check(not args.csv, "CSV test requires a PIN")

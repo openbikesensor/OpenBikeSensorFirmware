@@ -1,0 +1,81 @@
+#include "httpAssets.h"
+
+#include <cstring>
+#include <strings.h>
+
+namespace obshttp {
+
+#include "httpAssets.inc"
+
+const Asset *findAsset(const char *path, size_t length) {
+  for (const Asset &asset : assets) {
+    if (strlen(asset.path) == length && !memcmp(asset.path, path, length)) return &asset;
+  }
+  return nullptr;
+}
+
+static const char *skipSpace(const char *p) {
+  return p + strspn(p, " \t");
+}
+
+// Only gzip is available, so no need to rank nonzero quality weights.
+static bool positiveWeight(const char *p) {
+  if (*p != ';') return *p == ',' || !*p;
+  p = skipSpace(p + 1);
+  if (*p != 'q' && *p != 'Q') return false;
+  p = skipSpace(p + 1);
+  if (*p != '=') return false;
+  p = skipSpace(p + 1);
+  if (*p != '0' && *p != '1') return false;
+  const bool one = *p++ == '1';
+  bool positive = one;
+  if (*p == '.') {
+    ++p;
+    for (int i = 0; i < 3 && *p >= '0' && *p <= '9'; ++i) {
+      if (*p++ != '0') {
+        if (one) return false;
+        positive = true;
+      }
+    }
+  }
+  p = skipSpace(p);
+  return positive && (!*p || *p == ',');
+}
+
+bool acceptsGzip(const char *value) {
+  if (!value) return true;
+  bool wildcard = false;
+  while (*value) {
+    const char *p = skipSpace(value);
+    const size_t n = strcspn(p, " \t;,");
+    const char *weight = skipSpace(p + n);
+    if (n == 4 && !strncasecmp(p, "gzip", n)) return positiveWeight(weight);
+    if (n == 1 && *p == '*') wildcard = positiveWeight(weight);
+    value = strchr(p, ',');
+    if (!value) break;
+    ++value;
+  }
+  return wildcard;
+}
+
+bool matchesETag(const char *value, const char *etag) {
+  if (!value) return false;
+  const char *p = skipSpace(value);
+  if (*p == '*') return !*skipSpace(p + 1);
+  while (*p) {
+    // If-None-Match uses weak comparison. Commas inside quoted tags are data.
+    if (!strncmp(p, "W/", 2)) p += 2;
+    if (*p != '"') return false;
+    const char *end = strchr(p + 1, '"');
+    if (!end) return false;
+    const char *next = skipSpace(end + 1);
+    if (*next && *next != ',') return false;
+    const size_t n = end + 1 - p;
+    if (strlen(etag) == n && !memcmp(p, etag, n)) return true;
+    if (!*next) break;
+    p = skipSpace(next + 1);
+  }
+  return false;
+}
+
+} // namespace obshttp

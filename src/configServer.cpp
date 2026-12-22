@@ -56,6 +56,7 @@
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
+#include "utils/httpAssets.h"
 #include "utils/httpsSpiffsStorage.h"
 #include "utils/httpsValidity.h"
 
@@ -625,10 +626,14 @@ bool toggleCertificateDisplay() {
   return true;
 }
 
+using obshttp::Body;
+static constexpr Body form{Body::Form, 8192};
+
 struct Route {
   const char *path;
   httpd_method_t method;
   void (*handle)(Request *, Response *);
+  Body body = {Body::None, 0};
 };
 
 static const Route routes[] = {
@@ -636,34 +641,34 @@ static const Route routes[] = {
   {"/about", HTTP_GET, handleAbout},
   {"/reboot", HTTP_GET, handleReboot},
   {"/cold", HTTP_GET, handleColdStartGPS},
-  {"/gps/factory", HTTP_POST, handleFactoryResetGPS},
+  {"/gps/factory", HTTP_POST, handleFactoryResetGPS, {Body::None, 0}},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
-  {"/settings/restore", HTTP_POST, handleBackupRestore},
+  {"/settings/restore", HTTP_POST, handleBackupRestore, {Body::Multipart, 16384}},
   {"/settings/wifi", HTTP_GET, handleWifi},
-  {"/settings/wifi/action", HTTP_POST, handleWifiSave},
+  {"/settings/wifi/action", HTTP_POST, handleWifiSave, form},
   {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
   {"/settings/general", HTTP_GET, handleConfig},
-  {"/settings/general/action", HTTP_POST, handleConfigSave},
+  {"/settings/general/action", HTTP_POST, handleConfigSave, form},
   {"/updateFlash", HTTP_GET, handleFlashUpdate},
-  {"/updateFlash", HTTP_POST, handleFlashFileUpdateAction},
-  {"/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction},
+  {"/updateFlash", HTTP_POST, handleFlashFileUpdateAction, {Body::Multipart, Firmware::FLASH_APP_PARTITION_SIZE}},
+  {"/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction, form},
   {"/updatesd", HTTP_GET, handleFirmwareUpdateSd},
-  {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction},
-  {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction},
+  {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction, {Body::Multipart, Firmware::APP_PARTITION_SIZE}},
+  {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction, form},
   {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
   {"/delete", HTTP_GET, handleDelete},
-  {"/delete", HTTP_POST, handleDeleteAction},
-  {"/privacy_action", HTTP_POST, handlePrivacyAction},
+  {"/delete", HTTP_POST, handleDeleteAction, form},
+  {"/privacy_action", HTTP_POST, handlePrivacyAction, form},
   {"/gps", HTTP_GET, handleGps},
   {"/upload", HTTP_GET, handleUpload},
   {"/settings/privacy", HTTP_GET, handlePrivacy},
   {"/privacy_delete", HTTP_GET, handlePrivacyDeleteAction},
   {"/sd", HTTP_GET, handleSd},
-  {"/deleteFiles", HTTP_POST, handleDeleteFiles},
+  {"/deleteFiles", HTTP_POST, handleDeleteFiles, form},
   {"/cert", HTTP_GET, handleDownloadCert},
   {"/settings/security", HTTP_GET, handleSettingSecurity},
-  {"/settings/security", HTTP_POST, handleSettingSecurityAction},
+  {"/settings/security", HTTP_POST, handleSettingSecurityAction, form},
 };
 
 static void createNativeHttpsServer();
@@ -731,7 +736,6 @@ static void handleNotFound(Request * req, Response * res) {
 
   // Set the response status
   res->setStatusCode(404);
-  res->setStatusText("Not Found");
 
   res->setHeader("Content-Type", "text/html");
   res->print(pageHeader("Not Found"));
@@ -1373,25 +1377,27 @@ static void handleBackupDownload(Request *, Response * res) {
 
 static void handleBackupRestore(Request *req, Response *res) {
   String json;
-  const bool received = req->upload([&json](const uint8_t *bytes, size_t count) {
-    return json.length() + count <= 16384 && !memchr(bytes, 0, count) &&
-           json.concat(reinterpret_cast<const char *>(bytes), count);
+  bool invalid = false;
+  const int uploadError = req->upload([&](const uint8_t *bytes, size_t count) {
+    invalid = memchr(bytes, 0, count) != nullptr;
+    return !invalid && json.concat(reinterpret_cast<const char *>(bytes), count);
   });
-  res->setHeader("Content-Type", "text/plain");
-  bool restored = false;
-  if (received && json.length()) {
-    sensorManager->detachInterrupts();
-    const String previous = theObsConfig->asJsonString();
-    if (previous.length()) {
-      restored = theObsConfig->parseJson(json) && theObsConfig->saveConfig();
-      if (restored) theObsConfig->fill(config);
-      else theObsConfig->parseJson(previous);
-    }
-    sensorManager->attachInterrupts();
+  if (uploadError || json.isEmpty()) {
+    res->error(invalid || !uploadError ? 400 : uploadError);
+    return;
   }
-  res->setStatusCode(restored ? 200 : 500);
-  res->setStatusText(restored ? "Restore successful!" : "Invalid data!");
-  res->print(restored ? "OK" : "ERROR");
+  sensorManager->detachInterrupts();
+  const String previous = theObsConfig->asJsonString();
+  int status = 500;
+  if (previous.length()) {
+    if (!theObsConfig->parseJson(json)) status = 400;
+    else if (theObsConfig->saveConfig()) status = 200;
+    if (status == 200) theObsConfig->fill(config);
+    else theObsConfig->parseJson(previous);
+  }
+  sensorManager->attachInterrupts();
+  if (status == 200) sendPlainText(res, "OK");
+  else res->error(status);
 }
 
 static void handleWifi(Request *, Response * res) {
@@ -1906,7 +1912,6 @@ static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
     return;
   }
   res->setStatusCode(202);
-  res->setStatusText("Accepted");
   sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
 <p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
 <p><button id="check-status" type="button">Check update status</button></p>
@@ -1950,17 +1955,17 @@ static void handleFlashFileUpdateAction(Request *req, Response *res) {
     obsDisplay->drawProgressBar(4, pos, all);
   });
   bool started = false;
-  const bool received = req->upload([&started](const uint8_t *data, size_t count) {
+  const int uploadError = req->upload([&started](const uint8_t *data, size_t count) {
     if (!started) started = Update.begin();
     return started && Update.write(const_cast<uint8_t *>(data), count) == count;
   });
   const auto *running = esp_ota_get_running_partition();
-  if (received && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
+  if (!uploadError && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
     sendHtml(res, "Flash App update successful!");
     obsDisplay->showTextOnGrid(0, 3, "Success...");
   } else {
     if (Update.isRunning()) Update.abort();
-    res->setStatusCode(500);
+    res->setStatusCode(uploadError ? uploadError : 500);
     res->print("Flash App update failed.");
     obsDisplay->showTextOnGrid(0, 3, "Error");
   }
@@ -2376,10 +2381,10 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   File file = SD.open(stagedFirmware, FILE_WRITE);
   size_t written = 0;
   bool sdWriteFailed = false;
-  bool received = false;
+  int uploadError = 500;
   log_i("Receiving firmware file for SD staging");
   if (file) {
-    received = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
+    uploadError = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
       const size_t stored = file.write(data, count);
       written += stored;
       if (stored != count) {
@@ -2394,10 +2399,10 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   file.close();
   obsDisplay->clearProgressBar(4);
-  if (received && written) {
+  if (!uploadError && written) {
     log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
   }
-  const String error = activateSdFirmware(received && written);
+  const String error = activateSdFirmware(!uploadError && written);
   if (error.isEmpty()) {
     log_i("Firmware validated. Rebooting into the Flash App.");
     sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
@@ -2407,7 +2412,7 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   } else {
     const String message = sdWriteFailed ? String("SD write failed.") : error;
     log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
-    res->setStatusCode(500);
+    res->setStatusCode(uploadError ? uploadError : 500);
     sendPlainText(res, message);
   }
 }
@@ -2434,6 +2439,29 @@ bool matches(const char *uri, size_t pathLength, const char *path) {
   return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
+esp_err_t methodNotAllowed(Response &res, const char *allowed) {
+  res.setHeader("Allow", allowed);
+  return res.error(405);
+}
+
+esp_err_t serveAsset(const obshttp::Asset &asset, httpd_req_t *request, Request &req, Response &res) {
+  if (request->method != HTTP_GET && request->method != HTTP_HEAD) {
+    return methodNotAllowed(res, "GET, HEAD");
+  }
+  if (!req.complete()) return res.error(400);
+  res.setHeader("Vary", "Accept-Encoding");
+  if (!obshttp::acceptsGzip(req.headerView("Accept-Encoding"))) return res.error(406);
+
+  res.setHeader("Content-Type", asset.contentType);
+  res.setHeader("Content-Encoding", "gzip");
+  res.setHeader("Cache-Control", asset.cacheControl);
+  res.setHeader("ETag", asset.etag);
+  const bool unchanged = obshttp::matchesETag(req.headerView("If-None-Match"), asset.etag);
+  if (unchanged) res.setStatusCode(304);
+  // IDF sends the representation length but skips the body for a null pointer.
+  return res.send(unchanged || request->method == HTTP_HEAD ? nullptr : asset.data, asset.size);
+}
+
 esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
@@ -2443,6 +2471,7 @@ esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   const size_t pathLength = strcspn(uri, "?");
   res.setHeader("Server", String("OBS/") + OBSVersion);
   if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
+    if (request->method == HTTP_HEAD) return methodNotAllowed(res, "GET");
     if (request->method == HTTP_GET && matches(uri, pathLength, "/cert")) {
       handleDownloadCert(&req, &res);
     } else if (request->method == HTTP_POST && matches(uri, pathLength, "/http")) {
@@ -2468,27 +2497,28 @@ esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
     res.setHeader("Connection", reuse ? "keep-alive" : "close");
   }
   if (!authenticated) {
-    res.setStatusCode(401);
-    res.setHeader("Content-Type", "text/plain");
     res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
-    res.println("401: See OBS display");
-    return res.finalize();
+    return res.error(401);
   }
 
+  if (const auto *asset = obshttp::findAsset(uri, pathLength)) {
+    return serveAsset(*asset, request, req, res);
+  }
+
+  // Never run an existing GET handler for HEAD. Some GETs change device state.
+  bool get = false, post = false;
   for (const Route &route : routes) {
-    if (request->method != route.method || !matches(uri, pathLength, route.path)) continue;
-    const bool expectsForm = route.method == HTTP_POST &&
-                             route.handle != handleBackupRestore &&
-                             route.handle != handleFlashFileUpdateAction &&
-                             route.handle != handleFirmwareUpdateSdAction;
-    if (expectsForm && !req.readForm()) {
-      res.setStatusCode(400);
-      res.print("Invalid or oversized form.");
-    } else {
-      route.handle(&req, &res);
-    }
+    if (!matches(uri, pathLength, route.path)) continue;
+    get |= route.method == HTTP_GET;
+    post |= route.method == HTTP_POST;
+    if (request->method != route.method) continue;
+
+    if (const int error = req.prepare(route.body)) return res.error(error);
+    route.handle(&req, &res);
     return res.finalize();
   }
+  if (get || post) return methodNotAllowed(res, get && post ? "GET, POST" : get ? "GET" : "POST");
+  if (request->method == HTTP_HEAD) return res.error(404);
   handleNotFound(&req, &res);
   return res.finalize();
 }

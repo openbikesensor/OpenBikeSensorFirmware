@@ -16,21 +16,31 @@ void stopTimeouts();
 
 using Fields = std::vector<std::pair<String, String>>;
 
+struct Body {
+  enum Kind { None, Form, Multipart } kind;
+  size_t limit; // Encoded form bytes or uploaded file bytes.
+};
+
 class Request {
 public:
   explicit Request(httpd_req_t *req) : req(req), remaining(req->content_len) {}
   bool isOnListener(httpd_handle_t listener) const { return req->handle == listener; }
+  // Borrowed from IDF until the first response write. Missing fields return nullptr.
+  const char *headerView(const char *name) const;
   String header(const char *name) const;
   IPAddress clientIp() const;
   String basicPassword() const;
   String query(const String &name, const String &fallback) const;
   bool complete() const { return remaining == 0; }
-  bool readForm();
-  bool upload(const Sink &sink);
+  // Return zero on success or an HTTP error status.
+  int prepare(Body body);
+  int upload(const Sink &sink);
   Fields fields;
 private:
   httpd_req_t *req;
   size_t remaining;
+  size_t uploadLimit = 0;
+  bool readForm();
   int receive(uint8_t *data, size_t capacity);
 };
 
@@ -41,12 +51,11 @@ public:
   explicit Response(httpd_req_t *req);
   void setHeader(const char *name, const String &value);
   void setStatusCode(int code);
-  void setStatusText(const String &text);
+  esp_err_t error(int code);
 private:
-  String status, type;
-  String headers[4];
+  String type;
+  String headers[6];
   unsigned used = 0;
-  int code = 200;
 };
 
 } // namespace obshttp
