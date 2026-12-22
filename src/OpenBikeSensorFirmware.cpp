@@ -572,10 +572,12 @@ void loop() {
   if (gps.hasTowTicks()) {
     /* only Timeinfo is reliably set until now! */
     GpsRecord incoming = gps.getIncomingGpsRecord();
-    // GPS time is leading
+    // Use the GPS measurement epoch for the dataset timestamp.
     startTimeMillis = incoming.getCreatedAtMillisTicks();
     thisLoopTow = incoming.getTow();
-    currentSet->time = TimeUtils::toTime(incoming.getWeek(), thisLoopTow / 1000);
+    currentSet->time = incoming.getWeek() != 0
+        ? TimeUtils::gpsToUtc(incoming.getWeek(), thisLoopTow / 1000)
+        : time(nullptr);
   } else {
     startTimeMillis = (millis() / 1000) * 1000;
     currentSet->time = time(nullptr);
@@ -676,10 +678,10 @@ void loop() {
   currentSet->isInsidePrivacyArea = isInsidePrivacyArea;
   if (currentSet->gpsRecord.getTow() == thisLoopTow) {
     copyCollectedSensorData(currentSet.get());
-    log_d("NEW SET: TOW: %u GPSms: %u, SETms: %u, GPS Time: %s, SET Time: %s, innerLoops: %d, buffer: %d, write time %3ums, loop time: %4ums, measurements: %2d",
+    log_d("NEW SET: TOW: %u GPSms: %u, SETms: %u, GPS UTC: %s, SET UTC: %s, innerLoops: %d, buffer: %d, write time %3ums, loop time: %4ums, measurements: %2d",
           currentSet->gpsRecord.getTow(), currentSet->gpsRecord.getCreatedAtMillisTicks(),
           currentSet->millis,
-          TimeUtils::dateTimeToString(TimeUtils::toTime(currentSet->gpsRecord.getWeek(), currentSet->gpsRecord.getTow() / 1000)).c_str(),
+          TimeUtils::dateTimeToString(TimeUtils::gpsToUtc(currentSet->gpsRecord.getWeek(), currentSet->gpsRecord.getTow() / 1000)).c_str(),
           TimeUtils::dateTimeToString(currentSet->time).c_str(),
           loops, dataBuffer.size(), writer->getWriteTimeMillis(),
           currentTimeMillis - startTimeMillis, lastMeasurements);

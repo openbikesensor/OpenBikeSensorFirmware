@@ -29,17 +29,8 @@
 #include <sys/time.h>
 
 
-/* Flag character used when time was set according to GPS Time */
-static const char TIMEZONE_GPS = ' ';
-/* Flag character used when time was set according to UTC Time */
-static const char TIMEZONE_UTC = 'Z';
-/* Flag character used when time was not set */
-static const char TIMEZONE_UNKNOWN = 'X';
-
-// remember last timezone used, need to do it manually because GPS is not a
-// TimeZone in sense of linux supported time zones.
-static std::atomic<char> timeZone{TIMEZONE_UNKNOWN};
-
+static constexpr int32_t GPS_UTC_OFFSET_SECONDS = 18;
+static std::atomic<bool> clockSyncedByNtp{false};
 
 const uint32_t TimeUtils::SECONDS_PER_DAY = 60L * 60 * 24;
 const uint32_t TimeUtils::SECONDS_PER_WEEK = SECONDS_PER_DAY * 7;
@@ -64,13 +55,13 @@ String TimeUtils::dateTimeToString(time_t timeIn) {
     theTime = timeIn;
   }
   tm timeStruct;
-  if (!localtime_r(&theTime, &timeStruct) ||
+  if (!gmtime_r(&theTime, &timeStruct) ||
       !strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%S", &timeStruct)) {
     return "";
   }
   String result(date);
-  if (timeIn == 0 && timeZone == TIMEZONE_UTC) {
-    result += TIMEZONE_UTC;
+  if (timeIn == 0 && theTime > EARLIEST_SYSTEM_TIME) {
+    result += 'Z';
   }
   return result;
 }
@@ -87,13 +78,13 @@ String TimeUtils::timeToString(time_t timeIn) {
     theTime = time(nullptr);
   }
   tm timeStruct;
-  localtime_r(&theTime, &timeStruct);
+  gmtime_r(&theTime, &timeStruct);
   snprintf(date, sizeof(date),
            "%02d:%02d:%02d",
            timeStruct.tm_hour, timeStruct.tm_min, timeStruct.tm_sec);
   String result(date);
-  if (timeIn == 0 && timeZone == TIMEZONE_UTC) {
-    result += TIMEZONE_UTC;
+  if (timeIn == 0 && theTime > EARLIEST_SYSTEM_TIME) {
+    result += 'Z';
   }
   return result;
 }
@@ -104,7 +95,7 @@ String TimeUtils::dateTimeToHttpHeaderString(time_t theTime) {
     theTime = time(nullptr);
   }
   tm timeStruct;
-  localtime_r(&theTime, &timeStruct);
+  gmtime_r(&theTime, &timeStruct);
   snprintf(date, sizeof(date),
            "%s, %02d %s %04d %02d:%02d:%02d GMT",
            weekDayToString(timeStruct.tm_wday),
@@ -133,7 +124,7 @@ const char* TimeUtils::monthToString(uint8_t mon) {
 
 void TimeUtils::setClockByNtp(const char* ntpServer) {
   if (!systemTimeIsSet()) {
-    sntp_set_time_sync_notification_cb([](struct timeval *) { timeZone = TIMEZONE_UTC; });
+    sntp_set_time_sync_notification_cb([](struct timeval *) { clockSyncedByNtp = true; });
     if (ntpServer) {
       log_d("Got additional NTP Server %s.", ntpServer);
       configTime(
@@ -147,32 +138,32 @@ void TimeUtils::setClockByNtp(const char* ntpServer) {
   }
 }
 
-void TimeUtils::setClockByGps(uint32_t iTow, int32_t fTow, int16_t week, int8_t leapS) {
-  const time_t gpsTime = toTime(week, iTow / 1000);
-  if (timeZone == TIMEZONE_UTC && systemTimeIsSet()) {
-    log_i("Ignore new GPS time (%s), already set via NTP (%s).",
-          dateTimeToString(gpsTime).c_str(),
+void TimeUtils::setClockByGps(uint32_t iTow, int32_t fTow, uint16_t week) {
+  const time_t utcTime = gpsToUtc(week, iTow / 1000);
+  if (clockSyncedByNtp && systemTimeIsSet()) {
+    log_i("Ignore new UTC time from GPS (%s), already set via NTP (%s).",
+          dateTimeToString(utcTime).c_str(),
           dateTimeToString().c_str());
     return;
   }
   // fTow is a signed fraction (ns) and might be negative, normalize so that
   // tv_usec is always in the range 0..999999.
-  time_t gpsTimeSec = gpsTime;
-  int32_t gpsTimeUsec = ((int32_t) (iTow % 1000) * 1000) + (fTow / 1000);
-  while (gpsTimeUsec < 0) {
-    gpsTimeUsec += 1000000;
-    gpsTimeSec--;
+  time_t utcSeconds = utcTime;
+  int32_t microseconds = ((int32_t) (iTow % 1000) * 1000) + (fTow / 1000);
+  while (microseconds < 0) {
+    microseconds += 1000000;
+    utcSeconds--;
   }
-  while (gpsTimeUsec >= 1000000) {
-    gpsTimeUsec -= 1000000;
-    gpsTimeSec++;
+  while (microseconds >= 1000000) {
+    microseconds -= 1000000;
+    utcSeconds++;
   }
   const struct timeval now = {
-    .tv_sec = gpsTimeSec,
-    .tv_usec = gpsTimeUsec
+    .tv_sec = utcSeconds,
+    .tv_usec = microseconds
   };
-  if (settimeofday(&now, nullptr) == 0) {
-    timeZone = TIMEZONE_GPS;
+  if (settimeofday(&now, nullptr) != 0) {
+    log_w("Could not set UTC time from GPS.");
   }
 }
 
@@ -198,41 +189,19 @@ bool TimeUtils::systemTimeIsSet() {
   return now > EARLIEST_SYSTEM_TIME;
 }
 
-/* Determine the number of leap seconds to be considered at the given GPS
- * time.
- * TODO: Make this more fancy leverage AID_HUI info that can be stored on
- *    SD or hardcode dates if announced at
- *    https://www.ietf.org/timezones/data/leap-seconds.list
- */
-int16_t TimeUtils::getLeapSecondsGps(time_t gps) {
-  return 18;
-}
-
-/* Determine the number of leap seconds to be considered at the given UTC
- * time.
- */
-int16_t TimeUtils::getLeapSecondsUtc(time_t utc) {
-  return 18;
-}
-
-time_t TimeUtils::gpsDayToTime(uint16_t week, uint16_t dayOfWeek) {
-  return (time_t) GPS_EPOCH_OFFSET + (SECONDS_PER_WEEK * week) + (SECONDS_PER_DAY * dayOfWeek);
-}
-
-time_t TimeUtils::toTime(uint16_t week, uint32_t weekTime) {
-  return (time_t) GPS_EPOCH_OFFSET + (SECONDS_PER_WEEK * week) + weekTime;
+time_t TimeUtils::gpsToUtc(uint16_t week, uint32_t secondsOfWeek) {
+  return static_cast<time_t>(GPS_EPOCH_OFFSET + static_cast<int64_t>(SECONDS_PER_WEEK) * week
+                             + secondsOfWeek - GPS_UTC_OFFSET_SECONDS);
 }
 
 bool TimeUtils::systemTimeToGpsWeek(uint16_t &week, uint32_t &towMs) {
-  const char source = timeZone;
   const time_t now = time(nullptr);
-  if (source == TIMEZONE_UNKNOWN || source != timeZone || now <= EARLIEST_SYSTEM_TIME) {
+  if (now <= EARLIEST_SYSTEM_TIME) {
     return false;
   }
 
-  // setClockByGps stores GPS time with the Unix epoch. NTP stores UTC.
   const int64_t gpsSeconds = static_cast<int64_t>(now) - GPS_EPOCH_OFFSET
-      + (source == TIMEZONE_UTC ? getLeapSecondsUtc(now) : 0);
+      + GPS_UTC_OFFSET_SECONDS;
   const int64_t gpsWeek = gpsSeconds / SECONDS_PER_WEEK;
   if (gpsWeek > UINT16_MAX) {
     return false;

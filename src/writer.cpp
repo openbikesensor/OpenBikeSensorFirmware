@@ -57,7 +57,7 @@ void FileWriter::correctFilename() {
   auto start = time(nullptr);
   unsigned long passedSeconds = (millis() - mStartedMillis) / 1000L;
   start -= passedSeconds;
-  if (localtime_r(&start, &startTm) && startTm.tm_year > 2022 - 1900) {
+  if (gmtime_r(&start, &startTm) && startTm.tm_year > 2022 - 1900) {
     char name[32];
     if (!strftime(name, sizeof(name), "/%Y-%m-%dT%H.%M.%S-", &startTm)) {
       return;
@@ -171,7 +171,7 @@ bool CSVFileWriter::writeHeader(const String &trackId) {
   header += "MaximumValidFlightTimeMicroseconds=" + String(maxMeasurementDurationUs()) + "&";
   header += "BluetoothEnabled=" + String(config.bluetooth) + "&";
   header += "PresetId=default&";
-  header += "TimeZone=GPS&";
+  header += "TimeZone=UTC&";
   header += "DistanceSensorsUsed=HC-SR04/JSN-SR04T\n";
 
   header += "Date;Time;Millis;Comment;Latitude;Longitude;Altitude;"
@@ -202,7 +202,7 @@ bool CSVFileWriter::append(DataSet &set) {
 
   tm time;
   char date[32];
-  if (!localtime_r(&set.time, &time) ||
+  if (!gmtime_r(&set.time, &time) ||
       !strftime(date, sizeof(date), "%d.%m.%Y;%H:%M:%S;", &time)) {
     return false;
   }

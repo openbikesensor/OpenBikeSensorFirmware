@@ -89,12 +89,16 @@ class GpsRecord {
     int32_t mLatitude;
     int mSpeed; // * 100?
     int mCourseOverGround; // * 100
-    int mHdop; // * 100
+    static constexpr int INVALID_HDOP = 9999;
+    int mHdop = INVALID_HDOP; // * 100
     /* millimeter */
     int32_t mHeight; // * 10?
     uint8_t mSatellitesUsed;
     GPS_FIX mFixStatus; //
-    uint8_t mFixStatusFlags;
+    // NAV-SOL and NAV-PVT share these two flag bits.
+    static constexpr uint8_t FIX_OK = 0x01;
+    static constexpr uint8_t DIFF_SOLN = 0x02;
+    uint8_t mFixStatusFlags = 0;
     bool mPositionSet = false;
     bool mVelocitySet = false;
     bool mInfoSet = false;

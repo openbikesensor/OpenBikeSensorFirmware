@@ -37,7 +37,7 @@ void GpsRecord::reset(uint32_t tow, uint32_t gpsWeek, uint32_t createdAtMillisTi
   mSatellitesUsed = 0;
   mFixStatus = GPS_FIX::NO_FIX;
   mFixStatusFlags = 0;
-  mHdop = 0;
+  mHdop = INVALID_HDOP;
   mHeight = 0;
   mSpeed = 0;
   mPositionSet = false;
@@ -101,7 +101,7 @@ String GpsRecord::getSpeedKmHString() const {
 }
 
 String GpsRecord::getHdopString() const {
-  return toScaledString(mHdop, 2);
+  return mHdopSet ? toScaledString(mHdop, 2) : String();
 }
 
 
@@ -122,8 +122,10 @@ String GpsRecord::toScaledString(const int32_t value, const uint16_t scale) {
 }
 
 bool GpsRecord::hasValidFix() const {
-  return (mFixStatus == FIX_2D || mFixStatus == FIX_3D || mFixStatus == GPS_AND_DEAD_RECKONING)
-    && mHdop != 9999 && mSatellitesUsed != 0;
+  return mInfoSet && mPositionSet && mHdopSet
+    && (mFixStatusFlags & FIX_OK)
+    && (mFixStatus == FIX_2D || mFixStatus == FIX_3D || mFixStatus == GPS_AND_DEAD_RECKONING)
+    && mHdop != INVALID_HDOP && mSatellitesUsed != 0;
 }
 
 String GpsRecord::getLatString() const {

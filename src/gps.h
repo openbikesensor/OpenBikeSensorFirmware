@@ -519,7 +519,7 @@ class Gps {
         int32_t fTow;
         int16_t week;
         int8_t leapS;
-        uint8_t valid; // 1 == tow; 2 = week; 4 = UTC
+        uint8_t valid; // 1 = TOW; 2 = week; 4 = leap seconds
         uint32_t tAcc;
       } navTimeGps;
       struct __attribute__((__packed__)) {
@@ -663,6 +663,8 @@ class Gps {
     GpsRecord mCurrentGpsRecord;
     /* record that is currently filled with data. */
     GpsRecord mIncomingGpsRecord;
+    uint8_t mLastFixBits = 0xff; // report the first solution, including no fix
+    void logFixFlags(const char *source, uint8_t flags);
     /* last time, when the ESP clock was adjusted to the GPR UTC time,
      * in millis ticker. */
     uint32_t mLastTimeTimeSet = 0;
