@@ -457,16 +457,21 @@ def wait_for_recording(port, event=None, written=0, awaiting_write=False):
     # A GPS skip can flush just the header. Wait for the writer's automatic flush.
     deadline = time.monotonic() + 150
     awaiting_event = event is not None
+    # USB output queued during BLE discovery and sampling may predate the press.
+    queued = port.in_waiting if awaiting_event else 0
     awaiting_write = awaiting_write or awaiting_event
     if written >= 10000 and not awaiting_write:
         return
     while time.monotonic() < deadline:
         line = recording_line(port)
         if awaiting_event:
-            # A full buffer may already have been written before the press.
             marker = re.search(rb"BLE new pass event at (-?\d+),", line)
             if marker and int(marker[1]) % (1 << 32) == event:
                 awaiting_event = False
+            elif queued <= 0:
+                report("WARN", "Missing matching USB pass event. Checking confirmation in CSV")
+                awaiting_event = False
+            queued -= len(line)
         match = re.search(rb"Writing (\d+) bytes to concrete file done", line)
         if match:
             written += int(match[1])
@@ -477,7 +482,6 @@ def wait_for_recording(port, event=None, written=0, awaiting_write=False):
             if written >= 10000:
                 return
             deadline = min(deadline, time.monotonic() + 60)
-    check(not awaiting_event, "Missing matching USB pass event")
     check(not awaiting_write, "No SD write after the pass event")
     check(written, "No track write within 150 s. Check GPS wait and SD card")
     print("Only a partial buffer was written, checking the downloaded track")

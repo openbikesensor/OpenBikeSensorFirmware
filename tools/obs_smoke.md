@@ -197,7 +197,9 @@ press and release once to skip GPS. During recording, briefly press and
 release once to confirm a pass. The test allows 60 seconds for the event.
 
 With BLE, the tool checks the eight-byte pass notification. With CSV enabled,
-it also matches the event timestamp in the USB log. If BLE is skipped,
+it also looks for the event timestamp in the USB log. If the marker is
+missing, the tool warns and waits for an SD write beyond the USB output
+already queued when the BLE check finished. If BLE is skipped,
 the tool listens for `Pass button released` on USB instead. This includes
 runs with Bluetooth disabled on the OBS or Bleak unavailable on the host.
 
