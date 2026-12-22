@@ -2,7 +2,7 @@
 import asyncio
 import io
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import struct
 import sys
 import unittest
@@ -81,8 +81,19 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         log = io.BytesIO(b"Writing 10000 bytes to concrete file done\n"
                          b"BLE new pass event at 123, left: 10cm, right: 12cm\n"
                          b"Writing 400 bytes to concrete file done\n")
+        log.in_waiting = len(log.getvalue())
         wait_for_recording(log, 123)
         self.assertEqual(log.tell(), len(log.getvalue()))
+
+    def test_missing_marker_requires_a_fresh_write(self):
+        queued = b"Writing 10000 bytes to concrete file done\n"
+        port = Mock(in_waiting=len(queued))
+        port.readline.side_effect = [queued, b"Writing 400 bytes to concrete file done\n"]
+        with patch("obs_smoke.report") as report:
+            wait_for_recording(port, 123)
+        self.assertEqual(port.readline.call_count, 2)
+        report.assert_called_once()
+        self.assertEqual(report.call_args.args[0], "WARN")
 
     def test_csv_confirmation(self):
         def get(path):
