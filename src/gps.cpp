@@ -25,6 +25,7 @@
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
 #include <cstring>
+#include <iterator>
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
 
@@ -1105,7 +1106,7 @@ static const String STATIC_MSG_PREFIX[] = {
 
 void Gps::addStatisticsMessage(String newMessage) {
   int prefix = -1;
-  for (int i = 0; i < (sizeof(STATIC_MSG_PREFIX)/sizeof(*STATIC_MSG_PREFIX)); i++) {
+  for (int i = 0; i < static_cast<int>(std::size(STATIC_MSG_PREFIX)); i++) {
     if (newMessage.startsWith(STATIC_MSG_PREFIX[i])) {
       prefix = i;
     }
@@ -1593,7 +1594,7 @@ void Gps::parseUbxMessage() {
       addStatisticsMessage("hwVersion: " + String(mGpsBuffer.monVer.hwVersion));
 
       // 30 byte blocks after swVersion and hwVersion, e.g. "PROTVER=40.00" or "GPS;GAL;BDS"
-      const size_t maxExtensions = sizeof(mGpsBuffer.monVer.extension) / sizeof(mGpsBuffer.monVer.extension[0]);
+      const size_t maxExtensions = std::size(mGpsBuffer.monVer.extension);
       size_t extensions = mGpsPayloadLength > 40 ? (mGpsPayloadLength - 40) / 30 : 0;
       if (extensions > maxExtensions) {
         extensions = maxExtensions;

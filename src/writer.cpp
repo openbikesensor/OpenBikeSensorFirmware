@@ -74,7 +74,7 @@ void FileWriter::correctFilename() {
   }
 }
 
-uint16_t FileWriter::getBufferLength() const {
+size_t FileWriter::getBufferLength() const {
   return mBuffer.length();
 }
 
@@ -94,7 +94,7 @@ bool FileWriter::appendString(const String &s) {
 #ifdef DEVELOP
   if (!stored) {
     Serial.printf("File buffer overflow, not allowed to write - "
-                  "will skip, memory is at %dk, buffer at %u.\n",
+                  "will skip, memory is at %dk, buffer at %zu.\n",
                   ESP.getFreeHeap() / 1024, getBufferLength());
   }
 #endif
@@ -123,7 +123,7 @@ unsigned long FileWriter::getWriteTimeMillis() const {
   return mWriteTimeMillis;
 }
 
-bool CSVFileWriter::writeHeader(String trackId) {
+bool CSVFileWriter::writeHeader(const String &trackId) {
   String header;
   header += "OBSDataFormat=2&";
   header += "OBSFirmwareVersion=" + String(OBSVersion) + "&";

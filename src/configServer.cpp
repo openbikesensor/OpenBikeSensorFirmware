@@ -51,6 +51,7 @@
 
 #include <esp_https_server.h>
 #include <esp_chip_info.h>
+#include <esp_event.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
@@ -852,6 +853,16 @@ static void createImprovServer() {
                            OBS_ID.c_str());
 }
 
+#if CONFIG_ESP_HTTPS_SERVER_EVENTS
+static void logHttpsError(void *, esp_event_base_t, int32_t, void *eventData) {
+  const auto &error = *static_cast<const esp_https_server_last_error_t *>(eventData);
+  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  log_w("HTTPS TLS error: %s (%d), TLS code %d, free internal heap %u bytes, largest block %u bytes",
+        esp_err_to_name(error.last_error), int(error.last_error), error.esp_tls_error_code,
+        unsigned(heap_caps_get_free_size(internal)), unsigned(heap_caps_get_largest_free_block(internal)));
+}
+#endif
+
 void startServer(ObsConfig *obsConfig) {
   theObsConfig = obsConfig;
 
@@ -890,6 +901,10 @@ void startServer(ObsConfig *obsConfig) {
     wifiConnectedActions();
   }
 
+#if CONFIG_ESP_HTTPS_SERVER_EVENTS
+  ESP_ERROR_CHECK_WITHOUT_ABORT(
+    esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, HTTPS_SERVER_EVENT_ERROR, logHttpsError, nullptr));
+#endif
   createNativeHttpsServer();
   createImprovServer();
 }
@@ -1340,7 +1355,7 @@ static void handleBackupDownload(Request *, Response * res) {
 
 static void handleBackupRestore(Request *req, Response *res) {
   String json;
-  const bool received = req->upload([&](const uint8_t *bytes, size_t count) {
+  const bool received = req->upload([&json](const uint8_t *bytes, size_t count) {
     return json.length() + count <= 16384 && !memchr(bytes, 0, count) &&
            json.concat(reinterpret_cast<const char *>(bytes), count);
   });
@@ -1911,7 +1926,7 @@ static void handleFlashFileUpdateAction(Request *req, Response *res) {
     obsDisplay->drawProgressBar(4, pos, all);
   });
   bool started = false;
-  const bool received = req->upload([&](const uint8_t *data, size_t count) {
+  const bool received = req->upload([&started](const uint8_t *data, size_t count) {
     if (!started) started = Update.begin();
     return started && Update.write(const_cast<uint8_t *>(data), count) == count;
   });
@@ -2331,7 +2346,7 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   bool received = false;
   log_i("Receiving firmware file for SD staging");
   if (file) {
-    received = req->upload([&](const uint8_t *data, size_t count) {
+    received = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
       const size_t stored = file.write(data, count);
       written += stored;
       if (stored != count) {

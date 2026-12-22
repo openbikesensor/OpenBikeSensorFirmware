@@ -101,7 +101,7 @@ void ObsUtils::logHexDump(const uint8_t *buffer, uint16_t length) {
   ESP_LOG_BUFFER_HEXDUMP(__FILE__, buffer, length, ESP_LOG_WARN);
 }
 
-String ObsUtils::sha256ToString(byte *sha256) {
+String ObsUtils::sha256ToString(const byte *sha256) {
   const int HASH_LEN = 32;
   char hash_print[HASH_LEN * 2 + 1];
   hash_print[HASH_LEN * 2] = 0;

@@ -32,7 +32,7 @@
 class ObsUtils {
   public:
     static String createTrackUuid();
-    static String sha256ToString(byte *sha256);
+    static String sha256ToString(const byte *sha256);
     /* Strips technical details like extension or '/' from the file name. */
     static String stripCsvFileName(const String &fileName);
     static String encodeForXmlAttribute(const String & text);

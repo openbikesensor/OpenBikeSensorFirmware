@@ -27,6 +27,7 @@
 #include <Arduino.h>
 #include <atomic>
 #include <list>
+#include <memory>
 
 #include "_IBluetoothService.h"
 #include "DeviceInfoService.h"
@@ -82,7 +83,7 @@ class BluetoothManager {
 
   private:
     BLEServer server;
-    std::list<IBluetoothService*> services;
+    std::list<std::unique_ptr<IBluetoothService>> services;
     void setFastAdvertising();
     void setSlowAdvertising();
     std::atomic<bool> fastAdvertising{false};

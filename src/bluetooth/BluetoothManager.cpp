@@ -54,10 +54,10 @@ void BluetoothManager::init(
     setFastAdvertising();
   });
 
-  services.push_back(new DeviceInfoService);
-  services.push_back(new HeartRateService);
-  services.push_back(new BatteryService(batteryPercentage));
-  services.push_back(new ObsService(leftOffset, rightOffset, trackId));
+  services.push_back(std::make_unique<DeviceInfoService>());
+  services.push_back(std::make_unique<HeartRateService>());
+  services.push_back(std::make_unique<BatteryService>(std::move(batteryPercentage)));
+  services.push_back(std::make_unique<ObsService>(leftOffset, rightOffset, trackId));
 
   for (auto &service : services) {
     service->setup(server);

@@ -34,6 +34,8 @@
  */
 class IBluetoothService {
   public:
+    virtual ~IBluetoothService() = default;
+
     /**
      * This method initializes the class and expects the instance to create its
      * own BLEService and its characteristics.

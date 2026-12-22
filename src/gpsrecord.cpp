@@ -114,7 +114,7 @@ String GpsRecord::toScaledString(const int32_t value, const uint16_t scale) {
     return "";
   }
   char buffer[32];
-  const uint32_t magnitude = value < 0 ? -int64_t(value) : value;
+  const auto magnitude = static_cast<uint32_t>(value < 0 ? -int64_t(value) : value);
   const uint32_t divisor = pow10[scale];
   snprintf(buffer, sizeof(buffer), "%s%" PRIu32 ".%0*" PRIu32,
            value < 0 ? "-" : "", magnitude / divisor, int(scale), magnitude % divisor);

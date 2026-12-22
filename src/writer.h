@@ -61,14 +61,14 @@ class FileWriter {
       mFileExtension(std::move(ext)) {};
     virtual ~FileWriter() = default;
     void setFileName();
-    virtual bool writeHeader(String trackId) = 0;
+    virtual bool writeHeader(const String &trackId) = 0;
     virtual bool append(DataSet &) = 0;
     bool appendString(const String &s);
     bool flush();
     unsigned long getWriteTimeMillis() const;
 
   protected:
-    uint16_t getBufferLength() const;
+    size_t getBufferLength() const;
 
   private:
     static void storeTrackNumber(int trackNumber);
@@ -87,7 +87,7 @@ class CSVFileWriter : public FileWriter {
   public:
     CSVFileWriter() : FileWriter(EXTENSION) {}
     ~CSVFileWriter() override = default;
-    bool writeHeader(String trackId) override;
+    bool writeHeader(const String &trackId) override;
     bool append(DataSet&) override;
     static const String EXTENSION;
 };
