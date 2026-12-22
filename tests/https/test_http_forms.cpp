@@ -4,10 +4,12 @@
 #include <cassert>
 #include <cstring>
 
-static bool parse(const std::string &body, size_t chunk, std::string &out, bool fail = false) {
+static bool parse(const std::string &body, size_t chunk, std::string &out, bool fail = false,
+                  bool interrupted = false) {
   size_t offset = 0;
   return obshttp::readUpload("multipart/form-data; boundary=\"abc-123\"",
     [&](uint8_t *bytes, size_t capacity) {
+      if (interrupted && offset == body.size()) return -1;
       size_t count = std::min({capacity, body.size() - offset, chunk});
       memcpy(bytes, body.data() + offset, count);
       offset += count;
@@ -41,6 +43,9 @@ int main() {
     assert(parse(body + "\r\n", chunk, out) && out == payload);
     out.clear();
     assert(!parse(body, chunk, out, true));
+    // A socket error even after the boundary is not a clean end of body.
+    assert(!parse(body, chunk, out, false, true));
+    assert(!parse(header + payload, chunk, out, false, true));
     assert(!parse(body.substr(0, body.size() - 1), chunk, out));
     assert(!parse(body + "junk", chunk, out));
     assert(!parse(field + boundary + "--", chunk, out));

@@ -34,7 +34,6 @@
 #include "utils/caBundle.h"
 
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
-static const size_t APP_PARTITION_SIZE = 0x380000; // read from part?
 static const int SHA256_HASH_LEN = 32;
 
 bool Firmware::downloadToSd(String url, String filename, bool unsafe) {

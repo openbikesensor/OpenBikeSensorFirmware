@@ -86,17 +86,216 @@ OBS_PIN="$pin" python3 tools/obs_smoke.py /dev/ttyUSB0
 unset pin
 ```
 
-The script makes ten authenticated HTTPS requests to About. Without a PIN
+The script starts with ten sequential authenticated HTTPS requests to About. Without a PIN
 it skips those requests and the default recording check fails. For firmware
 without PIN logging, supply `OBS_PIN` or use `--no-csv`.
 
 - Check the SD card type and a positive battery reading. Readings outside
-  3.0–4.3 V produce a warning so USB-powered benches can still pass.
+  3.0–4.3 V produce a warning. A USB-powered Classic can report the supply
+  voltage, so the bench check uses 5.25 V as its upper warning threshold.
 - After a three-second settling period, require the valid GPS message count
   to rise. New checksum errors during HTTPS requests produce a warning.
 - Compare median free internal heap on requests 2–4 and 8–10. A drop over
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
+
+### HTTPS routes and static assets
+
+The optional page at `/ui-demo/` uses the normal PIN and leaves the settings
+page at `/` unchanged. The HTML revalidates on each visit. The script URL
+includes a content hash and allows a private cache to reuse it for a year.
+Both files are stored as gzip bytes in flash. Regenerate the checked-in
+`src/utils/httpAssets.inc` with `python3 tools/generate_http_assets.py` after
+editing the demo in that script.
+
+Run with a PIN to check the authenticated demo and its linked script.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-routes
+```
+
+The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
+responses and private caching. It exercises missing credentials, unknown
+paths, disallowed methods, unsupported encodings and invalid forms.
+The form checks supply no update URL, settings or firmware. HEAD is
+supported on static assets only. An existing dynamic GET may change device
+state and is never invoked by HEAD.
+
+Form routes accept up to 8192 URL-encoded bytes. The file limits are 16 KiB
+for settings, 256 KiB for the Flash App and 3584 KiB for OBS firmware. Each
+multipart request may contain up to the file limit plus 4096 bytes in total.
+The checks declare oversized lengths and send just the first byte needed
+for ESP-IDF to dispatch the request. Both routes must return 413 without
+waiting for the remaining bytes.
+
+On 2026-12-22 both Classic and Pro v2.1 passed `--https-routes --https-reuse
+--https-burst 6 --no-ble --no-csv`. The two demo responses contained 252
+and 106 compressed bytes. The boot low-water mark on Classic dropped to
+7456 bytes during the burst. Pro recorded 29056 bytes. These values cover
+the entire run and do not measure asset delivery in isolation.
+
+### HTTPS connection reuse and recovery
+
+Run the optional reuse and recovery checks on firmware that supports persistent HTTPS.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-reuse --https-burst 6
+```
+
+With a PIN available, the test checks the index page's Content-Length and
+the final HTML tags of the chunked About and 404 responses. It reports the number of
+About chunks, then counts TLS handshakes across four consecutive
+authenticated About requests. It expects one handshake and a close on the
+fourth response. On a new connection it omits credentials on the second
+request and requires a 401. Finally it leaves a session idle while a second
+client connects, checks for EOF on the idle socket and allows three seconds
+for the second handshake including network latency.
+
+The recovery checks open a second connection before and after the TLS
+handshake, stall or slowly send headers and form data, interrupt a dummy
+multipart upload, then interrupt or stop reading an About download.
+The upload contains invalid JSON with no closing boundary. No firmware or
+settings are submitted for installation. Each case requires a fresh pinned,
+authenticated About response ending in `</html>` within ten seconds
+(fourteen for the trickled form), without retries. The stalled download
+uses a small receive buffer. Whether it fills depends on the system and
+the size of the About page.
+
+The server allows up to four requests per TLS session. After an authenticated
+GET without a body it waits up to 300 ms for socket readability outside the
+shared state lock. This window starts when the server finishes sending.
+Both HTTP and HTTPS allow five seconds to finish headers, including the
+initial idle wait after connection setup. The TLS handshake has a separate
+four-second timeout. Socket reads and writes have a three-second timeout.
+To catch trickling clients, the server also allows ten seconds per 4 KiB
+of request body and per response write. A timer checks deadlines every
+500 ms. Multipart requests are limited to 4 MiB including framing.
+
+Explicit close requests, authentication challenges and POST responses end
+the session. The regular heap and burst checks send `Connection: close`
+to keep each measurement on a fresh TLS connection.
+
+Bench results before response buffering on 2026-12-22 with EC 256-bit certificates and one HTTPS
+socket. Times are seconds. The reused column is the median of requests
+two through four. The second client measurement includes TCP and TLS
+while the first client remains idle.
+
+| Board | First About | Reused About | Second client | Six fresh clients, last completion |
+|---|---:|---:|---:|---:|
+| Classic | 2.065 | 1.499 | 0.865 | 12.554 |
+| Pro v2.1 | 1.906 | 1.289 | 0.854 | 11.179 |
+
+Both boards passed the authentication, idle close, burst and recovery checks.
+
+### Response buffering measurements (2026-12-22)
+
+A temporary benchmark build rotated the buffer size across eight sessions
+of four authenticated About requests on each board. The table shows medians
+for six requests per setting per board, excluding the first request of each
+session to avoid handshake time. Free internal heap is sampled during page
+generation. Network queues and background tasks affect these readings.
+
+| Buffer | Chunks | Classic ms | Pro v2.1 ms | Classic free bytes | Pro free bytes |
+|---|---:|---:|---:|---:|---:|
+| Off | 34 | 1507.5 | 1272 | 48754 | 51274 |
+| 512 B | 8 | 1324 | 1108.5 | 51942 | 54392 |
+| 1 KiB | 7 | 1319.5 | 1093.5 | 51408 | 53994 |
+| 2 KiB | 5 | 1316 | 1079.5 | 50306 | 53154 |
+
+The firmware uses 512 bytes, allocated on the first small write. The
+additional 1536 bytes for a 2 KiB buffer saved only 8 ms on Classic and
+29 ms on Pro. The Pro's boot low-water mark reached 4232 bytes during the
+mixed run. That value spans multiple buffer sizes.
+
+With the final 512-byte build, both boards passed the framing, reuse,
+six-client burst and recovery checks. Classic finished the burst in
+11.642 s with a boot low-water mark of 17,512 bytes. Pro finished in
+10.465 s with 25,936 bytes. These are single runs.
+
+For complete payloads such as embedded assets, set headers and call
+`res->send(data, length)` once. The length is in bytes and may include
+embedded zeroes. For generated content use `print` or `write`. A payload
+that fits without flushing gets a Content-Length automatically. Call
+`flush()` to publish pending output or `unbuffered()` before writing
+progress updates or SD blocks. The dispatcher calls `finalize()`.
+
+### Connection recovery measurements (2026-12-22)
+
+Both boards passed all nine cases in one run with EC 256-bit certificates.
+Times in seconds include the new client's TCP connection, TLS handshake
+and complete authenticated About response. They include time spent waiting
+for the previous connection to close.
+
+| First client | Classic | Pro v2.1 |
+|---|---:|---:|
+| Idle before TLS | 7.92 | 7.70 |
+| Idle after TLS | 6.97 | 6.72 |
+| Partial headers | 4.92 | 4.68 |
+| Trickled headers | 6.92 | 6.69 |
+| Partial form | 4.93 | 4.75 |
+| Trickled form | 12.34 | 12.04 |
+| Interrupted upload | 1.96 | 1.73 |
+| Interrupted download | 2.88 | 2.71 |
+| Stalled download | 3.55 | 3.05 |
+
+All six queued clients completed within 11.62 s on Classic and 10.18 s on
+Pro v2.1. Both served another authenticated request after the burst.
+
+### TLS memory and queued requests
+
+The script estimates session cost by subtracting median free internal RAM at
+the ESP-IDF TLS session creation callback from free internal RAM when both
+listeners have registered their routes. This includes other changes since
+startup, such as Wi-Fi activity. Handshake scratch allocations may already
+have been released. The minimum free internal heap covers the whole boot.
+The smallest observed largest contiguous block comes from About rendering.
+Older firmware without the new samples produces a warning.
+
+By default, two authenticated requests start together. The device still
+serves one HTTPS socket at a time. Each duration includes queueing, TLS and
+the full About response. Results print in completion order with the free
+heap at session creation, largest block during About and boot low-water
+mark in bytes. A failed request fails the test, and a fresh
+request checks recovery even after a timeout. The CSV test also checks a
+fresh HTTPS connection after downloading the track.
+
+Use `--https-burst 0` to skip the burst or increase it up to six to stress
+the TCP backlog. For example, to skip recording and BLE during this check,
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-burst 6
+```
+
+The script warns below a 4 KiB internal heap low-water mark. This is a
+bench heuristic. ESP-IDF sums region minima that may occur at different
+times, so the value can be lower than the free heap at any single instant.
+
+#### Single-socket baseline (2026-12-22)
+
+Espressif32 9.0.0, EC 256-bit certificates, BLE and CSV checks skipped.
+Each row represents one boot with ten sequential requests, a burst and a
+recovery request. Cost is the estimated median for the sequential requests.
+The minimum columns show the boot low-water mark sampled before and after
+the burst. Memory values are bytes.
+
+| Board | Burst | Cost | Last completion | Minimum before | Minimum after |
+|---|---:|---:|---:|---:|---:|
+| Classic | 2 | 44,810 | 4.20 s | 37,368 | 37,368 |
+| Classic | 6 | 44,512 | 12.85 s | 36,632 | 1,420 |
+| Pro v2.1 | 2 | 44,470 | 3.77 s | 41,176 | 38,760 |
+| Pro v2.1 | 6 | 44,612 | 11.33 s | 40,812 | 29,456 |
+| Classic (repeat) | 6 | 44,762 | 12.68 s | 31,084 | 23,004 |
+| Pro v2.1 (repeat) | 6 | 45,238 | 11.22 s | 32,516 | 27,700 |
+
+All requests and recovery checks succeeded. The Classic low-water mark
+varied considerably between boots. On the repeats, session creation for
+the first and last requests showed 37,656 and 47,224 free bytes on Classic,
+39,332 and 49,200 on Pro. The burst delta includes queued connections, so
+use sequential readings to estimate a single session's cost.
+
+Server mode already releases Bluetooth memory before starting Wi-Fi.
+The smoke tool's `--no-ble` flag only skips testing BLE after normal boot.
+The single HTTPS socket limits simultaneous TLS allocations.
 
 ### Legacy certificate regression check
 

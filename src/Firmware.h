@@ -28,6 +28,9 @@
 
 class Firmware {
   public:
+    // Released OTA partition sizes from sd-partition-table.csv.
+    static constexpr size_t APP_PARTITION_SIZE = 0x380000;
+    static constexpr size_t FLASH_APP_PARTITION_SIZE = 0x40000;
     explicit Firmware(String userAgent) : mUserAgent(userAgent) {};
     bool downloadToSd(String url, String filename, bool unsafe);
     bool downloadToFlash(String url, std::function<void(uint32_t, uint32_t)> progress, bool unsafe);

@@ -1,15 +1,172 @@
-"""Check OBS and Heart Rate notification pairing without Bluetooth hardware."""
+"""Exercise the OBS smoke checks without device hardware."""
 import asyncio
+import gzip
+import hashlib
 import io
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+from threading import Barrier, get_ident
 import struct
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from obs_smoke import (CertificateCheck, check_measurements, check_recording, parse_args, wait_for_button,
-                       wait_for_recording, wait_for_usb_button)
+from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
+                       check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
+                       wait_for_usb_button)
+
+
+class HttpsTests(unittest.TestCase):
+    def test_routes(self):
+        self.assertFalse(parse_args(["port"]).https_routes)
+        self.assertTrue(parse_args(["port", "--https-routes"]).https_routes)
+
+        def asset(data, media, policy):
+            body = gzip.compress(data)
+            fields = {"Vary": "Accept-Encoding", "Content-Type": media, "Content-Length": str(len(body)), "Content-Encoding": "gzip",
+                      "Cache-Control": "private, " + policy,
+                      "ETag": '"' + hashlib.sha256(body).hexdigest()[:16] + '"'}
+            return [Mock(status=code, headers=fields, data=payload)
+                    for code, payload in [(200, body), (200, b""), (304, b"")]]
+
+        page = asset(b'<script src="/ui-demo/app.abc.js"></script>', "text/html", "no-cache")
+        script = asset(b"demo", "text/javascript", "immutable")
+        pool = Mock()
+        pool.request.side_effect = [Mock(status=401), *page, *script, Mock(status=406),
+                                    Mock(status=405, headers={"Allow": "GET, HEAD"}),
+                                    Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
+                                    *(Mock(status=code) for code in (413, 400, 415, 413))]
+        auth = {"authorization": "test"}
+        check_routes(pool, auth)
+        calls = pool.request.call_args_list
+        self.assertNotIn("authorization", calls[0].kwargs["headers"])
+        self.assertEqual(calls[3].kwargs["headers"]["If-None-Match"], page[0].headers["ETag"])
+        self.assertEqual(calls[4].args, ("GET", "/ui-demo/app.abc.js"))
+        self.assertEqual(calls[-1].kwargs["headers"]["Content-Length"], "8193")
+        self.assertEqual(calls[-1].kwargs["body"], b"x")
+        page[1].data = b"unexpected"
+        pool.request.side_effect = [Mock(status=401), *page]
+        with self.assertRaisesRegex(ValueError, "Incorrect HEAD"):
+            check_routes(pool, auth)
+
+    def test_response_framing(self):
+        page = Mock(status=200, data=b"test", headers={"Content-Length": "4"}, chunked=False)
+        about = MagicMock(status=200, chunked=True)
+        about.__enter__.return_value = about
+        about.read_chunked.return_value = [b"<html></ht", b"ml>"]
+        pool = Mock()
+        missing = Mock(status=404, data=b"<html>404</html>")
+        pool.request.side_effect = [page, about, missing, page, about, page]
+        check_response_framing(pool, {})
+        about.read_chunked.return_value = [b"<html>"]
+        with self.assertRaisesRegex(ValueError, "Incomplete chunked"):
+            check_response_framing(pool, {})
+        page.headers["Content-Length"] = "5"
+        with self.assertRaisesRegex(ValueError, "Incorrect Content-Length"):
+            check_response_framing(pool, {})
+
+    def test_reuse_requires_one_handshake_and_fresh_auth(self):
+        class FakeConnection:
+            def connect(self):
+                self.sock = Mock()
+                self.sock.fileno.return_value = 3
+                self.sock.recv.return_value = b""
+
+        class Pool:
+            calls = 0
+            reconnect = False
+            accept_missing = False
+
+            def request(self, method, path, headers):
+                self.calls += 1
+                if self.calls in (1, 5, 7) or self.reconnect:
+                    self.ConnectionCls().connect()
+                connection = "close" if self.calls in (4, 6) else "keep-alive"
+                return Mock(status=200 if headers or self.accept_missing else 401,
+                            headers={"Connection": connection},
+                            data=b"<b>Free internal bytes:</b> 44000<")
+
+        with patch("obs_smoke.urllib3.connection.HTTPSConnection", FakeConnection), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            headers = {"Authorization": "test"}
+            check_reuse(Pool(), headers, lambda: 0.9)
+            pool = Pool()
+            pool.reconnect = True
+            with self.assertRaisesRegex(ValueError, "4 TLS handshakes"):
+                check_reuse(pool, headers, lambda: 0.9)
+            pool = Pool()
+            pool.accept_missing = True
+            with self.assertRaisesRegex(ValueError, "Unexpected HTTPS status"):
+                check_reuse(pool, headers, lambda: 0.9)
+            with self.assertRaisesRegex(ValueError, "Second client"):
+                check_reuse(Pool(), headers, lambda: 4)
+
+    @patch("obs_smoke.urllib3.util.connection.create_connection")
+    def test_recovery_requires_complete_authenticated_responses(self, connect):
+        pool = Mock(host="obs", port=443, conn_kw={"socket_options": []})
+        pool.request.return_value = Mock(status=200, data=b"<html></html>")
+        peer = MagicMock(socket_options=[])
+        peer.getresponse.return_value.__enter__.return_value = Mock(status=200)
+        headers = {"authorization": "test"}
+        failures = []
+        check_recovery(pool, headers, lambda: peer, failures)
+        self.assertFalse(failures)
+        self.assertEqual(pool.request.call_count, 9)
+        for call in pool.request.call_args_list:
+            self.assertFalse(call.kwargs["retries"])
+            self.assertEqual(call.kwargs["headers"], {**headers, "Connection": "close"})
+        connect.return_value.close.assert_called_once()
+        pool.request.return_value.data = b"<html>"
+        with patch("sys.stdout", new_callable=io.StringIO):
+            check_recovery(pool, headers, lambda: peer, failures)
+        self.assertEqual(len(failures), 9)
+
+    def test_usb_voltage(self):
+        for hardware, voltage, warn in [("OBS Classic", "4.78V", False),
+                                        ("OBS Classic", "5.4V", True),
+                                        ("OBS Classic", "2.9V", True),
+                                        ("OBS Pro v2.1", "4.78V", True),
+                                        ("OBS Pro v2.1", "4.12V", False)]:
+            with self.subTest(hardware=hardware, voltage=voltage), patch("obs_smoke.report") as report:
+                check_voltage({"Hardware": hardware, "Battery voltage": voltage})
+                self.assertEqual(report.called, warn)
+
+    def test_heap_delta(self):
+        rows = [{"Listener free internal bytes": "90000", "TLS session free internal bytes": free,
+                 "Largest internal block": "22000", "Minimum internal bytes since boot": "19000"}
+                for free in ("50000", "48000")]
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            tls_memory(rows)
+        self.assertIn("estimated median cost 41000", output.getvalue())
+        rows[1]["Minimum internal bytes since boot"] = "1420"
+        with patch("obs_smoke.report") as report, patch("sys.stdout", new_callable=io.StringIO):
+            tls_memory(rows)
+        report.assert_called_once_with("WARN", "Internal heap low-water mark since boot below 4 KiB (1420 bytes)")
+        rows[0]["TLS session free internal bytes"] = "0"
+        with self.assertRaisesRegex(ValueError, "Missing TLS"):
+            tls_memory(rows)
+
+    def test_burst_and_recovery(self):
+        self.assertEqual(parse_args(["port"]).https_burst, 2)
+        self.assertEqual(parse_args(["port", "--https-burst", "0"]).https_burst, 0)
+        main = get_ident()
+        overlap = Barrier(2, timeout=3)
+        recovered = []
+
+        def get(path):
+            self.assertEqual(path, "/about")
+            if get_ident() == main:
+                recovered.append(True)
+            elif overlap.wait() == 0:
+                raise TimeoutError("queued handshake")
+            return b"<b>Free internal bytes:</b> 44000<"
+
+        failures = []
+        with patch("sys.stdout", new_callable=io.StringIO):
+            concurrent_https(get, 2, failures)
+        self.assertEqual(recovered, [True])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("queued handshake", failures[0])
 
 
 class CertificateTests(unittest.TestCase):

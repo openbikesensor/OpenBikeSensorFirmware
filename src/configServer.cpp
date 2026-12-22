@@ -50,13 +50,14 @@
 #include <type_traits>
 
 #include <esp_https_server.h>
+#include <lwip/sockets.h>
 #include <esp_chip_info.h>
 #include <esp_event.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
+#include "utils/httpAssets.h"
 #include "utils/httpsSpiffsStorage.h"
-#include "utils/httpsRecordBuffers.h"
 #include "utils/httpsValidity.h"
 
 using obshttp::Request;
@@ -80,6 +81,18 @@ static CertificateAction pendingAction;
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
+static constexpr auto internalHeap = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+static size_t listenerFreeBytes;
+// One socket, owned by the HTTPS server task. Reset on each TLS handshake.
+static constexpr unsigned maxHttpsRequests = 4;
+static unsigned httpsRequests;
+static size_t tlsFreeBytes;
+static void sampleTlsHeap(esp_https_server_user_cb_arg_t *event) {
+  if (event->user_cb_state == HTTPD_SSL_USER_CB_SESS_CREATE) {
+    httpsRequests = 0;
+    tlsFreeBytes = heap_caps_get_free_size(internalHeap);
+  }
+}
 struct FirmwareDownload {
   String url;
   bool unsafe;
@@ -613,10 +626,14 @@ bool toggleCertificateDisplay() {
   return true;
 }
 
+using obshttp::Body;
+static constexpr Body form{Body::Form, 8192};
+
 struct Route {
   const char *path;
   httpd_method_t method;
   void (*handle)(Request *, Response *);
+  Body body = {Body::None, 0};
 };
 
 static const Route routes[] = {
@@ -624,34 +641,34 @@ static const Route routes[] = {
   {"/about", HTTP_GET, handleAbout},
   {"/reboot", HTTP_GET, handleReboot},
   {"/cold", HTTP_GET, handleColdStartGPS},
-  {"/gps/factory", HTTP_POST, handleFactoryResetGPS},
+  {"/gps/factory", HTTP_POST, handleFactoryResetGPS, {Body::None, 0}},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
-  {"/settings/restore", HTTP_POST, handleBackupRestore},
+  {"/settings/restore", HTTP_POST, handleBackupRestore, {Body::Multipart, 16384}},
   {"/settings/wifi", HTTP_GET, handleWifi},
-  {"/settings/wifi/action", HTTP_POST, handleWifiSave},
+  {"/settings/wifi/action", HTTP_POST, handleWifiSave, form},
   {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
   {"/settings/general", HTTP_GET, handleConfig},
-  {"/settings/general/action", HTTP_POST, handleConfigSave},
+  {"/settings/general/action", HTTP_POST, handleConfigSave, form},
   {"/updateFlash", HTTP_GET, handleFlashUpdate},
-  {"/updateFlash", HTTP_POST, handleFlashFileUpdateAction},
-  {"/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction},
+  {"/updateFlash", HTTP_POST, handleFlashFileUpdateAction, {Body::Multipart, Firmware::FLASH_APP_PARTITION_SIZE}},
+  {"/updateFlashUrl", HTTP_POST, handleFlashUpdateUrlAction, form},
   {"/updatesd", HTTP_GET, handleFirmwareUpdateSd},
-  {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction},
-  {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction},
+  {"/updatesd", HTTP_POST, handleFirmwareUpdateSdAction, {Body::Multipart, Firmware::APP_PARTITION_SIZE}},
+  {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction, form},
   {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
   {"/delete", HTTP_GET, handleDelete},
-  {"/delete", HTTP_POST, handleDeleteAction},
-  {"/privacy_action", HTTP_POST, handlePrivacyAction},
+  {"/delete", HTTP_POST, handleDeleteAction, form},
+  {"/privacy_action", HTTP_POST, handlePrivacyAction, form},
   {"/gps", HTTP_GET, handleGps},
   {"/upload", HTTP_GET, handleUpload},
   {"/settings/privacy", HTTP_GET, handlePrivacy},
   {"/privacy_delete", HTTP_GET, handlePrivacyDeleteAction},
   {"/sd", HTTP_GET, handleSd},
-  {"/deleteFiles", HTTP_POST, handleDeleteFiles},
+  {"/deleteFiles", HTTP_POST, handleDeleteFiles, form},
   {"/cert", HTTP_GET, handleDownloadCert},
   {"/settings/security", HTTP_GET, handleSettingSecurity},
-  {"/settings/security", HTTP_POST, handleSettingSecurityAction},
+  {"/settings/security", HTTP_POST, handleSettingSecurityAction, form},
 };
 
 static void createNativeHttpsServer();
@@ -696,17 +713,17 @@ static String pageHeader(const String &title) {
 
 static void sendPlainText(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/plain");
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void sendHtml(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/html");
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void sendHtml(Response * res, const char * data) {
   res->setHeader("Content-Type", "text/html");
-  res->print(data);
+  res->send(data, strlen(data));
 }
 
 static void sendRedirect(Response * res, const String& location) {
@@ -719,9 +736,9 @@ static void handleNotFound(Request * req, Response * res) {
 
   // Set the response status
   res->setStatusCode(404);
-  res->setStatusText("Not Found");
 
-  sendHtml(res, pageHeader("Not Found"));
+  res->setHeader("Content-Type", "text/html");
+  res->print(pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
   res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
   res->print(footer);
@@ -858,10 +875,9 @@ static void createImprovServer() {
 #if CONFIG_ESP_HTTPS_SERVER_EVENTS
 static void logHttpsError(void *, esp_event_base_t, int32_t, void *eventData) {
   const auto &error = *static_cast<const esp_https_server_last_error_t *>(eventData);
-  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
   log_w("HTTPS TLS error: %s (%d), TLS code %d, free internal heap %u bytes, largest block %u bytes",
         esp_err_to_name(error.last_error), int(error.last_error), error.esp_tls_error_code,
-        unsigned(heap_caps_get_free_size(internal)), unsigned(heap_caps_get_largest_free_block(internal)));
+        unsigned(heap_caps_get_free_size(internalHeap)), unsigned(heap_caps_get_largest_free_block(internalHeap)));
 }
 #endif
 
@@ -1136,9 +1152,13 @@ static void handleAbout(Request *req, Response *res) {
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));
-  constexpr auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internal))));
-  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internal))));
+  if (req->isOnListener(secureServer)) {
+    res->print(keyValue("Listener free internal bytes", String(listenerFreeBytes)));
+    res->print(keyValue("TLS session free internal bytes", String(tlsFreeBytes)));
+    res->print(keyValue("Minimum internal bytes since boot", String(heap_caps_get_minimum_free_size(internalHeap))));
+  }
+  res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internalHeap))));
+  res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internalHeap))));
   res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
   String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
   chipId.toUpperCase();
@@ -1352,30 +1372,32 @@ static void handleBackupDownload(Request *, Response * res) {
   log_d("Sending config for backup %s:", fileName.c_str());
   theObsConfig->printConfig();
   String data = theObsConfig->asJsonString();
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void handleBackupRestore(Request *req, Response *res) {
   String json;
-  const bool received = req->upload([&json](const uint8_t *bytes, size_t count) {
-    return json.length() + count <= 16384 && !memchr(bytes, 0, count) &&
-           json.concat(reinterpret_cast<const char *>(bytes), count);
+  bool invalid = false;
+  const int uploadError = req->upload([&json, &invalid](const uint8_t *bytes, size_t count) {
+    invalid = memchr(bytes, 0, count) != nullptr;
+    return !invalid && json.concat(reinterpret_cast<const char *>(bytes), count);
   });
-  res->setHeader("Content-Type", "text/plain");
-  bool restored = false;
-  if (received && json.length()) {
-    sensorManager->detachInterrupts();
-    const String previous = theObsConfig->asJsonString();
-    if (previous.length()) {
-      restored = theObsConfig->parseJson(json) && theObsConfig->saveConfig();
-      if (restored) theObsConfig->fill(config);
-      else theObsConfig->parseJson(previous);
-    }
-    sensorManager->attachInterrupts();
+  if (uploadError || json.isEmpty()) {
+    res->error(invalid || !uploadError ? 400 : uploadError);
+    return;
   }
-  res->setStatusCode(restored ? 200 : 500);
-  res->setStatusText(restored ? "Restore successful!" : "Invalid data!");
-  res->print(restored ? "OK" : "ERROR");
+  sensorManager->detachInterrupts();
+  const String previous = theObsConfig->asJsonString();
+  int status = 500;
+  if (previous.length()) {
+    if (!theObsConfig->parseJson(json)) status = 400;
+    else if (theObsConfig->saveConfig()) status = 200;
+    if (status == 200) theObsConfig->fill(config);
+    else theObsConfig->parseJson(previous);
+  }
+  sensorManager->attachInterrupts();
+  if (status == 200) sendPlainText(res, "OK");
+  else res->error(status);
 }
 
 static void handleWifi(Request *, Response * res) {
@@ -1621,7 +1643,9 @@ void uploadTracks(Response *res) {
   html += "<h3>Uploading tracks...</h3>";
   html += "<div>";
   if (res) {
-    sendHtml(res, html);
+    res->setHeader("Content-Type", "text/html");
+    res->unbuffered();
+    res->print(html);
   }
   html.clear();
 
@@ -1888,7 +1912,6 @@ static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
     return;
   }
   res->setStatusCode(202);
-  res->setStatusText("Accepted");
   sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
 <p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
 <p><button id="check-status" type="button">Check update status</button></p>
@@ -1932,17 +1955,17 @@ static void handleFlashFileUpdateAction(Request *req, Response *res) {
     obsDisplay->drawProgressBar(4, pos, all);
   });
   bool started = false;
-  const bool received = req->upload([&started](const uint8_t *data, size_t count) {
+  const int uploadError = req->upload([&started](const uint8_t *data, size_t count) {
     if (!started) started = Update.begin();
     return started && Update.write(const_cast<uint8_t *>(data), count) == count;
   });
   const auto *running = esp_ota_get_running_partition();
-  if (received && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
+  if (!uploadError && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
     sendHtml(res, "Flash App update successful!");
     obsDisplay->showTextOnGrid(0, 3, "Success...");
   } else {
     if (Update.isRunning()) Update.abort();
-    res->setStatusCode(500);
+    res->setStatusCode(uploadError ? uploadError : 500);
     res->print("Flash App update failed.");
     obsDisplay->showTextOnGrid(0, 3, "Error");
   }
@@ -1969,7 +1992,8 @@ static void handleDeleteFiles(Request *req, Response * res) {
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
   }
-  sendHtml(res, html);
+  res->setHeader("Content-Type", "text/html");
+  res->print(html);
   html.clear();
 
   for (const auto& param : params) {
@@ -2033,7 +2057,8 @@ static void handleSd(Request *req, Response *res) {
 
     html += "<input type='hidden' name='path' value='" + ObsUtils::encodeForXmlAttribute(path) + "'/>";
     html += "<ul class=\"directory-listing\">";
-    sendHtml(res, html);
+    res->setHeader("Content-Type", "text/html");
+    res->print(html);
     html.clear();
     obsDisplay->showTextOnGrid(0, 3, "Path:");
     obsDisplay->showTextOnGrid(1, 3, path);
@@ -2073,7 +2098,10 @@ static void handleSd(Request *req, Response *res) {
       child = file.openNextFile();
 
       if (html.length() >= (HTTP_UPLOAD_BUFLEN - 80)) {
-        res->print(html);
+        if (!res->print(html)) {
+          obsDisplay->clearProgressBar(5);
+          return;
+        }
         html.clear();
       }
     }
@@ -2152,6 +2180,7 @@ static void handleSd(Request *req, Response *res) {
     res->setHeader("Content-Type", dataType.c_str());
   }
 
+  res->unbuffered();
   uint8_t buffer[HTTP_UPLOAD_BUFLEN];
   size_t read;
   while ((read = file.read(buffer, HTTP_UPLOAD_BUFLEN)) > 0) {
@@ -2352,10 +2381,10 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   File file = SD.open(stagedFirmware, FILE_WRITE);
   size_t written = 0;
   bool sdWriteFailed = false;
-  bool received = false;
+  int uploadError = 500;
   log_i("Receiving firmware file for SD staging");
   if (file) {
-    received = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
+    uploadError = req->upload([&file, &written, &sdWriteFailed](const uint8_t *data, size_t count) {
       const size_t stored = file.write(data, count);
       written += stored;
       if (stored != count) {
@@ -2370,10 +2399,10 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   }
   file.close();
   obsDisplay->clearProgressBar(4);
-  if (received && written) {
+  if (!uploadError && written) {
     log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
   }
-  const String error = activateSdFirmware(received && written);
+  const String error = activateSdFirmware(!uploadError && written);
   if (error.isEmpty()) {
     log_i("Firmware validated. Rebooting into the Flash App.");
     sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
@@ -2383,7 +2412,7 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   } else {
     const String message = sdWriteFailed ? String("SD write failed.") : error;
     log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
-    res->setStatusCode(500);
+    res->setStatusCode(uploadError ? uploadError : 500);
     sendPlainText(res, message);
   }
 }
@@ -2410,17 +2439,81 @@ bool matches(const char *uri, size_t pathLength, const char *path) {
   return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
-esp_err_t dispatch(httpd_req_t *request) {
+esp_err_t methodNotAllowed(Response &res, const char *allowed) {
+  res.setHeader("Allow", allowed);
+  return res.error(405);
+}
+
+esp_err_t serveAsset(const obshttp::Asset &asset, httpd_req_t *request, Request &req, Response &res) {
+  if (request->method != HTTP_GET && request->method != HTTP_HEAD) {
+    return methodNotAllowed(res, "GET, HEAD");
+  }
+  if (!req.complete()) return res.error(400);
+  res.setHeader("Vary", "Accept-Encoding");
+  if (!obshttp::acceptsGzip(req.headerView("Accept-Encoding"))) return res.error(406);
+
+  res.setHeader("Content-Type", asset.contentType);
+  res.setHeader("Content-Encoding", "gzip");
+  res.setHeader("Cache-Control", asset.cacheControl);
+  res.setHeader("ETag", asset.etag);
+  const bool unchanged = obshttp::matchesETag(req.headerView("If-None-Match"), asset.etag);
+  if (unchanged) res.setStatusCode(304);
+  // IDF sends the representation length but skips the body for a null pointer.
+  return res.send(unchanged || request->method == HTTP_HEAD ? nullptr : asset.data, asset.size);
+}
+
+bool canReuseHttps(httpd_req_t *request, const Request &req) {
+  if (request->method != HTTP_GET || !req.complete() || httpsRequests >= maxHttpsRequests) return false;
+  if (!httpd_req_get_hdr_value_len(request, "Connection")) return true;
+
+  // Be conservative for unknown tokens, mixed lists and allocation failures.
+  String connection = req.header("Connection");
+  connection.trim();
+  return connection.equalsIgnoreCase("keep-alive");
+}
+
+bool authenticate(httpd_req_t *request, const Request &req, Response &res, bool &reuse) {
+  const bool authenticated = checkHttpPin(req.basicPassword());
+  if (request->handle == secureServer) {
+    ++httpsRequests;
+    reuse = authenticated && canReuseHttps(request, req);
+    res.setHeader("Connection", reuse ? "keep-alive" : "close");
+  }
+  if (!authenticated) res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
+  return authenticated;
+}
+
+esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, Response &res) {
+  // Never run an existing GET handler for HEAD. Some GETs change device state.
+  bool get = false;
+  bool post = false;
+  for (const Route &route : routes) {
+    if (!matches(request->uri, pathLength, route.path)) continue;
+    get |= route.method == HTTP_GET;
+    post |= route.method == HTTP_POST;
+    if (request->method != route.method) continue;
+
+    if (const int error = req.prepare(route.body)) return res.error(error);
+    route.handle(&req, &res);
+    return res.finalize();
+  }
+  if (get && post) return methodNotAllowed(res, "GET, POST");
+  if (get || post) return methodNotAllowed(res, get ? "GET" : "POST");
+  if (request->method == HTTP_HEAD) return res.error(404);
+  handleNotFound(&req, &res);
+  return res.finalize();
+}
+
+esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
       !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
-  Request req(request);
   Response res(request);
   const char *uri = request->uri;
   const size_t pathLength = strcspn(uri, "?");
   res.setHeader("Server", String("OBS/") + OBSVersion);
-  if (request->handle == secureServer) res.setHeader("Connection", "close");
   if (request->handle == plainServer && !wifiNetworkIsTrusted && !httpOptIn) {
+    if (request->method == HTTP_HEAD) return methodNotAllowed(res, "GET");
     if (request->method == HTTP_GET && matches(uri, pathLength, "/cert")) {
       handleDownloadCert(&req, &res);
     } else if (request->method == HTTP_POST && matches(uri, pathLength, "/http")) {
@@ -2432,43 +2525,39 @@ esp_err_t dispatch(httpd_req_t *request) {
   }
 
   // Check access before resolving a route or reading a potentially large body.
-  if (!checkHttpPin(req.basicPassword())) {
-    res.setStatusCode(401);
-    res.setHeader("Content-Type", "text/plain");
-    res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
-    res.println("401: See OBS display");
-    return res.finalize();
+  if (!authenticate(request, req, res, reuse)) return res.error(401);
+  if (const auto *asset = obshttp::findAsset(uri, pathLength)) {
+    return serveAsset(*asset, request, req, res);
   }
-
-  for (const Route &route : routes) {
-    if (request->method != route.method || !matches(uri, pathLength, route.path)) continue;
-    const bool expectsForm = route.method == HTTP_POST &&
-                             route.handle != handleBackupRestore &&
-                             route.handle != handleFlashFileUpdateAction &&
-                             route.handle != handleFirmwareUpdateSdAction;
-    if (expectsForm && !req.readForm()) {
-      res.setStatusCode(400);
-      res.print("Invalid or oversized form.");
-    } else {
-      route.handle(&req, &res);
-    }
-    return res.finalize();
-  }
-  handleNotFound(&req, &res);
-  return res.finalize();
+  return dispatchRoute(request, pathLength, req, res);
 }
 
-esp_err_t serveHttps(httpd_req_t *request) {
+esp_err_t serve(httpd_req_t *request) {
+  obshttp::setTimeout(request, 0); // Headers complete. Bound body reads and writes separately.
+  Request req(request);
+  bool reuse = false;
+  const esp_err_t result = dispatch(request, req, reuse);
+  // Otherwise IDF drains the entire declared body after a rejected request.
+  if (result != ESP_OK || !req.complete()) return ESP_FAIL;
+  obshttp::setTimeout(request, obshttp::headerTimeout);
+  if (request->handle == plainServer) return ESP_OK;
   const int socket = httpd_req_to_sockfd(request);
-  const esp_err_t result = dispatch(request);
-  if (result != ESP_OK) return result;
-  // Release the TLS buffers after the last chunk, even for keep-alive clients.
+  if (reuse) {
+    // IDF waits indefinitely for readable sockets between requests. Bound
+    // that wait here, after dispatch has released serverStateMutex. Leave
+    // all reads (including TLS shutdown) to the native HTTPS transport.
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(socket, &readable);
+    timeval idle{0, 300000};
+    if (select(socket + 1, &readable, nullptr, nullptr, &idle) > 0) return ESP_OK;
+  }
   return httpd_sess_trigger_close(request->handle, socket);
 }
 
 esp_err_t registerRoutes(httpd_handle_t listener) {
   for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
-    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : dispatch, nullptr};
+    const httpd_uri_t handler = {"/*", method, serve, nullptr};
     esp_err_t result = httpd_register_uri_handler(listener, &handler);
     if (result != ESP_OK) return result;
   }
@@ -2492,9 +2581,9 @@ static void stopListeners() {
   // No state lock here. A server task can still be waiting for the lock.
   if (plainServer) httpd_stop(plainServer);
   if (secureServer) httpd_ssl_stop(secureServer);
+  obshttp::stopTimeouts();
   plainServer = nullptr;
   secureServer = nullptr;
-  releaseHttpsRecordBuffers();
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
   nativeCertLength = 0;
   activeFingerprint.clear();
@@ -2511,7 +2600,7 @@ void processFirmwareDownload() {
     nativeHttpsReady = false;
   }
   // Stop from the Arduino loop, where no HTTP request owns this task.
-  // Reclaim the server TLS buffers and prevent new handshakes during the download.
+  // Reclaim server memory and prevent new handshakes during the download.
   stopListeners();
   obsDisplay->showTextOnGrid(0, 3, "Downloading...");
   log_i("Firmware download started, free heap %u, largest internal block %u",
@@ -2625,7 +2714,8 @@ static void createNativeHttpsServer() {
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
-  // A second pair of 16 KiB TLS record buffers can exhaust internal RAM.
+  config.tls_handshake_timeout_ms = 4000;
+  config.user_cb = sampleTlsHeap;
   // Queue concurrent connections in the TCP backlog until this response ends.
   config.httpd.max_open_sockets = 1;
   config.httpd.lru_purge_enable = false;
@@ -2640,16 +2730,14 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
-  if (!reserveHttpsRecordBuffers()) {
-    nativeHttpsError("TLS memory low");
-    return;
-  }
-  esp_err_t result = httpd_ssl_start(&secureServer, &config);
+  esp_err_t result = obshttp::startTimeouts(plain, config.httpd);
+  if (result == ESP_OK) result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
   if (result == ESP_OK) {
     std::lock_guard<std::mutex> lock(serverStateMutex);
     result = registerRoutes(secureServer);
     if (result == ESP_OK) result = registerRoutes(plainServer);
+    listenerFreeBytes = heap_caps_get_free_size(internalHeap);
     nativeHttpsReady = result == ESP_OK;
   }
   if (result != ESP_OK) {
