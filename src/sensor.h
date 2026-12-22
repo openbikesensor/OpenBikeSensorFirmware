@@ -78,7 +78,9 @@ class SensorManager {
     virtual void attachInterrupts() {
       // The PGA460 is polled and has no interrupts to attach.
     }
-    virtual uint16_t getRawMedianDistance(uint8_t sensorId) { return 0; }
+    uint16_t getRawMedianDistance(uint8_t sensorId) {
+      return reading(sensorId).median->median();
+    }
     virtual uint32_t getMaxDurationUs(uint8_t sensorId) { return 0; }
     virtual uint32_t getMinDurationUs(uint8_t sensorId) { return 0; }
     virtual uint32_t getLastDelayTillStartUs(uint8_t sensorId) { return 0; }
@@ -127,7 +129,6 @@ class HCSR04SensorManager : public SensorManager {
     /* Returns the current raw median distance in cm for the
      * given sensor.
      */
-    uint16_t getRawMedianDistance(uint8_t sensorId) override;
     /* Index for CSV. */
     uint16_t getCurrentMeasureIndex() override;
     uint32_t getMaxDurationUs(uint8_t sensorId) override;

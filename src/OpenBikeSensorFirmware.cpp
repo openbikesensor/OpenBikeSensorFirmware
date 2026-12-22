@@ -693,10 +693,20 @@ void loop() {
     }
   }
 
+  // A privacy zone often ends a ride and power may be cut shortly afterwards.
+  // Save pre-zone rows even if confirmation delayed them past zone entry.
+  // Leave pending measurements alone and defer SD access while the button is held.
+  static bool privacyFlushPending = false;
+  const bool suppressingRows = isInsidePrivacyArea &&
+      (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy));
+
   // convert all data that does not wait for confirmation.
   while ((!dataBuffer.isEmpty() && dataBuffer.first() != datasetToConfirm) || dataBuffer.isFull()) {
     DataSet* dataset = dataBuffer.shift();
     writeDataset(confirmationSensorID, dataset);
+    if (suppressingRows && !dataset->isInsidePrivacyArea) {
+      privacyFlushPending = true;
+    }
     // if we are about to delete the to be confirmed dataset, take care for this.
     if (datasetToConfirm == dataset) {
       datasetToConfirm = nullptr;
@@ -706,11 +716,13 @@ void loop() {
   }
 
   static bool wasInsidePrivacyArea = false;
-  const bool enteredPrivacyArea = isInsidePrivacyArea && !wasInsidePrivacyArea;
+  if (suppressingRows && !wasInsidePrivacyArea) {
+    privacyFlushPending = true;
+  }
   wasInsidePrivacyArea = isInsidePrivacyArea;
 
-  // Flush buffered rows when entering a zone that may suppress new rows.
-  if (transmitConfirmedData || (enteredPrivacyArea && (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy)))) {
+  if (transmitConfirmedData || (privacyFlushPending && !button.read())) {
+    privacyFlushPending = false;
     // so no confirmed sets might be lost
     if (writer) {
       writer->flush();

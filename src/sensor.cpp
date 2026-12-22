@@ -351,10 +351,6 @@ bool HCSR04SensorManager::collectSensorResult(uint8_t sensorId) {
   return validReading;
 }
 
-uint16_t HCSR04SensorManager::getRawMedianDistance(uint8_t sensorId) {
- return m_sensors[sensorId].median->median();
-}
-
 uint32_t HCSR04SensorManager::getMaxDurationUs(uint8_t sensorId) {
   return m_sensors[sensorId].maxDurationUs;
 }

@@ -766,6 +766,8 @@ bool CreateWifiSoftAP() {
 
 /* Actions to be taken when we get internet. */
 static void wifiConnectedActions() {
+  // Prefer low latency over battery life while serving configuration requests.
+  ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
   log_i("Connected to %s, IP: %s",
         WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   if (dnsServer) { // was used to announce AP ip
@@ -922,7 +924,7 @@ static void setWifiMultiAps() {
 }
 
 static void tryWiFiConnect() {
-  if (WiFiClass::setHostname("obs")) {
+  if (!WiFiClass::setHostname("obs")) {
     log_e("Failed to set hostname to 'obs'.");
   }
   if (theObsConfig->getNumberOfWifiConfigs() == 0) {
@@ -2218,7 +2220,8 @@ static bool checkHttpPin(const String &incomingPassword) {
   obsDisplay->cleanGridCell(0, 4);
   obsDisplay->cleanGridCell(1, 3);
   obsDisplay->cleanGridCell(1, 4);
-  // Physical access via USB is trusted just like reading the display.
+  // Intentionally expose the PIN over USB as well as on the display.
+  // It guards against unexpected remote access, not possession of a lost device.
   log_i("HTTP password: %s", httpPin.c_str());
   obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
   return false;
