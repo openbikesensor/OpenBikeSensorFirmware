@@ -78,6 +78,7 @@ class SensorManager {
     virtual void attachInterrupts() {
       // The PGA460 is polled and has no interrupts to attach.
     }
+    // Raw median distance in cm before offset correction.
     uint16_t getRawMedianDistance(uint8_t sensorId) {
       return reading(sensorId).median->median();
     }
@@ -126,9 +127,6 @@ class HCSR04SensorManager : public SensorManager {
     void setPrimarySensor(uint8_t idx) override;
     void detachInterrupts() override;
     void attachInterrupts() override;
-    /* Returns the current raw median distance in cm for the
-     * given sensor.
-     */
     /* Index for CSV. */
     uint16_t getCurrentMeasureIndex() override;
     uint32_t getMaxDurationUs(uint8_t sensorId) override;
@@ -164,7 +162,7 @@ class HCSR04SensorManager : public SensorManager {
     static void updateStatistics(HCSR04SensorInfo * const sensor);
     uint32_t startReadingMilliseconds = 0;
     uint8_t primarySensor = 1;
-    uint8_t lastSensor;
+    uint8_t lastSensor = 0; // Poll the default primary sensor first, even before reset().
 };
 
 #endif

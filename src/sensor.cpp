@@ -23,6 +23,7 @@
 
 #include "sensor.h"
 #include "FunctionalInterrupt.h"
+#include <algorithm>
 /*
  * Sensor types:
  *  getLastDelayTillStartUs:
@@ -445,11 +446,8 @@ void HCSR04SensorManager::updateStatistics(HCSR04SensorInfo * const sensor) {
  * to 64bit vars is not atomic for our 32bit cpu.
  */
 uint32_t HCSR04SensorManager::microsBetween(uint32_t a, uint32_t b) {
-  uint32_t result = a - b;
-  if (result & 0x80000000) {
-    result = -result;
-  }
-  return result;
+  // Unsigned subtraction wraps in both directions. Use the shorter interval.
+  return std::min(a - b, b - a);
 }
 
 /* Determines the microseconds between the time counter given and now.
