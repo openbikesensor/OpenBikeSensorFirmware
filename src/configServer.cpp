@@ -2218,6 +2218,8 @@ static bool checkHttpPin(const String &incomingPassword) {
   obsDisplay->cleanGridCell(0, 4);
   obsDisplay->cleanGridCell(1, 3);
   obsDisplay->cleanGridCell(1, 4);
+  // Physical access via USB is trusted just like reading the display.
+  log_i("HTTP password: %s", httpPin.c_str());
   obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
   return false;
 }
