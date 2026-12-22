@@ -99,9 +99,9 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
 
-### Bounded HTTPS connection reuse
+### HTTPS connection reuse and recovery
 
-Run the optional reuse check on firmware that supports persistent HTTPS.
+Run the optional reuse and recovery checks on firmware that supports persistent HTTPS.
 
 ```sh
 python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-reuse --https-burst 6
@@ -116,10 +116,26 @@ request and requires a 401. Finally it leaves a session idle while a second
 client connects, checks for EOF on the idle socket and allows three seconds
 for the second handshake including network latency.
 
+The recovery checks open a second connection before and after the TLS
+handshake, stall or slowly send headers and form data, interrupt a dummy
+multipart upload, then interrupt or stop reading an About download.
+The upload contains invalid JSON with no closing boundary. No firmware or
+settings are submitted for installation. Each case requires a fresh pinned,
+authenticated About response ending in `</html>` within ten seconds
+(fourteen for the trickled form), without retries. The stalled download
+uses a small receive buffer. Whether it fills depends on the system and
+the size of the About page.
+
 The server allows up to four requests per TLS session. After an authenticated
 GET without a body it waits up to 300 ms for socket readability outside the
 shared state lock. This window starts when the server finishes sending.
-It does not bound the time to read a request once data starts arriving.
+Both HTTP and HTTPS allow five seconds to finish headers, including the
+initial idle wait after connection setup. The TLS handshake has a separate
+four-second timeout. Socket reads and writes have a three-second timeout.
+To catch trickling clients, the server also allows ten seconds per 4 KiB
+of request body and per response write. A timer checks deadlines every
+500 ms. Multipart requests are limited to 4 MiB including framing.
+
 Explicit close requests, authentication challenges and POST responses end
 the session. The regular heap and burst checks send `Connection: close`
 to keep each measurement on a fresh TLS connection.
@@ -167,6 +183,28 @@ embedded zeroes. For generated content use `print` or `write`. A payload
 that fits without flushing gets a Content-Length automatically. Call
 `flush()` to publish pending output or `unbuffered()` before writing
 progress updates or SD blocks. The dispatcher calls `finalize()`.
+
+### Connection recovery measurements (2026-12-22)
+
+Both boards passed all nine cases in one run with EC 256-bit certificates.
+Times in seconds include the new client's TCP connection, TLS handshake
+and complete authenticated About response. They include time spent waiting
+for the previous connection to close.
+
+| First client | Classic | Pro v2.1 |
+|---|---:|---:|
+| Idle before TLS | 7.92 | 7.70 |
+| Idle after TLS | 6.97 | 6.72 |
+| Partial headers | 4.92 | 4.68 |
+| Trickled headers | 6.92 | 6.69 |
+| Partial form | 4.93 | 4.75 |
+| Trickled form | 12.34 | 12.04 |
+| Interrupted upload | 1.96 | 1.73 |
+| Interrupted download | 2.88 | 2.71 |
+| Stalled download | 3.55 | 3.05 |
+
+All six queued clients completed within 11.62 s on Classic and 10.18 s on
+Pro v2.1. Both served another authenticated request after the burst.
 
 ### TLS memory and queued requests
 

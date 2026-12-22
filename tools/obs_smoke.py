@@ -502,6 +502,63 @@ def check_reuse(pool, headers, competitor):
     print(f"Idle session released, second client connected in {elapsed:.3f}s")
 
 
+def check_recovery(pool, headers, client, failures):
+    """Keep the offending socket open until a fresh authenticated GET succeeds."""
+    def recover(case):
+        limit = 14 if case == "Trickled form" else 10
+        started = time.monotonic()
+        response = pool.request("GET", "/about", headers={**headers, "Connection": "close"},
+                                timeout=limit, retries=False)
+        elapsed = time.monotonic() - started
+        check(response.status == 200 and response.data.rstrip().endswith(b"</html>"),
+              f"Incomplete recovery response (HTTP {response.status})")
+        check(elapsed < limit, f"Recovery took {elapsed:.2f}s")
+        print(f"{case}, HTTPS recovered in {elapsed:.2f}s")
+
+    with test(failures, "Idle before TLS"), closing(urllib3.util.connection.create_connection(
+            (pool.host, pool.port or 443), timeout=5, socket_options=pool.conn_kw["socket_options"])):
+        recover("Idle before TLS")
+
+    for name in ("Idle after TLS", "Partial headers", "Trickled headers", "Partial form",
+                 "Trickled form", "Interrupted upload", "Interrupted download", "Stalled download"):
+        with test(failures, name), closing(client()) as peer:
+            if name == "Stalled download":
+                peer.socket_options = [*peer.socket_options, (socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)]
+            peer.connect()
+            if name in ("Partial headers", "Trickled headers"):
+                peer.send(b"GET / HTTP/1.1\r\nHost: obs\r\nX-Test: ")
+            elif name in ("Partial form", "Trickled form"):
+                peer.request("POST", "/updateSdUrl", body=b"unused=",
+                             headers={**headers, "Content-Length": "256"})
+            elif name == "Interrupted upload":
+                # Incomplete multipart, invalid JSON. Never send settings or firmware.
+                peer.request("POST", "/settings/restore",
+                             headers={**headers, "Content-Length": "4096",
+                                      "Content-Type": "multipart/form-data; boundary=obs"},
+                             body=b'--obs\r\nContent-Disposition: form-data; name="upload"\r\n\r\n'
+                                  + b"x" * 1500)
+                peer.close()
+            elif name in ("Interrupted download", "Stalled download"):
+                peer.request("GET", "/about", headers=headers, preload_content=False)
+                if name == "Interrupted download":
+                    with peer.getresponse() as response:
+                        check(response.status == 200 and response.read(1), "Download did not start")
+                    peer.close()
+
+            if name.startswith("Trickled"):
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    healthy = executor.submit(recover, name)
+                    while not healthy.done():
+                        time.sleep(0.5)
+                        try:
+                            peer.send(b"x")
+                        except OSError:
+                            break
+                    healthy.result()
+            else:
+                recover(name)
+
+
 @contextmanager
 def server(port, failures, expected, certificate, interface=None, reuse=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
@@ -534,18 +591,22 @@ def server(port, failures, expected, certificate, interface=None, reuse=False):
                 with test(failures, "HTTPS response framing"):
                     check_response_framing(pool, headers)
 
+                def client():
+                    return urllib3.connection.HTTPSConnection(
+                        ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",
+                        timeout=5, socket_options=options)
+
                 def competitor():
-                    with closing(urllib3.connection.HTTPSConnection(
-                            ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",
-                            timeout=5, socket_options=options)) as client:
+                    with closing(client()) as peer:
                         started = time.monotonic()
-                        client.connect()
+                        peer.connect()
                         return time.monotonic() - started
 
                 with test(failures, "HTTPS reuse"), urllib3.HTTPSConnectionPool(
                         ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",
                         retries=False, timeout=30, socket_options=options) as persistent:
                     check_reuse(persistent, headers, competitor)
+                check_recovery(pool, headers, client, failures)
 
             # Keep the original heap samples and concurrent clients independent.
             def get(path):
@@ -662,7 +723,7 @@ def parse_args(argv):
     parser.add_argument("--button", action="store_true",
                         help="wait up to 60 s for a pass via BLE or USB and check confirmation if recording")
     parser.add_argument("--https-reuse", action="store_true",
-                        help="verify bounded HTTPS reuse, authentication and idle eviction")
+                        help="verify HTTPS reuse, authentication and recovery from stalled clients")
     parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
                         help="simultaneous authenticated About requests (default 2, 0 to skip)")
     parser.add_argument("--interface", help="Linux network interface for HTTPS, e.g. wlan0")

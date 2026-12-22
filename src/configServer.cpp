@@ -2093,7 +2093,10 @@ static void handleSd(Request *req, Response *res) {
       child = file.openNextFile();
 
       if (html.length() >= (HTTP_UPLOAD_BUFLEN - 80)) {
-        res->print(html);
+        if (!res->print(html)) {
+          obsDisplay->clearProgressBar(5);
+          return;
+        }
         html.clear();
       }
     }
@@ -2431,11 +2434,10 @@ bool matches(const char *uri, size_t pathLength, const char *path) {
   return pathLength == strlen(path) && !memcmp(uri, path, pathLength);
 }
 
-esp_err_t dispatch(httpd_req_t *request, bool &reuse) {
+esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
       !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
-  Request req(request);
   Response res(request);
   const char *uri = request->uri;
   const size_t pathLength = strcspn(uri, "?");
@@ -2491,16 +2493,16 @@ esp_err_t dispatch(httpd_req_t *request, bool &reuse) {
   return res.finalize();
 }
 
-esp_err_t servePlain(httpd_req_t *request) {
+esp_err_t serve(httpd_req_t *request) {
+  obshttp::setTimeout(request, 0); // Headers complete. Bound body reads and writes separately.
+  Request req(request);
   bool reuse = false;
-  return dispatch(request, reuse);
-}
-
-esp_err_t serveHttps(httpd_req_t *request) {
+  const esp_err_t result = dispatch(request, req, reuse);
+  // Otherwise IDF drains the entire declared body after a rejected request.
+  if (result != ESP_OK || !req.complete()) return ESP_FAIL;
+  obshttp::setTimeout(request, obshttp::headerTimeout);
+  if (request->handle == plainServer) return ESP_OK;
   const int socket = httpd_req_to_sockfd(request);
-  bool reuse = false;
-  const esp_err_t result = dispatch(request, reuse);
-  if (result != ESP_OK) return result;
   if (reuse) {
     // IDF waits indefinitely for readable sockets between requests. Bound
     // that wait here, after dispatch has released serverStateMutex. Leave
@@ -2516,7 +2518,7 @@ esp_err_t serveHttps(httpd_req_t *request) {
 
 esp_err_t registerRoutes(httpd_handle_t listener) {
   for (auto method : {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE, HTTP_OPTIONS, HTTP_PATCH, HTTP_HEAD}) {
-    const httpd_uri_t handler = {"/*", method, listener == secureServer ? serveHttps : servePlain, nullptr};
+    const httpd_uri_t handler = {"/*", method, serve, nullptr};
     esp_err_t result = httpd_register_uri_handler(listener, &handler);
     if (result != ESP_OK) return result;
   }
@@ -2540,6 +2542,7 @@ static void stopListeners() {
   // No state lock here. A server task can still be waiting for the lock.
   if (plainServer) httpd_stop(plainServer);
   if (secureServer) httpd_ssl_stop(secureServer);
+  obshttp::stopTimeouts();
   plainServer = nullptr;
   secureServer = nullptr;
   mbedtls_platform_zeroize(nativeKey, sizeof(nativeKey));
@@ -2672,6 +2675,7 @@ static void createNativeHttpsServer() {
   config.prvtkey_pem = nativeKey;
   config.prvtkey_len = identity.keyLength;
   config.port_secure = 443;
+  config.tls_handshake_timeout_ms = 4000;
   config.user_cb = sampleTlsHeap;
   // Queue concurrent connections in the TCP backlog until this response ends.
   config.httpd.max_open_sockets = 1;
@@ -2687,7 +2691,8 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
-  esp_err_t result = httpd_ssl_start(&secureServer, &config);
+  esp_err_t result = obshttp::startTimeouts(plain, config.httpd);
+  if (result == ESP_OK) result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
   if (result == ESP_OK) {
     std::lock_guard<std::mutex> lock(serverStateMutex);

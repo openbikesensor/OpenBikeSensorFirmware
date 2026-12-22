@@ -9,7 +9,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_reuse, check_voltage,
+from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
@@ -66,6 +66,26 @@ class HttpsTests(unittest.TestCase):
                 check_reuse(pool, headers, lambda: 0.9)
             with self.assertRaisesRegex(ValueError, "Second client"):
                 check_reuse(Pool(), headers, lambda: 4)
+
+    @patch("obs_smoke.urllib3.util.connection.create_connection")
+    def test_recovery_requires_complete_authenticated_responses(self, connect):
+        pool = Mock(host="obs", port=443, conn_kw={"socket_options": []})
+        pool.request.return_value = Mock(status=200, data=b"<html></html>")
+        peer = MagicMock(socket_options=[])
+        peer.getresponse.return_value.__enter__.return_value = Mock(status=200)
+        headers = {"authorization": "test"}
+        failures = []
+        check_recovery(pool, headers, lambda: peer, failures)
+        self.assertFalse(failures)
+        self.assertEqual(pool.request.call_count, 9)
+        for call in pool.request.call_args_list:
+            self.assertFalse(call.kwargs["retries"])
+            self.assertEqual(call.kwargs["headers"], {**headers, "Connection": "close"})
+        connect.return_value.close.assert_called_once()
+        pool.request.return_value.data = b"<html>"
+        with patch("sys.stdout", new_callable=io.StringIO):
+            check_recovery(pool, headers, lambda: peer, failures)
+        self.assertEqual(len(failures), 9)
 
     def test_usb_voltage(self):
         for hardware, voltage, warn in [("OBS Classic", "4.78V", False),

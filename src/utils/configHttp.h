@@ -10,6 +10,10 @@
 
 namespace obshttp {
 
+constexpr unsigned headerTimeout = 5;
+esp_err_t startTimeouts(httpd_config_t &plain, httpd_config_t &secure);
+void stopTimeouts();
+
 using Fields = std::vector<std::pair<String, String>>;
 
 class Request {
@@ -20,6 +24,7 @@ public:
   IPAddress clientIp() const;
   String basicPassword() const;
   String query(const String &name, const String &fallback) const;
+  bool complete() const { return remaining == 0; }
   bool readForm();
   bool upload(const Sink &sink);
   Fields fields;

@@ -6,6 +6,9 @@
 
 namespace obshttp {
 
+void setTimeout(httpd_req_t *req, unsigned seconds);
+constexpr unsigned transferTimeout = 10;
+
 // A complete payload can go straight to IDF. For Print producers, defer the
 // choice of fixed length vs chunked until the first flush or large write.
 class ResponseBody : public Print {
@@ -33,7 +36,7 @@ private:
   std::unique_ptr<char[]> buffer;
   size_t buffered = 0;
   bool chunked = false, done = false;
-  void chunk(const char *data, size_t count);
+  void transmit(const char *data, size_t count, bool asChunk);
 };
 
 } // namespace obshttp

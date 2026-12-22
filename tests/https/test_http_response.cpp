@@ -8,11 +8,17 @@ using obshttp::ResponseBody;
 
 struct httpd_req_t {
   std::vector<std::string> writes;
+  unsigned timeout = 0;
   bool fixed = false;
   bool fail = false;
 };
 
+void obshttp::setTimeout(httpd_req_t *req, unsigned seconds) {
+  req->timeout = seconds;
+}
+
 esp_err_t httpd_resp_send(httpd_req_t *req, const char *data, ssize_t count) {
+  assert(req->timeout == obshttp::transferTimeout);
   assert(req->writes.empty());
   req->fixed = true;
   req->writes.emplace_back(data, count);
@@ -20,6 +26,7 @@ esp_err_t httpd_resp_send(httpd_req_t *req, const char *data, ssize_t count) {
 }
 
 esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *data, ssize_t count) {
+  assert(req->timeout == obshttp::transferTimeout);
   assert(!req->fixed);
   assert((data == nullptr) == (count == 0));
   req->writes.emplace_back(data ? data : "", count);
@@ -94,6 +101,7 @@ int main() {
     req.fail = true;
     assert(body.write(reinterpret_cast<const uint8_t *>(block.data()), block.size()) == 0);
     assert(body.getWriteError());
+    assert(!req.timeout);
     assert(body.write('x') == 0);
     assert(body.finalize() == ESP_FAIL);
     assert(req.writes == std::vector<std::string>{"prefix"});
@@ -105,6 +113,7 @@ int main() {
     req.fail = true;
     assert(body.finalize() == ESP_FAIL);
     assert(body.finalize() == ESP_FAIL);
+    assert(!req.timeout);
     assert(req.fixed && req.writes.size() == 1);
   }
 }

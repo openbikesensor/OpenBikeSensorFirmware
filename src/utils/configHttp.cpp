@@ -1,12 +1,71 @@
 #include "configHttp.h"
 
 #include <algorithm>
+#include <esp_timer.h>
 #include <lwip/sockets.h>
 #include <mbedtls/base64.h>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <unistd.h>
 
 namespace obshttp {
+
+namespace {
+// A socket timeout alone never fires while bytes keep trickling in. Interrupt
+// blocked I/O independently of the server task and its shared state lock.
+std::mutex deadlineMutex;
+int64_t deadlines[CONFIG_LWIP_MAX_SOCKETS];
+esp_timer_handle_t timer;
+
+void setDeadline(int fd, unsigned seconds) {
+  std::lock_guard<std::mutex> lock(deadlineMutex);
+  if (fd < LWIP_SOCKET_OFFSET || fd >= LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS) return;
+  deadlines[fd - LWIP_SOCKET_OFFSET] = seconds ? esp_timer_get_time() + seconds * 1000000LL : 0;
+}
+
+void expireSockets(void *) {
+  std::lock_guard<std::mutex> lock(deadlineMutex);
+  const auto now = esp_timer_get_time();
+  for (int i = 0; i < CONFIG_LWIP_MAX_SOCKETS; ++i) {
+    if (deadlines[i] && deadlines[i] <= now) {
+      // Only HTTPD closes descriptors. Serialize with close_fn so a recycled
+      // descriptor can never be shut down by an old timeout.
+      deadlines[i] = 0;
+      shutdown(LWIP_SOCKET_OFFSET + i, SHUT_RDWR);
+    }
+  }
+}
+} // namespace
+
+esp_err_t startTimeouts(httpd_config_t &plain, httpd_config_t &secure) {
+  for (auto *config : {&plain, &secure}) {
+    config->recv_wait_timeout = config->send_wait_timeout = 3;
+    config->open_fn = [](httpd_handle_t, int fd) -> esp_err_t {
+      setDeadline(fd, headerTimeout); // Includes the wait for the first request after TLS.
+      return ESP_OK;
+    };
+    config->close_fn = [](httpd_handle_t, int fd) {
+      setDeadline(fd, 0);
+      close(fd);
+    };
+  }
+  const esp_timer_create_args_t args = {expireSockets, nullptr, ESP_TIMER_TASK, "httpTimeout"};
+  esp_err_t result = esp_timer_create(&args, &timer);
+  return result == ESP_OK ? esp_timer_start_periodic(timer, 500000) : result;
+}
+
+void stopTimeouts() {
+  if (timer) {
+    esp_timer_stop(timer);
+    esp_timer_delete(timer);
+    timer = nullptr;
+  }
+}
+
+void setTimeout(httpd_req_t *req, unsigned seconds) {
+  setDeadline(httpd_req_to_sockfd(req), seconds);
+}
 
 String Request::header(const char *name) const {
   const size_t length = httpd_req_get_hdr_value_len(req, name);
@@ -52,9 +111,14 @@ String Request::query(const String &name, const String &fallback) const {
 
 int Request::receive(uint8_t *data, size_t capacity) {
   if (!remaining) return 0;
+  if (remaining == req->content_len) setTimeout(req, transferTimeout);
   int count = httpd_req_recv(req, reinterpret_cast<char *>(data), std::min(capacity, remaining));
   if (count <= 0) return -1;
+  // Renew only after a full 4 KiB of progress, even across short reads.
+  const size_t received = req->content_len - remaining;
   remaining -= count;
+  if (!remaining) setTimeout(req, 0);
+  else if (received / 4096 != (received + count) / 4096) setTimeout(req, transferTimeout);
   return count;
 }
 
@@ -86,6 +150,8 @@ bool Request::readForm() {
 }
 
 bool Request::upload(const Sink &sink) {
+  // Allow the largest app partition (3.5 MiB) plus multipart overhead.
+  if (remaining > 4 * 1024 * 1024) return false;
   return readUpload(header("Content-Type").c_str(),
                     [this](uint8_t *data, size_t capacity) { return receive(data, capacity); }, sink);
 }
