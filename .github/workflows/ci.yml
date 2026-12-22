@@ -59,6 +59,11 @@ jobs:
           tests/gpsrecord/test_gpsrecord.cpp src/gpsrecord.cpp -o "$RUNNER_TEMP/gpsrecord"
         "$RUNNER_TEMP/gpsrecord"
 
+    - name: Test OBS smoke tool without a device
+      run: |
+        python -m pip install pyserial==3.5 urllib3==2.6.3
+        python tests/test_obs_smoke.py
+
     - name: Install ESP32 build tools
       run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
 

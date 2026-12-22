@@ -67,8 +67,7 @@ investigating startup reliability.
 **Use one active host interface on the OBS subnet.** If the test computer
 has both Ethernet and Wi-Fi on that subnet, disconnect its Wi-Fi for the
 test and leave the OBS connected to Wi-Fi. Preferring Ethernet for outgoing
-traffic can still allow replies to arrive on Wi-Fi. See the
-[bench comparison](../wifi-tls-investigation.md#controlled-ethernet-only-comparison-and-restoration).
+traffic can still allow replies to arrive on Wi-Fi and cause TLS timeouts.
 
 By default the OS chooses the route. For Linux diagnostics,
 `--interface wlan0` binds the HTTPS sockets to one interface. Substitute
