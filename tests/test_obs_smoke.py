@@ -2,7 +2,7 @@
 import asyncio
 import io
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from threading import Barrier, get_ident
 import struct
 import sys
@@ -10,11 +10,27 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_reuse, check_voltage,
-                       concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
+                       check_response_framing, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    def test_response_framing(self):
+        page = Mock(status=200, data=b"test", headers={"Content-Length": "4"}, chunked=False)
+        about = MagicMock(status=200, chunked=True)
+        about.__enter__.return_value = about
+        about.read_chunked.return_value = [b"<html></ht", b"ml>"]
+        pool = Mock()
+        missing = Mock(status=404, data=b"<html>404</html>")
+        pool.request.side_effect = [page, about, missing, page, about, page]
+        check_response_framing(pool, {})
+        about.read_chunked.return_value = [b"<html>"]
+        with self.assertRaisesRegex(ValueError, "Incomplete chunked"):
+            check_response_framing(pool, {})
+        page.headers["Content-Length"] = "5"
+        with self.assertRaisesRegex(ValueError, "Incorrect Content-Length"):
+            check_response_framing(pool, {})
+
     def test_reuse_requires_one_handshake_and_fresh_auth(self):
         class FakeConnection:
             def connect(self):

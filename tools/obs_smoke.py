@@ -444,6 +444,22 @@ def timed_challenge(pool):
         print("HTTPS challenge", ", ".join(details))
 
 
+def check_response_framing(pool, headers):
+    headers = {**headers, "Connection": "close"}
+    page = pool.request("GET", "/", headers=headers)
+    check(page.status == 200 and page.data, "Missing index page")
+    check(not page.chunked and int(page.headers.get("Content-Length", -1)) == len(page.data),
+          "Incorrect Content-Length on index")
+    with pool.request("GET", "/about", headers=headers, preload_content=False) as response:
+        check(response.status == 200 and response.chunked, "Expected chunked About response")
+        chunks = list(response.read_chunked())
+        check(b"".join(chunks).rstrip().endswith(b"</html>"), "Incomplete chunked About response")
+    missing = pool.request("GET", "/obs-smoke/missing", headers=headers)
+    check(missing.status == 404 and missing.data.rstrip().endswith(b"</html>"),
+          "Incomplete 404 response")
+    print(f"Response framing OK, index {len(page.data)} bytes, About {len(chunks)} chunks")
+
+
 def check_reuse(pool, headers, competitor):
     """Count real TLS handshakes, including reconnects on the same urllib3 object."""
     connections = []
@@ -515,6 +531,9 @@ def server(port, failures, expected, certificate, interface=None, reuse=False):
             headers = urllib3.make_headers(basic_auth="obs:" + pin)
 
             if reuse:
+                with test(failures, "HTTPS response framing"):
+                    check_response_framing(pool, headers)
+
                 def competitor():
                     with closing(urllib3.connection.HTTPSConnection(
                             ip, assert_fingerprint=fingerprint, cert_reqs="CERT_NONE",

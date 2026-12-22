@@ -90,7 +90,7 @@ bool Request::upload(const Sink &sink) {
                     [this](uint8_t *data, size_t capacity) { return receive(data, capacity); }, sink);
 }
 
-Response::Response(httpd_req_t *req) : req(req) {}
+Response::Response(httpd_req_t *req) : ResponseBody(req) {}
 
 void Response::setHeader(const char *name, const String &value) {
   if (started || result != ESP_OK) return;
@@ -124,21 +124,6 @@ void Response::setStatusText(const String &text) {
   if (started || result != ESP_OK || text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) return;
   status = String(code) + " " + text;
   result = httpd_resp_set_status(req, status.c_str());
-}
-
-size_t Response::write(const uint8_t *bytes, size_t count) {
-  if (result != ESP_OK || !count || done) return 0;
-  started = true;
-  result = httpd_resp_send_chunk(req, reinterpret_cast<const char *>(bytes), count);
-  return result == ESP_OK ? count : 0;
-}
-
-esp_err_t Response::finalize() {
-  if (!done && result == ESP_OK) {
-    result = started ? httpd_resp_send_chunk(req, nullptr, 0) : httpd_resp_send(req, "", 0);
-  }
-  done = true;
-  return result;
 }
 
 } // namespace obshttp

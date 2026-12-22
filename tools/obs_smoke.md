@@ -107,7 +107,9 @@ Run the optional reuse check on firmware that supports persistent HTTPS.
 python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-reuse --https-burst 6
 ```
 
-With a PIN available, the test counts TLS handshakes across four consecutive
+With a PIN available, the test checks the index page's Content-Length and
+the final HTML tags of the chunked About and 404 responses. It reports the number of
+About chunks, then counts TLS handshakes across four consecutive
 authenticated About requests. It expects one handshake and a close on the
 fourth response. On a new connection it omits credentials on the second
 request and requires a 401. Finally it leaves a session idle while a second
@@ -122,7 +124,7 @@ Explicit close requests, authentication challenges and POST responses end
 the session. The regular heap and burst checks send `Connection: close`
 to keep each measurement on a fresh TLS connection.
 
-Bench results on 2026-12-22 with EC 256-bit certificates and one HTTPS
+Bench results before response buffering on 2026-12-22 with EC 256-bit certificates and one HTTPS
 socket. Times are seconds. The reused column is the median of requests
 two through four. The second client measurement includes TCP and TLS
 while the first client remains idle.
@@ -133,6 +135,38 @@ while the first client remains idle.
 | Pro v2.1 | 1.906 | 1.289 | 0.854 | 11.179 |
 
 Both boards passed the authentication, idle close, burst and recovery checks.
+
+### Response buffering measurements (2026-12-22)
+
+A temporary benchmark build rotated the buffer size across eight sessions
+of four authenticated About requests on each board. The table shows medians
+for six requests per setting per board, excluding the first request of each
+session to avoid handshake time. Free internal heap is sampled during page
+generation. Network queues and background tasks affect these readings.
+
+| Buffer | Chunks | Classic ms | Pro v2.1 ms | Classic free bytes | Pro free bytes |
+|---|---:|---:|---:|---:|---:|
+| Off | 34 | 1507.5 | 1272 | 48754 | 51274 |
+| 512 B | 8 | 1324 | 1108.5 | 51942 | 54392 |
+| 1 KiB | 7 | 1319.5 | 1093.5 | 51408 | 53994 |
+| 2 KiB | 5 | 1316 | 1079.5 | 50306 | 53154 |
+
+The firmware uses 512 bytes, allocated on the first small write. The
+additional 1536 bytes for a 2 KiB buffer saved only 8 ms on Classic and
+29 ms on Pro. The Pro's boot low-water mark reached 4232 bytes during the
+mixed run. That value spans multiple buffer sizes.
+
+With the final 512-byte build, both boards passed the framing, reuse,
+six-client burst and recovery checks. Classic finished the burst in
+11.642 s with a boot low-water mark of 17,512 bytes. Pro finished in
+10.465 s with 25,936 bytes. These are single runs.
+
+For complete payloads such as embedded assets, set headers and call
+`res->send(data, length)` once. The length is in bytes and may include
+embedded zeroes. For generated content use `print` or `write`. A payload
+that fits without flushing gets a Content-Length automatically. Call
+`flush()` to publish pending output or `unbuffered()` before writing
+progress updates or SD blocks. The dispatcher calls `finalize()`.
 
 ### TLS memory and queued requests
 

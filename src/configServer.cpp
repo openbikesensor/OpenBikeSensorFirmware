@@ -708,17 +708,17 @@ static String pageHeader(const String &title) {
 
 static void sendPlainText(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/plain");
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void sendHtml(Response * res, const String& data) {
   res->setHeader("Content-Type", "text/html");
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void sendHtml(Response * res, const char * data) {
   res->setHeader("Content-Type", "text/html");
-  res->print(data);
+  res->send(data, strlen(data));
 }
 
 static void sendRedirect(Response * res, const String& location) {
@@ -733,7 +733,8 @@ static void handleNotFound(Request * req, Response * res) {
   res->setStatusCode(404);
   res->setStatusText("Not Found");
 
-  sendHtml(res, pageHeader("Not Found"));
+  res->setHeader("Content-Type", "text/html");
+  res->print(pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
   res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
   res->print(footer);
@@ -1367,7 +1368,7 @@ static void handleBackupDownload(Request *, Response * res) {
   log_d("Sending config for backup %s:", fileName.c_str());
   theObsConfig->printConfig();
   String data = theObsConfig->asJsonString();
-  res->print(data);
+  res->send(data.c_str(), data.length());
 }
 
 static void handleBackupRestore(Request *req, Response *res) {
@@ -1636,7 +1637,9 @@ void uploadTracks(Response *res) {
   html += "<h3>Uploading tracks...</h3>";
   html += "<div>";
   if (res) {
-    sendHtml(res, html);
+    res->setHeader("Content-Type", "text/html");
+    res->unbuffered();
+    res->print(html);
   }
   html.clear();
 
@@ -1984,7 +1987,8 @@ static void handleDeleteFiles(Request *req, Response * res) {
     html += "<div>In: " + ObsUtils::encodeForXmlText(path);
     html += "</div><br /><div>";
   }
-  sendHtml(res, html);
+  res->setHeader("Content-Type", "text/html");
+  res->print(html);
   html.clear();
 
   for (const auto& param : params) {
@@ -2048,7 +2052,8 @@ static void handleSd(Request *req, Response *res) {
 
     html += "<input type='hidden' name='path' value='" + ObsUtils::encodeForXmlAttribute(path) + "'/>";
     html += "<ul class=\"directory-listing\">";
-    sendHtml(res, html);
+    res->setHeader("Content-Type", "text/html");
+    res->print(html);
     html.clear();
     obsDisplay->showTextOnGrid(0, 3, "Path:");
     obsDisplay->showTextOnGrid(1, 3, path);
@@ -2167,6 +2172,7 @@ static void handleSd(Request *req, Response *res) {
     res->setHeader("Content-Type", dataType.c_str());
   }
 
+  res->unbuffered();
   uint8_t buffer[HTTP_UPLOAD_BUFLEN];
   size_t read;
   while ((read = file.read(buffer, HTTP_UPLOAD_BUFLEN)) > 0) {

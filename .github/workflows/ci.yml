@@ -51,6 +51,10 @@ jobs:
         c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
           tests/https/test_http_forms.cpp src/utils/httpForms.cpp -o "$RUNNER_TEMP/http-forms"
         "$RUNNER_TEMP/http-forms"
+        c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined \
+          -Itests/https/response_stubs -Isrc/utils tests/https/test_http_response.cpp \
+          src/utils/httpResponseBody.cpp -o "$RUNNER_TEMP/http-response"
+        "$RUNNER_TEMP/http-response"
 
     - name: Test GPS record formatting without a device
       run: |
