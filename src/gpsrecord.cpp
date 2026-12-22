@@ -23,6 +23,10 @@
 
 #include "gpsrecord.h"
 
+#include <cinttypes>
+#include <cstdio>
+#include <iterator>
+
 void GpsRecord::reset(uint32_t tow, uint32_t gpsWeek, uint32_t createdAtMillisTicks) {
   mCollectTow = tow;
   mCollectWeek = gpsWeek;
@@ -106,12 +110,14 @@ const int32_t GpsRecord::pow10[] = {
 };
 
 String GpsRecord::toScaledString(const int32_t value, const uint16_t scale) {
-  if (value == 0) {
+  if (value == 0 || scale >= std::size(pow10)) {
     return "";
   }
   char buffer[32];
-  const int32_t scl = pow10[scale];
-  snprintf(buffer, sizeof(buffer), "%d.%0*d", value / scl, scale, abs(value % scl) );
+  const uint32_t magnitude = value < 0 ? -int64_t(value) : value;
+  const uint32_t divisor = pow10[scale];
+  snprintf(buffer, sizeof(buffer), "%s%" PRIu32 ".%0*" PRIu32,
+           value < 0 ? "-" : "", magnitude / divisor, int(scale), magnitude % divisor);
   return String(buffer);
 }
 

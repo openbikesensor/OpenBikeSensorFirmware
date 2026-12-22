@@ -50,6 +50,7 @@
 #include <type_traits>
 
 #include <esp_https_server.h>
+#include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
@@ -1112,7 +1113,9 @@ static void handleAbout(Request *req, Response *res) {
 
   res->print("<h3>ESP32</h3>");
   res->print(keyValue("Chip Model", ESP.getChipModel()));
-  res->print(keyValue("Chip Revision", ESP.getChipRevision()));
+  esp_chip_info_t chip;
+  esp_chip_info(&chip);
+  res->print(keyValue("Chip Revision", String("v") + chip.revision / 100 + "." + chip.revision % 100));
   res->print(keyValue("Heap size", ObsUtils::toScaledByteString(ESP.getHeapSize())));
   res->print(keyValue("Free heap", ObsUtils::toScaledByteString(ESP.getFreeHeap())));
   res->print(keyValue("Min. free heap", ObsUtils::toScaledByteString(ESP.getMinFreeHeap())));

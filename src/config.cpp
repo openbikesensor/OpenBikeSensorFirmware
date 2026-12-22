@@ -21,9 +21,7 @@
  * see <http://www.gnu.org/licenses/>.
  */
 
-#include <langinfo.h>
 #include "config.h"
-#include "gps.h"
 #include "SPIFFS.h"
 
 /* TODO:
@@ -32,8 +30,6 @@
  *    OBS unit.
  *
  */
-
-const int MAX_CONFIG_FILE_SIZE = 4096;
 
 const String ObsConfig::PROPERTY_OBS_NAME = String("obsName");
 const String ObsConfig::PROPERTY_NAME = String("name");
@@ -124,20 +120,18 @@ String ObsConfig::asJsonString() const {
 
 void ObsConfig::resetJson() {
   jsonData.clear();
-  jsonData.createNestedArray("obs");
-  if (jsonData["obs"].size() == 0) {
-    jsonData["obs"].createNestedObject();
-  }
+  jsonData["obs"].to<JsonArray>().add<JsonObject>();
 }
 
 void ObsConfig::makeSureSystemDefaultsAreSet() {
-  if (!jsonData.containsKey("obs") || !jsonData["obs"].is<JsonArray>()) {
-    jsonData.createNestedArray("obs");
+  auto profiles = jsonData["obs"].as<JsonArray>();
+  if (profiles.isNull()) {
+    profiles = jsonData["obs"].to<JsonArray>();
   }
-  if (jsonData["obs"].size() == 0) {
-    jsonData["obs"].createNestedObject();
+  if (profiles.size() == 0) {
+    profiles.add<JsonObject>();
   }
-  JsonObject data = jsonData["obs"][0];
+  JsonObject data = profiles[0];
   ensureSet(data, PROPERTY_OBS_NAME, "OpenBikeSensor-" + String((uint16_t)(ESP.getEfuseMac() >> 32), 16));
   ensureSet(data, PROPERTY_NAME, "default");
   ensureSet(data, PROPERTY_BLUETOOTH, false);
@@ -168,14 +162,14 @@ void ObsConfig::makeSureSystemDefaultsAreSet() {
     data[PROPERTY_CONFIRMATION_TIME_SECONDS] = 5;
   }
   ensureSet(data, PROPERTY_SELECTED_PRESET, 0);
-  if (!data.containsKey(PROPERTY_PRIVACY_AREA)) {
-    data.createNestedArray(PROPERTY_PRIVACY_AREA);
+  if (data[PROPERTY_PRIVACY_AREA].isUnbound()) {
+    data[PROPERTY_PRIVACY_AREA].to<JsonArray>();
   }
 }
 
 template< typename T>
 bool ObsConfig::ensureSet(JsonObject data, const String &key, T value) {
-  bool result = !data.containsKey(key) || data[key].isNull() || data[key].as<String>().isEmpty();
+  bool result = data[key].isNull() || data[key].as<String>().isEmpty();
   if (result) {
     log_d("Value for %s not found, setting to default.", key.c_str());
     log_d("Testing for null gives %d", data[key] == nullptr);
@@ -229,7 +223,7 @@ bool ObsConfig::setProperty(int profile, String const &key, std::string const &v
 
 bool ObsConfig::setOffsets(int profile, const std::vector<int> &offsets) {
   bool changed = false;
-  auto jOffsets = jsonData["obs"][profile].createNestedArray(PROPERTY_OFFSET);
+  auto jOffsets = jsonData["obs"][profile][PROPERTY_OFFSET].to<JsonArray>();
   for (int i = 0; i < offsets.size(); i++) {
     changed = changed | (offsets[i] != jOffsets[i]);
     jOffsets[i] = offsets[i];
@@ -294,7 +288,7 @@ void ObsConfig::printConfig() const {
 
 bool ObsConfig::loadOldConfig(const String &filename) {
   log_d("Loading old config json from %s.", filename.c_str());
-  DynamicJsonDocument doc(MAX_CONFIG_FILE_SIZE);
+  JsonDocument doc;
   bool success = loadJson(doc, filename);
   if (success) {
     parseOldJsonDocument(doc);
@@ -389,7 +383,7 @@ bool ObsConfig::parseJson(const String &json) {
   // parse also old backups - to be removed in v0.5 or later
   if (json.indexOf("\"obs\"") == -1) {
     log_d("Old format detected.");
-    DynamicJsonDocument doc(MAX_CONFIG_FILE_SIZE);
+    JsonDocument doc;
     if (parseJsonFromString(doc, json)) {
       parseOldJsonDocument(doc);
       result = true;
@@ -402,7 +396,7 @@ bool ObsConfig::parseJson(const String &json) {
   return result;
 }
 
-void ObsConfig::parseOldJsonDocument(DynamicJsonDocument &doc) {
+void ObsConfig::parseOldJsonDocument(const JsonDocument &doc) {
   int numSensors = doc["numSensors"] | 2;
   std::vector<int> offsets;
   for (int idx = 0; idx < numSensors; ++idx) {
@@ -420,7 +414,7 @@ void ObsConfig::parseOldJsonDocument(DynamicJsonDocument &doc) {
 
   int numPrivacyAreas = doc["numPrivacyAreas"] | 0;
   // Append new values to the privacy-vector
-  for (int idx = 0; idx < numPrivacyAreas || doc.containsKey("privacyLatitude" + String(idx)); ++idx) {
+  for (int idx = 0; idx < numPrivacyAreas || !doc["privacyLatitude" + String(idx)].isUnbound(); ++idx) {
     PrivacyArea privacyAreaTemp;
     privacyAreaTemp.latitude = doc["privacyLatitude" + String(idx)] | 51.0;
     privacyAreaTemp.longitude = doc["privacyLongitude" + String(idx)] | 9.0;
@@ -435,33 +429,13 @@ void ObsConfig::parseOldJsonDocument(DynamicJsonDocument &doc) {
   printConfig();
 }
 
-template<typename T> T ObsConfig::getProperty(const String &key) const {
-  T result;
-  if (jsonData["obs"][selectedProfile].containsKey(key)) {
-    result = jsonData["obs"][selectedProfile][key].as<T>();
-  } else {
-    result = jsonData["obs"][0][key].as<T>();
-  }
-  return result;
-}
-
-template<> String ObsConfig::getProperty(const String &key) const {
-  String result;
-  if (jsonData["obs"][selectedProfile].containsKey(key)) {
-    result = jsonData["obs"][selectedProfile][key].as<String>();
-  } else {
-    result = jsonData["obs"][0][key].as<String>();
-  }
-  return result;
+JsonVariantConst ObsConfig::getPropertyValue(const String &key) const {
+  const auto value = getProfileConst(selectedProfile)[key];
+  return value.isUnbound() ? getProfileConst(0)[key] : value;
 }
 
 std::vector<int> ObsConfig::getIntegersProperty(const String &key) const {
-  JsonArrayConst ints;
-  if (jsonData["obs"][selectedProfile].containsKey(key)) {
-    ints = jsonData["obs"][selectedProfile][key];
-  } else {
-    ints = jsonData["obs"][0][key];
-  }
+  auto ints = getPropertyValue(key).as<JsonArrayConst>();
   std::vector<int> result;
   for (int i : ints) {
     result.push_back(i);
@@ -530,7 +504,7 @@ bool ObsConfig::removeWifiConfig(int wifiId) {
 }
 
 bool ObsConfig::addWifiConfig(const WifiConfig &wifiConfig) {
-  auto data = getProfile(selectedProfile)[PROPERTY_WIFI_NETWORKS].createNestedObject();
+  auto data = getProfile(selectedProfile)[PROPERTY_WIFI_NETWORKS].add<JsonObject>();
   data[PROPERTY_WIFI_SSID] = wifiConfig.ssid;
   data[PROPERTY_WIFI_PASSWORD] = wifiConfig.password;
   data[PROPERTY_WIFI_PRIVATE] = wifiConfig.trusted;

@@ -52,6 +52,13 @@ jobs:
           tests/https/test_http_forms.cpp src/utils/httpForms.cpp -o "$RUNNER_TEMP/http-forms"
         "$RUNNER_TEMP/http-forms"
 
+    - name: Test GPS record formatting without a device
+      run: |
+        c++ -std=c++17 -O2 -Wall -Wextra -Wformat=2 -Werror -pedantic \
+          -fsanitize=undefined -fno-sanitize-recover=undefined -Itests/gpsrecord -Isrc \
+          tests/gpsrecord/test_gpsrecord.cpp src/gpsrecord.cpp -o "$RUNNER_TEMP/gpsrecord"
+        "$RUNNER_TEMP/gpsrecord"
+
     - name: Install ESP32 build tools
       run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
 

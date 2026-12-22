@@ -91,7 +91,7 @@ enum DevOptions {
 
 class ObsConfig {
   public:
-    ObsConfig() : jsonData(4096) {};
+    ObsConfig() = default;
     ~ObsConfig() = default;
     bool loadConfig();
     bool loadConfig(File &file);
@@ -100,7 +100,9 @@ class ObsConfig {
     bool removeConfig();
 
     std::vector<int> getIntegersProperty(String const &name) const;
-    template<typename T> T getProperty(const String &key) const;
+    template<typename T> T getProperty(const String &key) const {
+      return getPropertyValue(key).as<T>();
+    }
     bool setBitMaskProperty(int profile, const String &key, uint value, bool state);
     uint getBitMaskProperty(int profile, const String &key, uint mask) const;
 
@@ -164,17 +166,18 @@ class ObsConfig {
     static bool parseJsonFromString(JsonDocument &jsonDocument, const String &jsonAsString);
     bool loadOldConfig(const String &filename);
     bool loadConfig(const String &filename);
-    void parseOldJsonDocument(DynamicJsonDocument &document);
+    void parseOldJsonDocument(const JsonDocument &document);
     void makeSureSystemDefaultsAreSet();
     template<typename T> bool ensureSet(JsonObject data, const String &key, T value);
     JsonObject getProfile(int profile);
     JsonObjectConst getProfileConst(int profile) const;
+    JsonVariantConst getPropertyValue(const String &key) const;
     void resetJson();
 
     static const String CONFIG_OLD_FILENAME;
     static const String CONFIG_FILENAME;
 
-    DynamicJsonDocument jsonData;
+    JsonDocument jsonData;
     int selectedProfile = 0;
 };
 

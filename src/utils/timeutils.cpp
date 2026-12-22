@@ -64,11 +64,10 @@ String TimeUtils::dateTimeToString(time_t timeIn) {
     theTime = timeIn;
   }
   tm timeStruct;
-  localtime_r(&theTime, &timeStruct);
-  snprintf(date, sizeof(date),
-           "%04d-%02d-%02dT%02d:%02d:%02d",
-           timeStruct.tm_year + 1900, timeStruct.tm_mon + 1, timeStruct.tm_mday,
-           timeStruct.tm_hour, timeStruct.tm_min, timeStruct.tm_sec);
+  if (!localtime_r(&theTime, &timeStruct) ||
+      !strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%S", &timeStruct)) {
+    return "";
+  }
   String result(date);
   if (timeIn == 0 && timeZone == TIMEZONE_UTC) {
     result += TIMEZONE_UTC;
