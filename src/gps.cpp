@@ -25,6 +25,7 @@
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
 #include <cstring>
+#include <cinttypes>
 #include <iterator>
 
 /* Most input from u-blox6_ReceiverDescrProtSpec_(GPS.G6-SW-10018)_Public.pdf */
@@ -1550,7 +1551,7 @@ void Gps::logFixFlags(const char *source, uint8_t flags) {
   mLastFixBits = bits;
   // Include iTOW so the statistics queue preserves repeated transitions.
   char message[80];
-  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%u",
+  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%" PRIu32,
            source, flags, (bits & GpsRecord::FIX_OK) != 0,
            (bits & GpsRecord::DIFF_SOLN) != 0, mIncomingGpsRecord.getTow());
   addStatisticsMessage(message);
@@ -1646,30 +1647,30 @@ void Gps::parseUbxMessage() {
     }
       break;
     case (uint16_t) UBX_MSG::MON_HW: {
-      [[maybe_unused]] const char* aStatus;
+      [[maybe_unused]] const char* antennaStatusText;
       if (is_neo6()) {
         switch (mGpsBuffer.monHw.aStatus) {
-          case mGpsBuffer.monHw.INIT: aStatus = "init"; break;
-          case mGpsBuffer.monHw.DONTKNOW: aStatus = "?"; break;
-          case mGpsBuffer.monHw.OK: aStatus = "ok"; break;
-          case mGpsBuffer.monHw.SHORT: aStatus = "short"; break;
-          case mGpsBuffer.monHw.OPEN: aStatus = "open"; break;
-          default: aStatus = "invalid";
+          case mGpsBuffer.monHw.INIT: antennaStatusText = "init"; break;
+          case mGpsBuffer.monHw.DONTKNOW: antennaStatusText = "?"; break;
+          case mGpsBuffer.monHw.OK: antennaStatusText = "ok"; break;
+          case mGpsBuffer.monHw.SHORT: antennaStatusText = "short"; break;
+          case mGpsBuffer.monHw.OPEN: antennaStatusText = "open"; break;
+          default: antennaStatusText = "invalid";
         }
-        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHw.aStatus, aStatus, mGpsBuffer.monHw.aPower, mGpsBuffer.monHw.agcCnt, mGpsBuffer.monHw.noisePerMs);
+        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHw.aStatus, antennaStatusText, mGpsBuffer.monHw.aPower, mGpsBuffer.monHw.agcCnt, mGpsBuffer.monHw.noisePerMs);
         mLastNoiseLevel = mGpsBuffer.monHw.noisePerMs;
         mLastGain = mGpsBuffer.monHw.agcCnt;
         mLastJamInd = mGpsBuffer.monHw.jamInd;
       } else {
         switch (mGpsBuffer.monHwNew.aStatus) {
-          case mGpsBuffer.monHwNew.INIT: aStatus = "init"; break;
-          case mGpsBuffer.monHwNew.DONTKNOW: aStatus = "?"; break;
-          case mGpsBuffer.monHwNew.OK: aStatus = "ok"; break;
-          case mGpsBuffer.monHwNew.SHORT: aStatus = "short"; break;
-          case mGpsBuffer.monHwNew.OPEN: aStatus = "open"; break;
-          default: aStatus = "invalid";
+          case mGpsBuffer.monHwNew.INIT: antennaStatusText = "init"; break;
+          case mGpsBuffer.monHwNew.DONTKNOW: antennaStatusText = "?"; break;
+          case mGpsBuffer.monHwNew.OK: antennaStatusText = "ok"; break;
+          case mGpsBuffer.monHwNew.SHORT: antennaStatusText = "short"; break;
+          case mGpsBuffer.monHwNew.OPEN: antennaStatusText = "open"; break;
+          default: antennaStatusText = "invalid";
         }
-        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHwNew.aStatus, aStatus, mGpsBuffer.monHwNew.aPower, mGpsBuffer.monHwNew.agcCnt, mGpsBuffer.monHwNew.noisePerMs);
+        log_d("MON-HW Antenna Status %d %s, Antenna Power %d, Gain (0-8191) %d, noise level %d", mGpsBuffer.monHwNew.aStatus, antennaStatusText, mGpsBuffer.monHwNew.aPower, mGpsBuffer.monHwNew.agcCnt, mGpsBuffer.monHwNew.noisePerMs);
         mLastNoiseLevel = mGpsBuffer.monHwNew.noisePerMs;
         mLastGain = mGpsBuffer.monHwNew.agcCnt;
         mLastJamInd = mGpsBuffer.monHwNew.jamInd;

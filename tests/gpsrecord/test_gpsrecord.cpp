@@ -9,6 +9,11 @@ public:
   using GpsRecord::setPosition;
   using GpsRecord::setVelocity;
   using GpsRecord::setHdop;
+
+  void set3dFix(uint8_t flags) {
+    // UBX fix type 3 denotes a 3D solution.
+    setInfo(8, static_cast<decltype(getFixStatus())>(3), flags);
+  }
 };
 
 int main() {
@@ -35,4 +40,12 @@ int main() {
   assert(record.getSpeedKmHString() == "36.0");
   assert(record.getCourseString() == "90.00000");
   assert(record.getHdopString() == "0.99");
+
+  record.set3dFix(0x02); // Differential solution alone is insufficient.
+  assert(!record.hasValidFix());
+  record.set3dFix(0x03); // GPSfixOK and differential solution.
+  assert(record.hasValidFix());
+  record.reset(0, 0, 0);
+  assert(!record.hasValidFix());
+  assert(record.getFixStatusFlags() == 0);
 }
