@@ -33,6 +33,7 @@
 constexpr uint8_t GPS_DYNAMIC_MODEL_PEDESTRIAN = 3;
 constexpr int8_t GPS_RX_PIN = 16;
 constexpr int8_t GPS_TX_PIN = 17;
+constexpr uint32_t TIMEGPS_POLL_INTERVAL_MS = 2000;
 constexpr uint32_t RECOVERY_STAGE1_S = 90;
 constexpr uint32_t RECOVERY_STAGE2_S = 240;
 constexpr uint32_t RECOVERY_REPEAT_S = 900;
@@ -103,6 +104,7 @@ void Gps::begin() {
 
   const uint8_t timeGpsInterval = (mLastTimeTimeSet == 0) ? 1 : 240;
   mTimeGpsInterval = timeGpsInterval;
+  log_i("Requesting NAV-TIMEGPS every %u navigation cycles", unsigned(timeGpsInterval));
   if (usesValset()) {
     setMessageInterval(UBX_CFG_KEY_ID::CFG_MSGOUT_UBX_NAV_TIMEGPS_UART1, timeGpsInterval);
   } else {
@@ -1709,6 +1711,13 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.navPvt.numSV, mGpsBuffer.navPvt.pDOP);
       prepareGpsData(mGpsBuffer.navPvt.iTow, mMessageStarted);
       mIncomingGpsRecord.setInfo(mGpsBuffer.navPvt.numSV, mGpsBuffer.navPvt.fixType, mGpsBuffer.navPvt.flags);
+      if (usesValset() && mLastTimeTimeSet == 0 && mCurrentGpsRecord.hasValidFix()
+          && delayMs < 100 && receivedMs - mLastTimeGpsActivityMs >= TIMEGPS_POLL_INTERVAL_MS) {
+        // Poll alongside a fresh navigation solution if periodic TIMEGPS output is missing.
+        mLastTimeGpsActivityMs = receivedMs;
+        log_i("Valid GPS fix but no recent TIMEGPS, polling receiver");
+        sendUbx(UBX_MSG::NAV_TIMEGPS);
+      }
     }
       break;
     case (uint16_t) UBX_MSG::NAV_VELNED: {
@@ -1906,6 +1915,7 @@ void Gps::handleUbxNavSvInfo() {
 }
 
 void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uint32_t receivedMs, const uint32_t delayMs) {
+  mLastTimeGpsActivityMs = receivedMs;
   if (mCheckingBackupData) {
     mBbrTimeReplied = true;
     mBbrRtcValid = (message.valid & 0x03) == 0x03;
@@ -1928,8 +1938,13 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     mLastGpsWeek = message.week;
     mIncomingGpsRecord.setWeek(mLastGpsWeek);
   }
+  // A poll response can arrive in a separate UART burst. For initial sync
+  // on these receivers, include the time since the navigation epoch arrived.
+  const uint32_t timeDelayMs = usesValset() && mLastTimeTimeSet == 0
+    ? receivedMs - mIncomingGpsRecord.getCreatedAtMillisTicks()
+    : delayMs;
   if ((message.valid & 0x03) != 0x03  // WEEK && TOW required
-      || delayMs >= 1000
+      || timeDelayMs >= 1000
       || message.tAcc >= (20 * 1000 * 1000 /* 20ms */)
       || (mLastTimeTimeSet != 0
           && (mLastTimeTimeSet + (2 * 60 * 1000 /* 2 minutes */)) >= receivedMs)) {
@@ -1941,7 +1956,7 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
   if (oldTime != newTime) {
     log_i("TIMEGPS set: %s -> %s", oldTime.c_str(), newTime.c_str());
     addStatisticsMessage(String("TIMEGPS set: ")
-                         + oldTime + " -> " + newTime + " delay " + String(delayMs)
+                         + oldTime + " -> " + newTime + " delay " + String(timeDelayMs)
                          + "ms. tAcc:" + String(message.tAcc) + "ns");
   }
   if (mLastTimeTimeSet != 0) {
@@ -1949,7 +1964,7 @@ void Gps::handleUbxNavTimeGps(const GpsBuffer::UbxNavTimeGps &message, const uin
     return;
   }
   int timeMessageInterval = 5;
-  if (delayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delayMs
+  if (timeDelayMs < 100) { // keep mLastTimeTimeSet at 0 unless reasonable delay
     mLastTimeTimeSet = receivedMs;
     timeMessageInterval = 4 * 60; // every 4 minutes
   }
