@@ -27,16 +27,17 @@ static bool positiveWeight(const char *p) {
   if (*p != '=') return false;
   p = skipSpace(p + 1);
   if (*p != '0' && *p != '1') return false;
-  const bool one = *p++ == '1';
+  const bool one = *p == '1';
+  ++p;
   bool positive = one;
   if (*p == '.') {
     ++p;
-    for (int i = 0; i < 3 && *p >= '0' && *p <= '9'; ++i) {
-      if (*p++ != '0') {
-        if (one) return false;
-        positive = true;
-      }
-    }
+    const size_t digits = strspn(p, "0123456789");
+    if (digits > 3) return false;
+    const bool nonzeroFraction = strspn(p, "0") < digits;
+    if (one && nonzeroFraction) return false;
+    positive = one || nonzeroFraction;
+    p += digits;
   }
   p = skipSpace(p);
   return positive && (!*p || *p == ',');

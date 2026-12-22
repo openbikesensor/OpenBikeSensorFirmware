@@ -1378,7 +1378,7 @@ static void handleBackupDownload(Request *, Response * res) {
 static void handleBackupRestore(Request *req, Response *res) {
   String json;
   bool invalid = false;
-  const int uploadError = req->upload([&](const uint8_t *bytes, size_t count) {
+  const int uploadError = req->upload([&json, &invalid](const uint8_t *bytes, size_t count) {
     invalid = memchr(bytes, 0, count) != nullptr;
     return !invalid && json.concat(reinterpret_cast<const char *>(bytes), count);
   });
@@ -2462,6 +2462,48 @@ esp_err_t serveAsset(const obshttp::Asset &asset, httpd_req_t *request, Request 
   return res.send(unchanged || request->method == HTTP_HEAD ? nullptr : asset.data, asset.size);
 }
 
+bool canReuseHttps(httpd_req_t *request, const Request &req) {
+  if (request->method != HTTP_GET || !req.complete() || httpsRequests >= maxHttpsRequests) return false;
+  if (!httpd_req_get_hdr_value_len(request, "Connection")) return true;
+
+  // Be conservative for unknown tokens, mixed lists and allocation failures.
+  String connection = req.header("Connection");
+  connection.trim();
+  return connection.equalsIgnoreCase("keep-alive");
+}
+
+bool authenticate(httpd_req_t *request, const Request &req, Response &res, bool &reuse) {
+  const bool authenticated = checkHttpPin(req.basicPassword());
+  if (request->handle == secureServer) {
+    ++httpsRequests;
+    reuse = authenticated && canReuseHttps(request, req);
+    res.setHeader("Connection", reuse ? "keep-alive" : "close");
+  }
+  if (!authenticated) res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
+  return authenticated;
+}
+
+esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, Response &res) {
+  // Never run an existing GET handler for HEAD. Some GETs change device state.
+  bool get = false;
+  bool post = false;
+  for (const Route &route : routes) {
+    if (!matches(request->uri, pathLength, route.path)) continue;
+    get |= route.method == HTTP_GET;
+    post |= route.method == HTTP_POST;
+    if (request->method != route.method) continue;
+
+    if (const int error = req.prepare(route.body)) return res.error(error);
+    route.handle(&req, &res);
+    return res.finalize();
+  }
+  if (get && post) return methodNotAllowed(res, "GET, POST");
+  if (get || post) return methodNotAllowed(res, get ? "GET" : "POST");
+  if (request->method == HTTP_HEAD) return res.error(404);
+  handleNotFound(&req, &res);
+  return res.finalize();
+}
+
 esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
   if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
@@ -2483,44 +2525,11 @@ esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   }
 
   // Check access before resolving a route or reading a potentially large body.
-  const bool authenticated = checkHttpPin(req.basicPassword());
-  if (request->handle == secureServer) {
-    ++httpsRequests;
-    reuse = authenticated && request->method == HTTP_GET && request->content_len == 0 &&
-            httpsRequests < maxHttpsRequests;
-    if (reuse && httpd_req_get_hdr_value_len(request, "Connection")) {
-      String connection = req.header("Connection");
-      connection.trim();
-      // Be conservative for unknown tokens, mixed lists and allocation failures.
-      reuse = connection.equalsIgnoreCase("keep-alive");
-    }
-    res.setHeader("Connection", reuse ? "keep-alive" : "close");
-  }
-  if (!authenticated) {
-    res.setHeader("WWW-Authenticate", httpAuthChallenge().c_str());
-    return res.error(401);
-  }
-
+  if (!authenticate(request, req, res, reuse)) return res.error(401);
   if (const auto *asset = obshttp::findAsset(uri, pathLength)) {
     return serveAsset(*asset, request, req, res);
   }
-
-  // Never run an existing GET handler for HEAD. Some GETs change device state.
-  bool get = false, post = false;
-  for (const Route &route : routes) {
-    if (!matches(uri, pathLength, route.path)) continue;
-    get |= route.method == HTTP_GET;
-    post |= route.method == HTTP_POST;
-    if (request->method != route.method) continue;
-
-    if (const int error = req.prepare(route.body)) return res.error(error);
-    route.handle(&req, &res);
-    return res.finalize();
-  }
-  if (get || post) return methodNotAllowed(res, get && post ? "GET, POST" : get ? "GET" : "POST");
-  if (request->method == HTTP_HEAD) return res.error(404);
-  handleNotFound(&req, &res);
-  return res.finalize();
+  return dispatchRoute(request, pathLength, req, res);
 }
 
 esp_err_t serve(httpd_req_t *request) {

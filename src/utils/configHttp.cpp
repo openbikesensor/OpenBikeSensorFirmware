@@ -178,13 +178,14 @@ int Request::upload(const Sink &sink) {
   int error = 0;
   const bool received = readUpload(contentType,
     [this](uint8_t *data, size_t capacity) { return receive(data, capacity); },
-    [&](const uint8_t *data, size_t count) {
+    [this, &sink, &error](const uint8_t *data, size_t count) {
       if (count > uploadLimit) error = 413;
       else if (!sink(data, count)) error = 500;
       else uploadLimit -= count;
       return error == 0;
     });
-  return received ? 0 : (error ? error : 400);
+  if (received) return 0;
+  return error ? error : 400;
 }
 
 Response::Response(httpd_req_t *req) : ResponseBody(req) {}

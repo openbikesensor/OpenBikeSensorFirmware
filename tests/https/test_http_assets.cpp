@@ -17,6 +17,12 @@ int main() {
   assert(acceptsGzip("br, GZip, deflate"));
   assert(acceptsGzip("gzip ; Q=1.000"));
   assert(acceptsGzip("gzip; q=0.001"));
+  assert(acceptsGzip("gzip;q=0.010, br"));
+  assert(acceptsGzip("gzip;q=1."));
+  assert(!acceptsGzip("gzip;q=1.001"));
+  assert(!acceptsGzip("gzip;q=1.0000"));
+  assert(!acceptsGzip("gzip;q=0.0001"));
+  assert(!acceptsGzip("gzip;q=0.5x"));
   assert(acceptsGzip("br, *;q=0.3"));
   assert(!acceptsGzip(" *;q=0"));
   assert(!acceptsGzip("*, gzip; q=0"));
