@@ -40,6 +40,7 @@ Run About > Self-tests after changes. See embedded requirements for scope.
   .embedded [data-panel=localmap] .panel-head button {min-width:40px;min-height:40px}
   .embedded [data-panel=events] .controls select {width:100%}
   .embedded [data-panel=events] .controls button {width:100%}
+  .embedded [data-panel=events] th {white-space:normal}
   .embedded [data-panel=events] th,.embedded [data-panel=events] td {padding-inline:5px}
   .embedded [data-panel=events] details:not([open]) ~ .tablewrap :is(th,td):nth-child(n+4) {display:none}
   .embedded [data-panel=events] details:not([open]) ~ .tablewrap td:nth-child(3)::after {content:"›";float:right;padding-left:4px}
@@ -1096,7 +1097,7 @@ function buildRegistry() { registry = new Map(); seriesCache.clear(); for (const
     }); register('distance', 'Observed distance', 'Erfasste Strecke', 'm', 'row', (r, i) => state.distance[i], { spatial: true }); register('derivedSpeed', 'Position-derived speed', 'Aus Position berechnete Geschwindigkeit', 'km/h', 'row', (r, i) => state.connected[i] ? (state.distance[i] - state.distance[i - 1]) / (r.t - state.data.rows[i - 1].t) * 3600 : NA, { spatial: true }); for (const [side, key, de] of [['Left', 'l', 'links'], ['Right', 'r', 'rechts']]) {
     register('echo' + side, side + ' raw echo', 'Echo ' + de, 'µs', 'sample', (i, s) => s[key][i]);
     register('sensor' + side, side + ' sensor distance', 'Sensorabstand ' + de, 'cm', 'sample', (i, s, r) => P.clearance(s[key][i], state.data.maxEcho, r.Factor, 0));
-    register('raw' + side, side + ' raw clearance', 'Rohabstand ' + de, 'cm', 'sample', (i, s, r) => P.clearance(s[key][i], state.data.maxEcho, r.Factor, side === 'Left' ? state.offsetL : state.offsetR));
+    register('raw' + side, side + ' handlebar clearance', 'Abstand ab Lenker ' + de, 'cm', 'sample', (i, s, r) => P.clearance(s[key][i], state.data.maxEcho, r.Factor, side === 'Left' ? state.offsetL : state.offsetR));
     const minRaw = r => {
         const d=state.data, s=d.samples; let min=Infinity;
         for(let i=r.first;i<r.first+r.n;i++) {
@@ -1108,7 +1109,7 @@ function buildRegistry() { registry = new Map(); seriesCache.clear(); for (const
     register('rawMin'+side, side+' raw minimum (original offset)', 'Rohminimum '+de+' (Original-Offset)', 'cm', 'row', minRaw);
     register('firmwareDelta'+side,side+' stored minus raw minimum','Gespeichert minus Rohminimum '+de,'cm','row',r=>r[side]-minRaw(r));
     register('valid' + side, side + ' echo in range', 'Echo im Messbereich ' + de, '0/1', 'sample', (i, s) => { let e = P.echoState(s[key][i], state.data.maxEcho); return e === 'valid' ? 1 : e === 'range' ? 0 : NA; });
-} register('width', 'Observed clearance width', 'Beobachtete Freiraumbreite', 'cm', 'sample', (i, s, r) => P.clearance(s.l[i], state.data.maxEcho, r.Factor, 0) + P.clearance(s.r[i], state.data.maxEcho, r.Factor, 0)); register('sampleInterval', 'Stored sample spacing', 'Abstand gespeicherter Messgruppen', 'ms', 'sample', (i, s) => i && s.row[i] === s.row[i - 1] ? s.time[i] - s.time[i - 1] : NA); register('event', 'Confirmed clearance', 'Bestätigter Abstand', 'cm', 'event', e => e.left); register('eventRaw', 'Confirmed raw clearance', 'Rohabstand bestätigter Messung', 'cm', 'event', e => eventRaw(e)); register('eventDelta', 'Stored minus raw clearance', 'Gespeichert minus Rohabstand', 'cm', 'event', e => e.left - eventRaw(e)); for (const [id, label, unit, type] of P.diagDefs)
+} register('width', 'Observed clearance width', 'Beobachtete Freiraumbreite', 'cm', 'sample', (i, s, r) => P.clearance(s.l[i], state.data.maxEcho, r.Factor, 0) + P.clearance(s.r[i], state.data.maxEcho, r.Factor, 0)); register('sampleInterval', 'Stored sample spacing', 'Abstand gespeicherter Messgruppen', 'ms', 'sample', (i, s) => i && s.row[i] === s.row[i - 1] ? s.time[i] - s.time[i - 1] : NA); register('event', 'Confirmed clearance', 'Bestätigter Abstand', 'cm', 'event', e => e.left); register('eventRaw', 'Calculated clearance (recorded offset)', 'Berechneter Abstand (gespeicherter Offset)', 'cm', 'event', e => eventRaw(e)); register('eventDelta', 'Stored minus calculated clearance', 'Gespeichert minus berechnet', 'cm', 'event', e => e.left - eventRaw(e)); for (const [id, label, unit, type] of P.diagDefs)
     register(id, label, label, unit, 'diag', d => d.values[id], { type }); for (const side of ['left', 'right'])
     for (const [id, label, unit, type] of P.sensorDefs)
         register(side + '.' + id, side + ' ' + label, (side === 'left' ? 'Links ' : 'Rechts ') + label, unit, 'diag', d => d.values[side + '.' + id], { type }); for (const m of [...registry.values()])
@@ -1966,7 +1967,7 @@ if (['Left', 'Right'].includes(state.mapColor) && state.zone !== 'unknown')
                 (!bar?' · '+tr('not projected','nicht projiziert'): m && bar.fix!==m.fix?' · '+tr('at cursor','am Cursor'):'')),el('br'));
             if (m) {
                 const dt = m.t-state.cursor;
-                measurementInfo.append(el('strong', tr('Raw echo · group ', 'Roh-Echo · Gruppe ')+m.index+' · Δt '+(dt>0?'+':'')+fmt(dt,0)+' ms'), el('br'));
+                measurementInfo.append(el('strong', tr('Sensor distance · group ', 'Sensorabstand · Gruppe ')+m.index+' · Δt '+(dt>0?'+':'')+fmt(dt,0)+' ms'), el('br'));
                 for (const v of m.sides) {
                     const status = v.status === 'range' ? tr('out of range / no valid echo','außer Reichweite / kein gültiges Echo') :
                         v.status === 'missing' ? tr('missing','fehlt') : v.status === 'invalid' ? tr('invalid','ungültig') :
@@ -1979,7 +1980,7 @@ if (['Left', 'Right'].includes(state.mapColor) && state.zone !== 'unknown')
                     if (v.side < 0) measurementInfo.append(document.createTextNode(' · '));
                 }
                 const clearances=m.sides.map((v,i)=>F(v.cm)&&F([left,right][i])?v.cm-[left,right][i]:NA);
-                measurementInfo.append(el('br'),el('small',tr('Clearance from handlebar: ','Freiraum ab Lenker: ')+'L '+fmt(clearances[0],0)+' / R '+fmt(clearances[1],0)+' cm'));
+                measurementInfo.append(el('br'),el('small',tr('Handlebar clearance: ','Abstand ab Lenker: ')+'L '+fmt(clearances[0],0)+' / R '+fmt(clearances[1],0)+' cm'));
                 if (!linkedMapPositions(fix, m.fix, state.connected) || !m.sides.some(v=>v.xy)) measurementInfo.append(el('br'), el('small', tr('No geographic echo projection at this sample.','Keine geografische Echo-Projektion für diese Messgruppe.')));
             } else measurementInfo.append(el('small', tr('No nearby measurement group','Keine nahe Messgruppe')));
         }
@@ -2414,7 +2415,9 @@ function eventsList(p) {
         p.append(filters);
     } else p.append(c);
     if (!all.length) p.append(note(tr('No matching events', 'Keine passenden Ereignisse')));
-    let rows = all.map(e => [duration(e.t), fmt(e.left, 1), fmt(eventRaw(e), 1), fmt(e.left - eventRaw(e), 1), e.index, fmt(d.rows[e.row].Speed, 1), e.invalid ? 'Invalid' : e.line]); let body = table(p, [tr('Time', 'Zeit'), tr('Stored cm', 'Gespeich. cm'), tr('Raw cm', 'Roh cm'), 'Δ cm', 'Index', 'km/h', tr('Line / flag', 'Zeile / Flag')], rows, i => { let e = all[i]; focusEvent(e); }); for (let i = 0; i < all.length; i++) {
+    else p.append(el('small', tr('Left handlebar clearance. Calculated = sensor distance − recorded offset.',
+        'Abstand ab linkem Lenkerende. Berechnet = Sensorabstand − gespeicherter Offset.')));
+    let rows = all.map(e => [duration(e.t), fmt(e.left, 1), fmt(eventRaw(e), 1), fmt(e.left - eventRaw(e), 1), e.index, fmt(d.rows[e.row].Speed, 1), e.invalid ? 'Invalid' : e.line]); let body = table(p, [tr('Time', 'Zeit'), tr('Stored cm', 'Gespeichert cm'), tr('Calculated cm', 'Berechnet cm'), 'Δ cm', 'Index', 'km/h', tr('Line / flag', 'Zeile / Flag')], rows, i => { let e = all[i]; focusEvent(e); }); for (let i = 0; i < all.length; i++) {
     if (all[i] === state.selectedEvent) body.children[i]?.setAttribute('aria-current','true');
     let cell = body.children[i]?.children[1];
     if (cell && F(all[i].left)) {
@@ -2425,7 +2428,7 @@ function eventsList(p) {
 function exportEvents() { let lines = ['relative_ms;source_line;confirmed_index;stored_left_cm;raw_left_cm;invalid']; for (let e of state.data.events.filter(e => !state.eventSelectionOnly || inRange(e.t)))
     lines.push([e.t, e.line, e.index, F(e.left) ? e.left : '', F(eventRaw(e)) ? eventRaw(e) : '', e.invalid ? 1 : 0].join(';')); dl('obs-events.csv', lines.join('\n'), 'text/csv'); }
 function rawDetail(p) { let d = state.data, s = d.samples; let g = el('div', null, 'controls'); let chosen = el('div'); let bPrev = button(tr('Previous event', 'Vorheriges Ereignis'), () => stepEvent(-1)), bNext = button(tr('Next event', 'Nächstes Ereignis'), () => stepEvent(1)); add(g, bPrev, bNext, button('± 5 s', () => jump(state.cursor,true))); p.append(g, chosen); timeline(p, ['rawLeft', 'rawRight', 'Left', 'Right'], { colors: [themeColor('--left'), themeColor('--right'), '#f06292', '#00897b'], threshold: state.threshold, events: true, zero: true }); timeline(p, ['echoLeft', 'echoRight'], { colors: [themeColor('--left'), themeColor('--right')], short: true }); let details = el('div'); p.append(details); function update() { let i = inspectionSample(), e = state.selectedEvent && Math.abs(state.selectedEvent.t - state.cursor) < 0.51 ? state.selectedEvent : null, ri = i >= 0 ? s.row[i] : e ? e.row : nearestRow(state.cursor), r = d.rows[ri]; e = e || d.events.find(e => e.row === ri && Math.abs(e.t - state.cursor) < 1500); chosen.replaceChildren(); if (e) {
-    chosen.append(note(`${tr('Confirmed', 'Bestätigt')} #${e.index} · ${fmt(e.left, 1)} cm · ${tr('Raw', 'Roh')} ${fmt(eventRaw(e), 1)} cm · Δ ${fmt(e.left - eventRaw(e), 1)} cm`));
+    chosen.append(note(`${tr('Confirmed', 'Bestätigt')} #${e.index} · ${fmt(e.left, 1)} cm · ${tr('Calculated', 'Berechnet')} ${fmt(eventRaw(e), 1)} cm · Δ ${fmt(e.left - eventRaw(e), 1)} cm`));
 } details.replaceChildren(); let g = el('div', null, 'statgrid'); stat(g, tr('Source line', 'Quellzeile'), r.line); stat(g, 'Millis', fmt(r.millis, 0)); stat(g, tr('Factor', 'Faktor'), fmt(r.Factor, 2)); stat(g, tr('Stored L/R', 'Gespeichert L/R'), fmt(r.Left, 1) + ' / ' + fmt(r.Right, 1) + ' cm'); stat(g, tr('Groups', 'Gruppen'), r.n); details.append(g); let rows = []; for (let i = r.first; i < r.first + r.n; i++) {
     rows.push([s.idx[i], fmt(s.time[i] - r.t, 0), fmt(s.l[i], 0), fmt(s.r[i], 0), fmt(P.clearance(s.l[i], d.maxEcho, r.Factor, state.offsetL), 1), fmt(P.clearance(s.r[i], d.maxEcho, r.Factor, state.offsetR), 1), P.echoState(s.l[i], d.maxEcho) + ' / ' + P.echoState(s.r[i], d.maxEcho)]);
 } let body = table(details, ['#', '+ms', 'L µs', 'R µs', 'L cm', 'R cm', tr('State L/R', 'Status L/R')], rows, i => setCursor(s.time[r.first + i], r.first + i)); if (i >= r.first && i < r.first + r.n)
@@ -2483,7 +2486,7 @@ function clearancePanel(p) {
 }
 function profilePanel(p) {
     let d = state.data, s = d.samples, cntl = el('div', null, 'controls');
-    add(cntl, select(tr('Profile axis', 'Profilachse'), [['time', tr('Time axis', 'Zeitachse')], ['distance', tr('Observed distance axis', 'Erfasste Streckenachse')]], state.profileAxis, v => { state.profileAxis = v; render(); }), select(tr('Clearance source', 'Abstandsquelle'), [['raw', tr('Raw clearance', 'Rohabstand')], ['stored', tr('Stored clearance', 'Gespeicherter Abstand')]], state.profileSource, v => { state.profileSource = v; render(); }));
+    add(cntl, select(tr('Profile axis', 'Profilachse'), [['time', tr('Time axis', 'Zeitachse')], ['distance', tr('Observed distance axis', 'Erfasste Streckenachse')]], state.profileAxis, v => { state.profileAxis = v; render(); }), select(tr('Clearance source', 'Abstandsquelle'), [['raw', tr('Calculated clearance', 'Berechneter Abstand')], ['stored', tr('Stored clearance', 'Gespeicherter Abstand')]], state.profileSource, v => { state.profileSource = v; render(); }));
     p.append(cntl);
     let c = canvas(p, 'chart profile', tr('Left and right clearance profile', 'Seitliches Freiraumprofil'));
     legend(p, [[tr('Left', 'Links'), themeColor('--left')], [tr('Virtual handlebar', 'Virtueller Lenker'), '#00897b'], [tr('Right', 'Rechts'), themeColor('--right')]]);
@@ -2788,7 +2791,7 @@ function focusEvent(e){
     }
 }
 function getInteresting(){if(state.interesting)return state.interesting;let out=[],d=state.data;const addEvent=(type,en,de,t,value='',start=t,end=t,event=null)=>out.push({type,en,de,t,start,end,value,event});for(const e of d.events)if(!e.invalid)addEvent('confirmed','Confirmed pass','Bestätigte Überholung',e.t,fmt(e.left,1)+' cm',e.t,e.t,e);
-    for(const [id,en,de,min] of [['Speed','Highest speed','Höchste Geschwindigkeit',false],['rawLeft','Smallest left raw clearance','Kleinster linker Rohabstand',true],['rawRight','Smallest right raw clearance','Kleinster rechter Rohabstand',true],['width','Narrowest paired width','Engste beidseitige Breite',true],['HDOP','Highest HDOP','Schlechtester HDOP',false],['BatteryLevel','Lowest battery','Niedrigste Batteriespannung',true],['eventDelta','Largest event discrepancy','Größte Ereignisabweichung',false]]){const s=series(id);let best=-1;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;let v=id==='eventDelta'?Math.abs(s.v[i]):s.v[i],b=best<0?0:id==='eventDelta'?Math.abs(s.v[best]):s.v[best];if(best<0||(min?v<b:v>b))best=i;}if(best>=0)addEvent(id,en,de,s.t[best],fmt(s.v[best],2)+' '+registry.get(id).unit);}
+    for(const [id,en,de,min] of [['Speed','Highest speed','Höchste Geschwindigkeit',false],['rawLeft','Smallest left handlebar clearance','Kleinster Abstand ab Lenker links',true],['rawRight','Smallest right handlebar clearance','Kleinster Abstand ab Lenker rechts',true],['width','Narrowest paired width','Engste beidseitige Breite',true],['HDOP','Highest HDOP','Schlechtester HDOP',false],['BatteryLevel','Lowest battery','Niedrigste Batteriespannung',true],['eventDelta','Largest event discrepancy','Größte Ereignisabweichung',false]]){const s=series(id);let best=-1;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;let v=id==='eventDelta'?Math.abs(s.v[i]):s.v[i],b=best<0?0:id==='eventDelta'?Math.abs(s.v[best]):s.v[best];if(best<0||(min?v<b:v>b))best=i;}if(best>=0)addEvent(id,en,de,s.t[best],fmt(s.v[best],2)+' '+registry.get(id).unit);}
     for(const m of registry.values()){if(m.kind!=='diag')continue;const s=series(m.id);if(/heap.*free|write.*(?:time|ms)|sd.*write/i.test(m.id+' '+m.en)){let best=-1,min=/heap/i.test(m.id);for(let i=0;i<s.total;i++)if(F(s.v[i])&&(best<0||(min?s.v[i]<s.v[best]:s.v[i]>s.v[best])))best=i;if(best>=0)addEvent(m.id,m.en,m.de,s.t[best],fmt(s.v[best],2)+' '+m.unit);}if(m.type==='counter'&&/^(left|right)\./.test(m.id)){let last=NA;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;if(F(last)&&s.v[i]>last)addEvent('sensor',m.en+' increase',m.de+' Anstieg',s.t[i],'+'+fmt(s.v[i]-last,0));last=s.v[i];}}}
     let lost=null,prev=null;for(const r of d.rows){if(prev&&r.t-prev.t>2500)addEvent('gap','Recording gap','Aufzeichnungslücke',r.t,duration(r.t-prev.t),prev.t,r.t);if(r.InsidePrivacyArea===1){if(lost!==null){addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration((prev?.t??lost)-lost),lost,prev?.t??lost);lost=null;}}else if(!publicPosition(r)){if(lost===null)lost=r.t;}else if(lost!==null){addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration(r.t-lost),lost,r.t);addEvent('gps','Position recovered','GPS-Position wieder da',r.t);lost=null;}prev=r;}if(lost!==null)addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration(d.duration-lost),lost,d.duration);return state.interesting=out.sort((a,b)=>a.t-b.t);}
 function stepAnyEvent(dir){if(!state.selectedInteresting){stepEvent(dir);return;}let list=getInteresting(),i=list.indexOf(state.selectedInteresting),e=i>=0?list[i+dir]:dir>0?list.find(e=>e.t>state.focus.t):list.findLast(e=>e.t<state.focus.t);if(e)focusInteresting(e);}

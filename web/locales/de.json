@@ -267,6 +267,8 @@
   "expand": "Analyse vergrößern",
   "collapse": "Vergrößerte Ansicht schließen",
   "lengths": "Streckenlängen schätzen",
+  "estimatePending": "Länge folgt",
+  "estimating": "Berechne…",
   "lengthHelp": "Liest sichtbare Tracks bis 128 KiB im Hintergrund. Größere Tracks zur Berechnung öffnen.",
   "noDistance": "Keine GPS-Strecke",
   "pendingTracks": "Neue Tracks",

@@ -59,7 +59,7 @@ Enable **Settings → Bluetooth** and restart in recording mode before looking f
 <img src="tracks.png" width="275" alt="Two new tracks, one uploaded track and an empty trash folder">
 <img src="sd.png" width="275" alt="SD card browser with uploaded and trash folders and individual files">
 
-The badge on **Tracks** counts new files. **Refresh** reloads the directory. With **Estimate track lengths** enabled, the browser reads visible tracks up to 128 KiB in the background. Open larger files with **Analyze** to calculate their distance.
+The badge on **Tracks** counts new files. **Refresh** reloads the directory. With **Estimate track lengths** enabled, the browser reads visible tracks up to 128 KiB in the background. **Length pending** means a file is waiting its turn. **Estimating…** marks the file being read. Open larger files with **Analyze** to calculate their distance.
 
 | Goal | What to tap |
 | --- | --- |
@@ -77,12 +77,12 @@ Use **More → SD card** for other files and subfolders. **Show hidden files** r
 <img src="events.png" width="275" alt="Expanded analyzer listing the four confirmed passing events">
 
 1. Tap **Analyze** beside a ride. Wait for the browser to read and parse the CSV. **Overview** summarizes the selected interval. In the example the median clearance is 139.5 cm.
-2. Tap **Expand analyzer** on a phone, then **Events**. Select the first pass, five minutes into the example.
+2. Tap **Expand analyzer** on a phone, then **Events**. **Stored cm** is the clearance saved by the Classic. **Calculated cm** uses the sensor distance minus the left offset in the file. Select the first pass, five minutes into the example.
 3. Read the clearance at the top of the detail map. Use the arrows to compare adjacent events or return to the event list.
 
 <img src="event.png" width="300" alt="First event with direction, left and right echoes, and 82 cm of left clearance">
 
-The pink line is the recorded path. The short bar represents the handlebar. Blue and orange marks show the left and right echoes around the event. The direction comes from GPS movement. It can be unreliable at low speed. The example’s **82 cm** is the corrected gap from the left handlebar end.
+The pink line is the recorded path. The short bar represents the handlebar. Blue and orange marks show the left and right echoes around the event. The direction comes from GPS movement. It can be unreliable at low speed. The map uses the virtual handlebar offsets. In the example, **Sensor distance** is 114 cm on the left. Subtracting the 32 cm offset gives **82 cm** of **Handlebar clearance**.
 
 Exit the expanded view and open **File actions** to download, upload or move the ride to the trash.
 

@@ -39,14 +39,16 @@ function external(key, url) {
   if (!/^https:\/\//i.test(url)) return null;
   return Object.assign(link(key, url), { target: "_blank", rel: "noopener noreferrer" });
 }
-function notice(text = "", error = false) {
+let noticeSource;
+function notice(text = "", error = false, source = null) {
+  noticeSource = source;
   const n = $("#notice");
   n.textContent = text;
   n.className = error ? "error" : "";
   if (error) n.scrollIntoView({ block: "nearest" });
 }
-function report(e) {
-  if (e.name !== "AbortError") notice(t(e.message) || t("network"), true);
+function report(e, source = null) {
+  if (e.name !== "AbortError") notice(t(e.message) || t("network"), true, source);
 }
 function button(key, handler, className = "") {
   return el(

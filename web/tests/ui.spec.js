@@ -1065,13 +1065,17 @@ test("mobile event map keeps the selected order, measured echoes and list positi
   const frame = page.frameLocator("iframe");
   await frame.locator('[data-view="events"]').click();
   const events = frame.locator('[data-panel="events"]');
+  await expect(events).toContainText("Left handlebar clearance");
+  await expect(events.locator("th").nth(2)).toHaveText("Calculated cm");
   await events.locator("summary").click();
   await events.getByLabel("Sort events").selectOption("distance");
   await events.locator("summary").click();
   await events.locator("tbody tr").first().click();
   const panel = frame.locator('[data-panel="localmap"]');
   await expect(panel.locator(".event-bar")).toContainText("82 cm");
+  await expect(panel).toContainText("Sensor distance");
   await expect(panel).toContainText("L 114 cm");
+  await expect(panel).toContainText("Handlebar clearance: L 82 / R 100 cm");
   await expect(panel).toContainText("Echoes within ±2 s");
   await expect(panel.locator("canvas")).toBeInViewport();
   await expect(panel.getByRole("button", { name: "Previous event" })).toBeDisabled();
@@ -1206,4 +1210,89 @@ test("saved portal token only becomes mandatory on a destination change", async 
   await expectRequiredDot(token, true);
   await page.locator("input[name=clear]").check();
   await expectRequiredDot(token, false);
+});
+
+test("live self-test clears its read error on recovery", async ({ page }) => {
+  await page.route(
+    "**/api/v1/selftest",
+    (r) => r.fulfill({ status: 503, json: { error: "timeout" } }),
+    {
+      times: 1,
+    },
+  );
+  await page.goto("./#selftest");
+  await expect(page.locator("#notice")).toHaveText("Request timed out");
+  await expect(page.locator("#view")).toContainText("SSD1306");
+  await expect(page.locator("#notice")).toBeEmpty();
+});
+
+test("GPS recovery preserves a newer statistics notice", async ({ page }) => {
+  await page.route(
+    "**/api/v1/gps?*",
+    (r) => r.fulfill({ status: 503, json: { error: "timeout" } }),
+    {
+      times: 1,
+    },
+  );
+  await page.goto("./#gps");
+  await expect(page.locator("#notice")).toHaveText("Request timed out");
+  await page.getByText("Request statistics").click();
+  await expect(page.locator("#view")).toContainText("48.76298");
+  await expect(page.locator("#notice")).toContainText("Statistics requested");
+});
+
+test("track estimates show progress and continue after a failed read", async ({ page }) => {
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await page.route(
+    "**/sd?*",
+    async (route) => {
+      await gate;
+      await route.fulfill({ status: 503, json: { error: "storage" } });
+    },
+    { times: 1 },
+  );
+  await page.goto("./");
+  const sizes = page.locator(".file small");
+  const toggle = page.getByLabel("Estimate track lengths");
+  await expect(sizes.first()).toContainText("Length pending");
+  await toggle.uncheck();
+  await expect(sizes.first()).not.toContainText("Length pending");
+  await toggle.check();
+  try {
+    await expect(sizes.first()).toContainText("Estimating…");
+    await expect(sizes.nth(1)).toContainText("Length pending");
+  } finally {
+    release();
+  }
+  await expect(sizes.first()).not.toContainText("Estimating…");
+  await expect(sizes.nth(1)).toContainText("9 m");
+});
+
+test("German event list separates stored and calculated clearance at phone width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.addInitScript(() => {
+    localStorage.setItem("obs.language", "de");
+    localStorage.setItem("obsAnalyzerPrefs", JSON.stringify({ lang: "de" }));
+  });
+  const body = require("node:fs")
+    .readFileSync("dev/fixtures/ride.csv", "utf8")
+    .replace(";82;100;1;", ";80;100;1;");
+  await page.route("**/sd?*", (r) => r.fulfill({ body, contentType: "text/csv" }));
+  await page.goto("./#track/%2Ftest.obsdata.csv");
+  const frame = page.frameLocator("iframe");
+  await frame.locator('[data-view="events"]').click();
+  const events = frame.locator('[data-panel="events"]');
+  await expect(events.locator("th").nth(2)).toHaveText("Berechnet cm");
+  await expect(events.locator("td").nth(1)).toHaveText("80");
+  await expect(events.locator("td").nth(2)).toHaveText("82");
+  expect(await events.locator(".tablewrap").evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(
+    true,
+  );
+  await events.locator("tbody tr").first().click();
+  const panel = frame.locator('[data-panel="localmap"]');
+  await expect(panel).toContainText("Sensorabstand");
+  await expect(panel).toContainText("Abstand ab Lenker: L 82 / R 100 cm");
 });

@@ -28,9 +28,13 @@ function live(signal, read) {
   async function tick() {
     if (signal.aborted) return;
     try {
-      if (!pending && !document.hidden) await read();
+      if (!pending && !document.hidden) {
+        await read();
+        // A button or a different page may have replaced our error in the meantime.
+        if (!signal.aborted && noticeSource === read) notice();
+      }
     } catch (e) {
-      if (!signal.aborted) report(e);
+      if (!signal.aborted) report(e, read);
     }
     if (!signal.aborted) setTimeout(tick, 2000);
   }

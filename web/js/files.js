@@ -441,24 +441,33 @@ async function fileBrowser(tracks, path, signal) {
   }
   signal.addEventListener("abort", () => clearTimeout(countTimer));
   signal.addEventListener("abort", () => clearTimeout(timer));
+  function showPending(label) {
+    const status = label.dataset.estimate === "reading" ? "estimating" : "estimatePending";
+    label.textContent =
+      bytes(label.file.size) + (lengths.firstChild.checked ? " · " + t(status) : "");
+  }
   async function estimate() {
     if (signal.aborted || !lengths.firstChild.checked) return;
     if (!pending && !document.hidden && !selected.size && !content.inert) {
-      for (const label of content.querySelectorAll("small[data-estimate]")) {
+      for (const label of content.querySelectorAll("[data-estimate=waiting]")) {
         const rect = label.getBoundingClientRect();
         if (rect.bottom < 0 || rect.top > innerHeight) continue;
         const file = label.file;
-        delete label.dataset.estimate;
+        label.dataset.estimate = "reading";
+        showPending(label);
         try {
           const blob = await request(sdPath(file.path), null, "blob", signal);
-          if (blob.size !== file.size || signal.aborted) return;
+          if (blob.size !== file.size) throw Error("incomplete");
+          if (signal.aborted) return;
           const text = await blob.text();
           const metres = estimateDistance(text);
           if (!label.isConnected || signal.aborted) return;
           distances.set(file.path, { size: file.size, metres, headerOnly: headerOnly(text) });
-          label.textContent = distanceLabel(file);
         } catch {
-          return;
+          // A failed read must not leave the rest of the list waiting.
+        } finally {
+          delete label.dataset.estimate;
+          label.textContent = distanceLabel(file);
         }
         break;
       }
@@ -472,6 +481,7 @@ async function fileBrowser(tracks, path, signal) {
   }
   lengths.onchange = () => {
     prefs.set("lengths", lengths.firstChild.checked ? "yes" : "no");
+    for (const label of content.querySelectorAll("[data-estimate]")) showPending(label);
     schedule();
   };
   async function load() {
@@ -609,8 +619,9 @@ async function fileBrowser(tracks, path, signal) {
         });
         const size = hint(distanceLabel(f));
         if (tracks && f.size <= 128 * 1024 && distances.get(f.path)?.size !== f.size) {
-          size.dataset.estimate = "";
+          size.dataset.estimate = "waiting";
           size.file = f;
+          showPending(size);
         }
         const info = stack(el("strong", {}, trackTime(f.name)), size);
         const gpsFile = gpsFiles.get(f.path.toLowerCase());

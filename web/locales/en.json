@@ -267,6 +267,8 @@
   "expand": "Expand analyzer",
   "collapse": "Exit expanded view",
   "lengths": "Estimate track lengths",
+  "estimatePending": "Length pending",
+  "estimating": "Estimating…",
   "lengthHelp": "Reads visible tracks up to 128 KiB in the background. Open larger rides to see their distance.",
   "noDistance": "No GPS segment",
   "pendingTracks": "Pending tracks",
