@@ -63,6 +63,15 @@ def exercise(pool, headers, rounds, scan):
     check(details["partitions"]["running"] and details["HTTP"]["protocol"] == "HTTPS",
           "Missing partition or connection details")
     check(("sensors" in details) == (status["hardware"] == "Classic"), "Wrong sensor timing data")
+    check(details["hardware"]["Chip id"] and details["buildInfo"]["App size (B)"] > 0
+          and type(details["buildInfo"]["DEVELOP"]) is bool, "Missing hardware or build details")
+    inventory = details["spiffsFiles"]
+    check(isinstance(inventory, list) and all(file["name"] and file["size"] >= 0
+          and set(file) <= {"name", "size", "modified"} for file in inventory), "Invalid SPIFFS inventory")
+    cert = details["httpsCertificate"]
+    check(cert["Certificate SHA-256"].lower() == pool.assert_fingerprint.lower()
+          and cert["Public key"] and cert["Valid from"] and cert["Valid until"],
+          "Certificate details missing or inconsistent with the USB fingerprint")
     print("Display and technical diagnostics OK")
 
     def listing(endpoint):

@@ -51,8 +51,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path.startswith("/ui"):
-            asset = assets().get(url.path)
+        if url.path == "/" or url.path.startswith("/ui/"):
+            # Rehearse the root switch locally while keeping /ui/ deep links.
+            asset = assets().get("/ui/" if url.path == "/" else url.path)
             if asset:
                 return self.send(gzip.decompress(asset[0]), mime=asset[2])
         acquired = lock.acquire(blocking=not args.strict)
@@ -158,7 +159,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"Left (cm)": 82, "Right (cm)": 101, "Left raw": 81, "Right raw": 101})
         if key == "device":
             if data.get("details") == "1":
-                return self.send({"hardware": {"Chip": "ESP32"}, "partitions": {"running": "app"},
+                return self.send({"hardware": {"Chip": "ESP32", "Chip id": "A1B2C3D4E5F6"},
+                                  "buildInfo": {"App size (B)": 2828624, "App space (B)": 655360,
+                                                "DEVELOP": True, "Log default level": 3, "Core debug level": 4},
+                                  "spiffsFiles": [{"name": "config.json", "size": 1536,
+                                                   "modified": "2026-01-01 12:00:00"}],
+                                  "httpsCertificate": {"Certificate SHA-256": "abcdef01" * 8,
+                                                       "Public key": "EC 256 bits",
+                                                       "Valid from": "2026-01-01 00:00:00 UTC",
+                                                       "Valid until": "2036-01-01 00:00:00 UTC",
+                                                       "Validity by device clock": "Valid"},
+                                  "partitions": {"running": "app"},
                                   "connection": {"SSID": "Workshop"}, "HTTP": {"protocol": "HTTPS"}})
             return self.send({**display, "Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})

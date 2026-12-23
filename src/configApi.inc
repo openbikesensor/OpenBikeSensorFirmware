@@ -121,6 +121,9 @@ void technicalDetails(Request *req, Response *res) {
   JsonDocument d;
   auto system = d["hardware"].to<JsonObject>();
   system["Chip"] = ESP.getChipModel();
+  system["Chip id"] = chipId();
+  system["buttonDown"] = button.getState() == HIGH;
+  system["System millis"] = millis();
   system["Revision"] = ESP.getChipRevision();
   system["CPU (MHz)"] = ESP.getCpuFreqMHz();
   system["cores"] = ESP.getChipCores();
@@ -132,7 +135,36 @@ void technicalDetails(Request *req, Response *res) {
   system["SD"] = sdCardTypeName();
   system["Arduino"] = ESP_ARDUINO_VERSION_MAJOR + String(".") +
                       ESP_ARDUINO_VERSION_MINOR + String(".") + ESP_ARDUINO_VERSION_PATCH;
-  if (TimeUtils::systemTimeIsSet()) system["clock"] = TimeUtils::dateTimeToString();
+  system["clock"] = TimeUtils::systemTimeIsSet() ? TimeUtils::dateTimeToString() : String("Clock not set");
+  auto build = d["buildInfo"].to<JsonObject>();
+  build["App size (B)"] = ESP.getSketchSize();
+  build["App space (B)"] = ESP.getFreeSketchSpace();
+#ifdef DEVELOP
+  build["DEVELOP"] = true;
+#else
+  build["DEVELOP"] = false;
+#endif
+#ifdef CONFIG_LOG_DEFAULT_LEVEL
+  build["Log default level"] = CONFIG_LOG_DEFAULT_LEVEL;
+#endif
+#ifdef CORE_DEBUG_LEVEL
+  build["Core debug level"] = CORE_DEBUG_LEVEL;
+#endif
+  auto dir = SPIFFS.open("/");
+  if (dir) {
+    auto files = d["spiffsFiles"].to<JsonArray>();
+    while (auto file = dir.openNextFile()) {
+      auto entry = files.add<JsonObject>();
+      entry["name"] = file.name();
+      entry["size"] = file.size();
+      const auto changed = file.getLastWrite();
+      if (changed > 0) entry["modified"] = TimeUtils::dateTimeToString(changed);
+    }
+    dir.close();
+  } else {
+    d["spiffsFiles"] = nullptr;
+  }
+  certificateDetails(d["httpsCertificate"].to<JsonObject>());
   auto partitions = d["partitions"].to<JsonObject>();
   const auto *running = esp_ota_get_running_partition();
   if (running) partitions["running"] = running->label;
@@ -154,6 +186,7 @@ void technicalDetails(Request *req, Response *res) {
   }
   auto receiver = d["gps"].to<JsonObject>();
   auto fix = gps.getCurrentGpsRecord();
+  receiver["Fix status"] = "0x" + String(fix.getFixStatus(), HEX);
   receiver["Fix flags"] = "0x" + String(fix.getFixStatusFlags(), HEX);
   receiver["ALP (B)"] = gps.getNumberOfAlpBytesSent();
   if (gps.is_neo6()) receiver["gpsBackup"] = gps.getStartupBackupSummary();

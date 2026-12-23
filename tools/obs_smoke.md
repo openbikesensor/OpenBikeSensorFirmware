@@ -114,8 +114,10 @@ python3 tools/obs_ui_smoke.py /dev/ttyUSB1 --expect 'OBS Pro v2.1' --rounds 20 -
 
 The test compares every gzip asset to the local package. It reads `selftest`
 and `device?details=1` once before the loop. It checks display type, partition
-and connection fields without printing addresses. Classic reports whether the
-OLED acknowledged address 0x3c during startup. The I²C values describe the
+and connection fields, build information and SPIFFS metadata. It compares
+the certificate fingerprint with the one from USB. Keep these details local.
+Classic reports whether the OLED acknowledged address 0x3c during startup.
+The I²C values describe the
 bus, including the last write error. Pro v2.1 uses SPI and omits I²C readings.
 Check legibility on the physical display separately.
 
@@ -217,11 +219,22 @@ includes a content hash and allows a private cache to reuse it for a year.
 The PlatformIO build generates the embedded gzip files. Run
 `python3 tools/generate_http_assets.py` to check the size budget locally.
 
+The local development server serves the same SPA at both paths. Run
+`npm test` from `web/` for the preview and `OBS_UI_ROOT=1 npm test` for the
+future root. Both runs exercise direct links to device details and track
+analysis at both paths. Assets keep their absolute `/ui/` URLs.
+
 Run with a PIN to check the preview, both analyzers, the demo and their scripts.
 
 ```sh
 python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-routes
 ```
+
+Once the device serves the SPA at the root, replace `--https-routes` with
+`--ui-root`. This checks that both `/` and `/ui/` require authentication
+and serve identical HTML. It skips the demo. The legacy root intentionally
+fails this check. Keep the existing service and diagnostic routes during
+the switch.
 
 The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
 responses and private caching. It exercises missing credentials, unknown

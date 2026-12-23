@@ -74,13 +74,18 @@ class HttpsTests(unittest.TestCase):
     @patch("obs_ui_smoke.assets", return_value={})
     def test_ui_rounds(self, assets, sleep):
         pool = Mock()
+        pool.assert_fingerprint = "ab" * 32
         data = {
             "status": {"hardware": "Pro", "flash": "v1"},
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample"},
             "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI"},
-            "device?details=1": {"partitions": {"running": "app"}, "HTTP": {"protocol": "HTTPS"}},
+            "device?details=1": {"partitions": {"running": "app"}, "HTTP": {"protocol": "HTTPS"},
+                                 "hardware": {"Chip id": "ABC"}, "buildInfo": {"DEVELOP": False, "App size (B)": 100},
+                                 "spiffsFiles": [{"name": "config.json", "size": 42}],
+                                 "httpsCertificate": {"Certificate SHA-256": "AB" * 32, "Public key": "EC 256 bits",
+                                                      "Valid from": "2026", "Valid until": "2036"}},
             "tracks": {"files": [{"name": ".hidden.obsdata.csv", "size": 1, "dir": False}], "more": False},
             "tracks/counts": {"/": 0, "/uploaded": 2, "/trash": 0},
             "files": {"files": [{"name": "folder.obsdata.csv", "size": 0, "dir": True},
@@ -100,6 +105,9 @@ class HttpsTests(unittest.TestCase):
         exercise(pool, {}, 2, False)
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(pool.request.call_count, 17)
+        with patch.dict(data["device?details=1"]["httpsCertificate"], {"Certificate SHA-256": "00" * 32}):
+            with self.assertRaisesRegex(ValueError, "USB fingerprint"):
+                exercise(pool, {}, 1, False)
         data["selftest"]["i2cClock"] = 400
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)
@@ -133,12 +141,14 @@ class HttpsTests(unittest.TestCase):
         analyzer = asset(b"<html></html>", "text/html", "immutable")
         status = Mock(status=200, headers={"Cache-Control": "no-store"}, data=b'{"firmware":"v1"}')
         pool = Mock()
-        pool.request.side_effect = [Mock(status=401), *page, *script, Mock(status=401),
-                                    *preview, *bundle, *analyzer, *analyzer, Mock(status=401), status, Mock(status=406),
-                                    Mock(status=405, headers={"Allow": "GET, HEAD"}),
-                                    Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
-                                    *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
-                                    *(Mock(status=code) for code in (413, 400, 415, 413))]
+        common = [
+            Mock(status=401), *preview, *bundle, *analyzer, *analyzer,
+            Mock(status=401), status, Mock(status=406), Mock(status=405, headers={"Allow": "GET, HEAD"}),
+            Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
+            *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
+            *(Mock(status=code) for code in (413, 400, 415, 413)),
+        ]
+        pool.request.side_effect = [Mock(status=401), *page, *script, *common]
         auth = {"authorization": "test"}
         check_routes(pool, auth)
         calls = pool.request.call_args_list
@@ -151,6 +161,16 @@ class HttpsTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in calls if c.args[1] in actions], ["HEAD"] * 5)
         self.assertEqual(calls[-1].kwargs["headers"]["Content-Length"], "8193")
         self.assertEqual(calls[-1].kwargs["body"], b"x")
+        args = parse_args(["port", "--ui-root"])
+        self.assertTrue(args.https_routes and args.ui_root)
+        pool.reset_mock()
+        pool.request.side_effect = [Mock(status=401), *preview, *common]
+        check_routes(pool, auth, ui_root=True)
+        self.assertEqual(pool.request.call_args_list[0].args, ("GET", "/"))
+        self.assertEqual(pool.request.call_args_list[4].args, ("GET", "/ui/"))
+        pool.request.side_effect = [Mock(status=401), *page, Mock(status=401), *preview]
+        with self.assertRaisesRegex(ValueError, "same SPA"):
+            check_routes(pool, auth, ui_root=True)
         page[1].data = b"unexpected"
         pool.request.side_effect = [Mock(status=401), *page]
         with self.assertRaisesRegex(ValueError, "Incorrect HEAD"):
@@ -165,6 +185,7 @@ class HttpsTests(unittest.TestCase):
         missing = Mock(status=404, data=b"<html>404</html>")
         pool.request.side_effect = [page, about, missing, page, about, page]
         check_response_framing(pool, {})
+        self.assertFalse(pool.request.call_args_list[0].kwargs["decode_content"])
         about.read_chunked.return_value = [b"<html>"]
         with self.assertRaisesRegex(ValueError, "Incomplete chunked"):
             check_response_framing(pool, {})

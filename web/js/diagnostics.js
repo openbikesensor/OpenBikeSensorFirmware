@@ -63,6 +63,30 @@ function handlebar(s, signal) {
 function displayFacts(info) {
   return pick(info, ["variant", "panel", "displayAck", "i2cClock", "i2cTimeout", "i2cError"]);
 }
+function technicalGroup(key, values) {
+  const group = stack(title(key));
+  if (key === "spiffsFiles") {
+    if (!values?.length) group.append(hint(values ? "empty" : "storage"));
+    for (const file of values ?? [])
+      group.append(
+        stack(
+          el("strong", {}, file.name),
+          facts({ "Size (B)": file.size, modified: file.modified }),
+        ),
+      );
+    return group;
+  }
+  if (key === "httpsCertificate") {
+    for (const field of ["Status", "Validity by device clock"])
+      if (values[field]) values[field] = t(values[field]);
+    group.append(facts(values));
+    if (values["Certificate SHA-256"]) group.append(row(link("certificate", "/cert")));
+    return group;
+  }
+  if (key === "hardware" && values.clock === "Clock not set") values.clock = t(values.clock);
+  group.append(facts(values));
+  return group;
+}
 function advancedDetails(signal) {
   const box = details("technical", hint("localDetails"));
   const body = box.lastChild;
@@ -72,7 +96,11 @@ function advancedDetails(signal) {
       const data = await api("device?details=1");
       if (signal.aborted) return;
       body.replaceChildren(
-        ...Object.entries(data).map(([key, values]) => stack(title(key), facts(values))),
+        el(
+          "div",
+          { className: "grid" },
+          ...Object.entries(data).map(([key, values]) => technicalGroup(key, values)),
+        ),
       );
     } catch (error) {
       if (!signal.aborted) body.replaceChildren(hint(error.message), button("retry", load));
@@ -156,7 +184,6 @@ async function diagnostics(signal) {
     ),
     details("connection", facts(pick(info, ["IP", "Fingerprint"]))),
     advancedDetails(signal),
-    row(link("legacyDetails", "/about")),
   );
 }
 function selfTest(signal) {

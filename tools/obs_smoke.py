@@ -447,7 +447,7 @@ def timed_challenge(pool):
         print("HTTPS challenge", ", ".join(details))
 
 
-def check_routes(pool, headers):
+def check_routes(pool, headers, ui_root=False):
     def request(method, path, status, *, extra=None, auth=True, body=None):
         options = {"Accept-Encoding": "gzip", "Connection": "close", **(headers if auth else {})}
         try:
@@ -476,14 +476,17 @@ def check_routes(pool, headers):
         check(not cached.data and cached.headers["ETag"] == tag, f"Invalid revalidation for {path}")
         return gzip.decompress(response.data)
 
-    demo = "/ui-demo/"
-    request("GET", demo, 401, auth=False)
-    page = asset(demo, "text/html", "no-cache")
-    script = re.search(rb'src="(/ui-demo/app\.[a-f0-9]+\.js)"', page)
-    check(script, "Missing demo script URL")
-    check(asset(script[1].decode(), "text/javascript", "immutable"), "Empty demo script")
+    entry = "/" if ui_root else "/ui-demo/"
+    request("GET", entry, 401, auth=False)
+    page = asset(entry, "text/html", "no-cache")
+    if not ui_root:
+        script = re.search(rb'src="(/ui-demo/app\.[a-f0-9]+\.js)"', page)
+        check(script, "Missing demo script URL")
+        check(asset(script[1].decode(), "text/javascript", "immutable"), "Empty demo script")
     request("GET", "/ui/", 401, auth=False)
     preview = asset("/ui/", "text/html", "no-cache")
+    if ui_root:
+        check(page == preview, "Root and /ui/ must serve the same SPA")
     core = re.search(rb'src="(/ui/app\.[a-f0-9]+\.js)"', preview)
     check(core, "Missing UI script")
     bundle = asset(core[1].decode(), "text/javascript", "immutable")
@@ -495,8 +498,8 @@ def check_routes(pool, headers):
     status = request("GET", "/api/v1/status", 200)
     check("no-store" in status.headers["Cache-Control"] and b'"firmware"' in status.data,
           "Missing or cacheable API status")
-    request("GET", demo, 406, extra={"Accept-Encoding": "identity"})
-    rejected = request("POST", demo, 405)
+    request("GET", entry, 406, extra={"Accept-Encoding": "identity"})
+    rejected = request("POST", entry, 405)
     check({m.strip() for m in rejected.headers["Allow"].split(",")} == {"GET", "HEAD"}, "Wrong Allow")
     request("GET", "/obs-smoke/missing", 404)
     dynamic = request("HEAD", "/about", 405)
@@ -514,12 +517,13 @@ def check_routes(pool, headers):
     request("POST", "/updateSdUrl", 400, extra=form, body=b"unused=%ZZ")
     request("POST", "/updateSdUrl", 415, extra={"Content-Type": "application/json"}, body=b"{}")
     request("POST", "/updateSdUrl", 413, extra={**form, "Content-Length": "8193"}, body=b"x")
-    print("HTTPS preview, analyzers, demo, cache validation and route errors OK")
+    print(f"HTTPS {entry}, /ui/, analyzers, cache validation and route errors OK")
 
 
 def check_response_framing(pool, headers):
     headers = {**headers, "Connection": "close"}
-    page = pool.request("GET", "/", headers=headers)
+    # Compare the wire length even when the new root serves gzip.
+    page = pool.request("GET", "/", headers={**headers, "Accept-Encoding": "gzip"}, decode_content=False)
     check(page.status == 200 and page.data, "Missing index page")
     check(not page.chunked and int(page.headers.get("Content-Length", -1)) == len(page.data),
           "Incorrect Content-Length on index")
@@ -633,7 +637,7 @@ def check_recovery(pool, headers, client, failures):
 
 
 @contextmanager
-def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False):
+def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False, ui_root=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
@@ -662,7 +666,7 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
 
             if routes:
                 with test(failures, "HTTPS routes"):
-                    check_routes(pool, headers)
+                    check_routes(pool, headers, ui_root)
 
             if reuse:
                 with test(failures, "HTTPS response framing"):
@@ -801,6 +805,8 @@ def parse_args(argv):
                         help="wait up to 60 s for a pass via BLE or USB and check confirmation if recording")
     parser.add_argument("--https-routes", action="store_true",
                         help="verify the preview, analyzers, demo, cache validation and route errors")
+    parser.add_argument("--ui-root", action="store_true",
+                        help="run HTTPS routes expecting the SPA at both / and /ui/ instead of the demo")
     parser.add_argument("--https-reuse", action="store_true",
                         help="verify HTTPS reuse, authentication and recovery from stalled clients")
     parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
@@ -821,6 +827,8 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.ui_root:
+        args.https_routes = True
     if args.serial_only and args.https_routes:
         parser.error("--https-routes requires HTTPS")
     if args.serial_only and args.https_reuse:
@@ -849,7 +857,8 @@ def main():
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
             with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface,
-                                                  reuse=args.https_reuse, routes=args.https_routes) as get:
+                                                  reuse=args.https_reuse, routes=args.https_routes,
+                                                  ui_root=args.ui_root) as get:
                 if get:
                     time.sleep(3)  # Drain the GPS startup backlog before sampling.
                     with test(failures, "HTTPS diagnostics"):

@@ -654,6 +654,15 @@ static const char *sdCardTypeName() {
 static String appVersion(const esp_partition_t *partition);
 static String wifiModeAsString();
 static String wifiSatusAsString();
+static String chipId() {
+  // Preserve the byte order and formatting used by /about.
+  const uint64_t mac = ESP.getEfuseMac();
+  String id = String(uint32_t(mac), HEX) + String(uint32_t(mac >> 32), HEX);
+  id.toUpperCase();
+  return id;
+}
+
+static void certificateDetails(JsonObject info);
 #include "configApi.inc"
 
 // Keep legacy bookmarks safe to open. Only a submitted form may change state.
@@ -1214,23 +1223,15 @@ static const char *certificateStatus(const mbedtls_x509_crt &cert) {
   return "Unknown";
 }
 
-static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) {
-  res->print("<h3>HTTPS certificate</h3>");
-  if (!der || !length) {
-    res->print("No certificate loaded.");
+static void certificateDetails(JsonObject info) {
+  if (!nativeCertLength) {
+    info["Status"] = "No certificate loaded";
     return;
   }
-
-  uint8_t digest[32];
-  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der, length, digest) == 0) {
-    res->print("<div style='overflow-wrap:anywhere'>");
-    res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
-    res->print("</div>");
-  }
-
+  info["Certificate SHA-256"] = activeFingerprint;
   mbedtls_x509_crt cert;
   mbedtls_x509_crt_init(&cert);
-  if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
+  if (mbedtls_x509_crt_parse_der_nocopy(&cert, nativeCert, nativeCertLength) == 0) {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
     const auto keyType = mbedtls_pk_get_key_type(&cert.pk);
     const bool isEc = PSA_KEY_TYPE_IS_ECC(keyType);
@@ -1239,18 +1240,25 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
     const bool isEc = mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY);
     const char *keyName = mbedtls_pk_get_name(&cert.pk);
 #endif
-    res->print(keyValue("Public key", String(keyName) + " " +
-                        String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
-    res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
-    res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
-    if (isEc) {
-      res->print(keyValue("Validity by device clock", certificateStatus(cert)));
-    }
+    info["Public key"] = String(keyName) + " " + String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits";
+    info["Valid from"] = certificateTime(cert.valid_from);
+    info["Valid until"] = certificateTime(cert.valid_to);
+    if (isEc) info["Validity by device clock"] = certificateStatus(cert);
   } else {
-    res->print("Certificate details unavailable.<br />");
+    info["Status"] = "Certificate details unavailable";
   }
   mbedtls_x509_crt_free(&cert);
-  res->print("<a href='/cert'>Download certificate</a>");
+}
+
+static void printCertificateInfo(Print *res) {
+  JsonDocument info;
+  certificateDetails(info.to<JsonObject>());
+  res->print("<h3>HTTPS certificate</h3><div style='overflow-wrap:anywhere'>");
+  for (JsonPair entry : info.as<JsonObject>()) {
+    res->print(keyValue(entry.key().c_str(), entry.value().as<String>()));
+  }
+  res->print("</div>");
+  if (nativeCertLength) res->print("<a href='/cert'>Download certificate</a>");
 }
 
 static void handleAbout(Request *req, Response *res) {
@@ -1279,9 +1287,7 @@ static void handleAbout(Request *req, Response *res) {
   res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internalHeap))));
   res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internalHeap))));
   res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
-  String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
-  chipId.toUpperCase();
-  res->print(keyValue("Chip id", chipId));
+  res->print(keyValue("Chip id", chipId()));
   res->print(keyValue("FlashApp Version", Firmware::getFlashAppVersion()));
   res->print(keyValue("IDF Version", esp_get_idf_version()));
   res->print(keyValue("Arduino Version", ESP_ARDUINO_VERSION_MAJOR + String(".") +
@@ -1436,7 +1442,7 @@ static void handleAbout(Request *req, Response *res) {
 
   res->print(page);
   page.clear();
-  printCertificateInfo(res, nativeCert, nativeCertLength);
+  printCertificateInfo(res);
   res->print(footer);
 }
 
