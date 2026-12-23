@@ -141,14 +141,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(version="0.9.0"))
         if key == "wifi/scan":
             return self.send(dict(networks=[dict(ssid="Demo", rssi=-46), dict(ssid="Workshop", rssi=-68)]))
+        display = dict(variant="OBS Classic", panel="SSD1306 · I²C", displayAck=True,
+                       i2cError=0, i2cClock=400, i2cTimeout=50)
         if key == "selftest":
-            return self.send({"Left raw": 81, "Right raw": 101, "buttonChanged": 10, "buttonDown": False,
+            return self.send({**display, "Left raw": 81, "Right raw": 101, "buttonChanged": 10, "buttonDown": False,
                               "messages": int(time.monotonic()), "fix": scenario != "no-fix",
                               "sd": scenario != "no-sd", "voltage": 4.1})
         if key == "sensors":
             return self.send({"Left (cm)": 82, "Right (cm)": 101, "Left raw": 81, "Right raw": 101})
         if key == "device":
-            return self.send({"Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
+            if data.get("details") == "1":
+                return self.send({"hardware": {"Chip": "ESP32"}, "partitions": {"running": "app"},
+                                  "connection": {"SSID": "Workshop"}, "HTTP": {"protocol": "HTTPS"}})
+            return self.send({**display, "Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
             return self.send(dict(Receiver="M8", Baud=115200, Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",

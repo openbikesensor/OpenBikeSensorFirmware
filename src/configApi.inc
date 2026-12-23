@@ -57,10 +57,26 @@ void sensors(Request *, Response *res) {
   reply(res, d);
 }
 
+// Never probe the bus while polling. Pro 2.1 uses GPIO21 for a sensor.
+void displayValues(JsonDocument &d) {
+  const auto variant = obsVariant();
+  d["variant"] = obsVariantName();
+  if (variant == ObsVariant::Pro21) {
+    d["panel"] = "ST7567 · SPI";
+    return;
+  }
+  d["panel"] = "SSD1306 · I²C";
+  if (variant == ObsVariant::Classic) d["displayAck"] = obsDisplay->startupAck();
+  d["i2cError"] = Wire.getWriteError();
+  d["i2cClock"] = Wire.getClock() / 1000;
+  d["i2cTimeout"] = Wire.getTimeOut();
+}
+
 // Observe the server loop without consuming button events or writing to the card.
 void selfTest(Request *, Response *res) {
   JsonDocument d;
   sensorValues(d);
+  displayValues(d);
   d["buttonChanged"] = button.lastChangeMillis();
   d["buttonDown"] = button.getState() == HIGH;
   d["messages"] = gps.getValidMessageCount();
@@ -99,9 +115,87 @@ void scan(Request *, Response *res) {
   reply(res, d);
 }
 
-void diagnostics(Request *, Response *res) {
+// Requested explicitly. Keep local network details out of the support report.
+void technicalDetails(Request *req, Response *res) {
+  JsonDocument d;
+  auto system = d["hardware"].to<JsonObject>();
+  system["Chip"] = ESP.getChipModel();
+  system["Revision"] = ESP.getChipRevision();
+  system["CPU (MHz)"] = ESP.getCpuFreqMHz();
+  system["cores"] = ESP.getChipCores();
+  system["Flash (KiB)"] = ESP.getFlashChipSize() / 1024;
+  system["Heap (B)"] = ESP.getHeapSize();
+  system["SPIFFS (B)"] = SPIFFS.totalBytes();
+  system["SPIFFS used (B)"] = SPIFFS.usedBytes();
+  system["Card (MiB)"] = SD.cardSize() >> 20;
+  system["SD"] = sdCardTypeName();
+  system["Arduino"] = ESP_ARDUINO_VERSION_MAJOR + String(".") +
+                      ESP_ARDUINO_VERSION_MINOR + String(".") + ESP_ARDUINO_VERSION_PATCH;
+  if (TimeUtils::systemTimeIsSet()) system["clock"] = TimeUtils::dateTimeToString();
+  auto partitions = d["partitions"].to<JsonObject>();
+  const auto *running = esp_ota_get_running_partition();
+  if (running) partitions["running"] = running->label;
+  for (auto type : {ESP_PARTITION_SUBTYPE_APP_OTA_0, ESP_PARTITION_SUBTYPE_APP_OTA_1}) {
+    const auto *part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, type, nullptr);
+    if (!part) continue;
+    partitions[String(part->label) + " (KiB)"] = part->size / 1024;
+    partitions[part->label] = appVersion(part);
+  }
+  if (!isObsPro()) {
+    auto sensors = d["sensors"].to<JsonObject>();
+    for (auto id : {LEFT_SENSOR_ID, RIGHT_SENSOR_ID}) {
+      String side = id == LEFT_SENSOR_ID ? "Left" : "Right";
+      const auto minimum = sensorManager->getMinDurationUs(id);
+      if (minimum != UINT32_MAX) sensors[side + " min (µs)"] = minimum;
+      sensors[side + " max (µs)"] = sensorManager->getMaxDurationUs(id);
+      sensors[side + " delay (µs)"] = sensorManager->getLastDelayTillStartUs(id);
+    }
+  }
+  auto receiver = d["gps"].to<JsonObject>();
+  auto fix = gps.getCurrentGpsRecord();
+  receiver["Fix flags"] = "0x" + String(fix.getFixStatusFlags(), HEX);
+  receiver["ALP (B)"] = gps.getNumberOfAlpBytesSent();
+  if (gps.is_neo6()) receiver["gpsBackup"] = gps.getStartupBackupSummary();
+  auto net = d["connection"].to<JsonObject>();
+  net["modeWifi"] = wifiModeAsString();
+  net["channel"] = WiFi.channel();
+  if (WiFi.getMode() & WIFI_MODE_AP) {
+    net["AP Hostname"] = WiFi.softAPgetHostname();
+    net["AP SSID"] = WiFi.softAPSSID();
+    net["AP IP"] = WiFi.softAPIP().toString();
+    net["AP MAC"] = WiFi.softAPmacAddress();
+    net["clients"] = WiFi.softAPgetStationNum();
+  }
+  if (WiFi.getMode() & WIFI_MODE_STA) {
+    net["Hostname"] = WiFiClass::getHostname();
+    net["AutoReconnect"] = WiFi.getAutoReconnect() != 0;
+    net["SSID"] = WiFi.SSID();
+    net["Status"] = wifiSatusAsString();
+    net["RSSI (dBm)"] = WiFi.RSSI();
+    net["MAC"] = WiFi.macAddress();
+    net["BSSID"] = WiFi.BSSIDstr();
+    net["Gateway"] = WiFi.gatewayIP().toString();
+    net["subnet"] = WiFi.subnetMask().toString();
+    net["DNS"] = WiFi.dnsIP().toString();
+  }
+  auto http = d["HTTP"].to<JsonObject>();
+  http["Language"] = req->header("Accept-Language");
+  http["Host"] = req->header("host");
+  http["Client IP"] = req->clientIp().toString();
+  http["User-Agent"] = req->header("user-agent");
+  http["protocol"] = req->isOnListener(secureServer) ? "HTTPS" : "HTTP";
+  if (req->isOnListener(secureServer)) {
+    http["listenerHeap"] = listenerFreeBytes;
+    http["tlsHeap"] = tlsFreeBytes;
+  }
+  reply(res, d);
+}
+
+void diagnostics(Request *req, Response *res) {
+  if (req->query("details", "") == "1") return technicalDetails(req, res);
   JsonDocument d;
   d["Flash App"] = Firmware::getFlashAppVersion();
+  displayValues(d);
   d["ESP-IDF"] = esp_get_idf_version();
   d["Uptime (s)"] = millis() / 1000;
   if (voltageMeter) d["Battery (V)"] = voltageMeter->read();
@@ -143,6 +237,7 @@ void receiver(Request *req, Response *res) {
   d["Antenna gain"] = gps.getLastAntennaGain();
   d["Jamming"] = gps.getLastJamInd();
   if (fix.hasValidFix()) {
+    d["altitude"] = fix.getAltitudeMetersString();
     d["lat"] = fix.getLatitude();
     d["lon"] = fix.getLongitude();
   }

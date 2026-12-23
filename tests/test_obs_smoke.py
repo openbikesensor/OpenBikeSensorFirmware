@@ -67,6 +67,8 @@ class HttpsTests(unittest.TestCase):
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample"},
+            "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI"},
+            "device?details=1": {"partitions": {"running": "app"}, "HTTP": {"protocol": "HTTPS"}},
             "tracks": {"files": [{"name": ".hidden.obsdata.csv", "size": 1, "dir": False}], "more": False},
             "tracks/counts": {"/": 0, "/uploaded": 2, "/trash": 0},
             "files": {"files": [{"name": "folder.obsdata.csv", "size": 0, "dir": True},
@@ -85,7 +87,11 @@ class HttpsTests(unittest.TestCase):
         pool.request.side_effect = request
         exercise(pool, {}, 2, False)
         self.assertEqual(sleep.call_count, 2)
-        self.assertEqual(pool.request.call_count, 15)
+        self.assertEqual(pool.request.call_count, 17)
+        data["selftest"]["i2cClock"] = 400
+        with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
+            exercise(pool, {}, 1, False)
+        del data["selftest"]["i2cClock"]
         data["tracks"]["files"][0]["size"] = 2
         with self.assertRaisesRegex(ValueError, "listings disagree"):
             exercise(pool, {}, 1, False)

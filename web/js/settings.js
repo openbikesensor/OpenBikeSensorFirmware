@@ -9,6 +9,19 @@ const sections = [
   "backup",
   "security",
 ];
+// One active editor per page. Saving or cancelling rebuilds the list and its indices.
+function markEdited(form) {
+  if (!form.isConnected || form.inert) return;
+  dirty = true;
+  if (form.classList.contains("editing")) return;
+  const siblings = view.querySelectorAll("form");
+  if (siblings.length < 2) return;
+  form.classList.add("editing");
+  for (const other of siblings) {
+    if (other !== form) other.inert = true;
+  }
+  form.querySelector(".form-buttons").before(hint("finishEdit"));
+}
 function settingsForm(section, ...items) {
   const form = el("form", {}, ...items);
   const save = el("button", { type: "submit", className: "primary" }, t("save"));
@@ -18,23 +31,24 @@ function settingsForm(section, ...items) {
       button("cancel", () => navigate(true)),
     ),
   );
-  form.oninput = () => {
-    dirty = true;
-  };
+  form.lastChild.classList.add("form-buttons");
+  form.oninput = () => markEdited(form);
   form.onsubmit = async (e) => {
     e.preventDefault();
-    save.disabled = true;
+    if (form.inert) return;
+    form.inert = true;
     const data = Object.fromEntries(new FormData(form));
     try {
       if (form.prepare) form.prepare(data);
       await api("settings/" + section, data);
+      if (!form.isConnected) return;
       dirty = false;
       await navigate(true);
       notice(t("saved"));
     } catch (error) {
       report(error);
     } finally {
-      save.disabled = false;
+      form.inert = false;
     }
   };
   return form;
@@ -399,7 +413,7 @@ function zoneMap(f, readonly = false) {
           180) /
         Math.PI
       ).toFixed(6);
-      dirty = true;
+      markEdited(f);
       draw();
     };
   const zoomBy = (n) => {
@@ -434,8 +448,11 @@ function privacySettings(s) {
   f.prepare = (data) => {
     data.bits = +data.mode | (data.override ? 8 : 0);
   };
-  view.append(f);
-  [...s.zones, {}].forEach((z, i) => {
+  const zones = stack();
+  const setup = stack(f);
+  view.append(columns(setup, s.zones.length ? zones : null));
+  for (let i = s.zones.length; i >= 0; --i) {
+    const z = s.zones[i] || {};
     const area = indexed(
       "zone",
       i,
@@ -448,23 +465,25 @@ function privacySettings(s) {
     area.insertBefore(
       row(
         button("current", async () => {
-          const g = await api("gps");
+          const g = await api("gps?log=0");
+          if (!area.isConnected || area.inert) return;
           if (!g.Fix) throw Error("noFix");
           area.elements.lat.value = g.lat;
           area.elements.lon.value = g.lon;
-          dirty = true;
+          markEdited(area);
         }),
         button("tiles", (open) => {
           if (allowTiles()) {
-            area.append(zoneMap(area));
+            area.querySelector(".form-buttons").before(zoneMap(area));
             open.hidden = true;
           }
         }),
       ),
       area.lastChild,
     );
-    view.append(area);
-  });
+    if (i === s.zones.length) setup.append(area);
+    else zones.prepend(area);
+  }
 }
 function fileUpload(key, path, accept, after) {
   const fieldNode = field(key, "", "file", { accept }),
@@ -519,16 +538,20 @@ function backupSettings() {
     ),
   );
   view.append(
-    card(
-      hint("secretBackup"),
-      link("download", "/settings/backup.json"),
-      fileUpload("restore", "/api/v1/settings/restore", ".json", async () => {
-        await navigate(true);
-        notice(t("restored"));
-      }),
+    columns(
+      stack(
+        card(
+          hint("secretBackup"),
+          link("download", "/settings/backup.json"),
+          fileUpload("restore", "/api/v1/settings/restore", ".json", async () => {
+            await navigate(true);
+            notice(t("restored"));
+          }),
+        ),
+        rebootButton(),
+      ),
+      reset,
     ),
-    rebootButton(),
-    reset,
   );
 }
 async function settings(section, signal) {
@@ -542,8 +565,8 @@ async function settings(section, signal) {
         "portal",
         field("url", s.url, "url", { required: true }),
         field("token", "", "password", { autocomplete: "new-password" }),
-        hint(s.tokenSet ? "keep" : "setup"),
-        check("clear"),
+        hint(s.tokenSet ? "keepToken" : "setup"),
+        s.tokenSet ? check("clear") : null,
       );
       view.append(
         form,
@@ -569,25 +592,30 @@ async function settings(section, signal) {
       );
       break;
     }
-    case "wifi":
-      view.append(hint("wifiWarning"), hint(s.ssid ? s.ssid + " · " + s.rssi + " dBm" : "—"));
-      [...s.wifi, {}].forEach((w, i) =>
-        view.append(
-          indexed(
-            "wifi",
-            i,
-            i < s.wifi.length,
-            title(w.ssid || "addNetwork"),
-            field("ssid", w.ssid, "text", { maxLength: 32, required: true }),
-            field("password", "", "password", { autocomplete: "new-password" }),
-            hint("keep"),
-            check("clear"),
-            check("trusted", w.trusted),
-          ),
-        ),
+    case "wifi": {
+      const network = (w, i) => {
+        const existing = i < s.wifi.length;
+        return indexed(
+          "wifi",
+          i,
+          existing,
+          title(w.ssid || "addNetwork"),
+          field("ssid", w.ssid, "text", { maxLength: 32, required: true }),
+          field("password", "", "password", { autocomplete: "new-password" }),
+          existing ? hint("keep") : null,
+          existing ? check("clear") : null,
+          check("trusted", w.trusted),
+        );
+      };
+      const add = network({}, s.wifi.length);
+      wifiScan(add, signal);
+      view.append(
+        hint("wifiWarning"),
+        hint(s.ssid ? s.ssid + " · " + s.rssi + " dBm" : "—"),
+        columns(add, s.wifi.length ? stack(...s.wifi.map(network)) : null),
       );
-      wifiScan(view.querySelector("form:last-of-type"), signal);
       break;
+    }
     case "bike":
       view.append(bikeSettings(s, signal));
       break;
@@ -651,7 +679,7 @@ function wifiScan(form, signal) {
         form.elements.ssid.value = select.value;
         form.elements.password.value = "";
         form.elements.trusted.checked = false;
-        dirty = true;
+        markEdited(form);
         form.elements.password.focus();
       };
       results.replaceChildren(networks.length ? select : hint("noNetworks"));

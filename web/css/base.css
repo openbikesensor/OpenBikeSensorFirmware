@@ -305,6 +305,21 @@ canvas {
   padding: 0.6rem;
   white-space: pre-wrap;
 }
+.columns {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+form.editing {
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+form[inert] {
+  opacity: 0.6;
+}
+form .row .danger {
+  margin-inline-start: auto;
+}
 .grid,
 .split {
   display: grid;
@@ -458,6 +473,7 @@ dd {
 }
 @media (max-width: 440px) {
   .folders .button {
+    flex: 1 0 auto;
     flex-direction: column;
     gap: 0.1rem;
     font-size: 0.875rem;

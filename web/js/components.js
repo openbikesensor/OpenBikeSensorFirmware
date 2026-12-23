@@ -29,6 +29,7 @@ function el(tag, props = {}, ...items) {
   return node;
 }
 const stack = (...items) => el("div", { className: "stack" }, ...items);
+const columns = (...items) => el("div", { className: "columns" }, ...items);
 const row = (...items) => el("div", { className: "row" }, ...items);
 const card = (...items) => el("section", {}, ...items);
 const title = (key) => el("h2", {}, t(key));

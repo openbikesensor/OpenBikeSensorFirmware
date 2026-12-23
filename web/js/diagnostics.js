@@ -60,6 +60,31 @@ function handlebar(s, signal) {
   });
   return stack(title("liveSensors"), graphic, hint("sensorHelp"), hint("offsetHelp"));
 }
+function displayFacts(info) {
+  return pick(info, ["variant", "panel", "displayAck", "i2cClock", "i2cTimeout", "i2cError"]);
+}
+function advancedDetails(signal) {
+  const box = details("technical", hint("localDetails"));
+  const body = box.lastChild;
+  async function load() {
+    body.replaceChildren(hint("localDetails"));
+    try {
+      const data = await api("device?details=1");
+      if (signal.aborted) return;
+      body.replaceChildren(
+        ...Object.entries(data).map(([key, values]) => stack(title(key), facts(values))),
+      );
+    } catch (error) {
+      if (!signal.aborted) body.replaceChildren(hint(error.message), button("retry", load));
+    }
+  }
+  box.ontoggle = () => {
+    if (!box.open || signal.aborted) return;
+    box.ontoggle = null;
+    load();
+  };
+  return box;
+}
 async function diagnostics(signal) {
   const info = await api("device"),
     gps = await api("gps?log=0");
@@ -80,6 +105,7 @@ async function diagnostics(signal) {
       "SD (MiB)",
       "SD used (MiB)",
     ]),
+    display: displayFacts(info),
     sensors: {
       ...sensorFacts(info),
       ...pick(info, ["Left errors", "Right errors"]),
@@ -121,7 +147,6 @@ async function diagnostics(signal) {
         },
         "primary",
       ),
-      link("legacyDetails", "/about"),
     ),
     preview,
     el(
@@ -130,14 +155,21 @@ async function diagnostics(signal) {
       ...Object.entries(groups).map(([k, g]) => card(title(k), facts(g))),
     ),
     details("connection", facts(pick(info, ["IP", "Fingerprint"]))),
+    advancedDetails(signal),
+    row(link("legacyDetails", "/about")),
   );
 }
 function selfTest(signal) {
-  const values = card();
+  const values = card(),
+    screen = card();
   const checks = ["checkLeft", "checkRight", "checkDisplay"].map((key) => check(key));
   const tests = card(title("handsOn"), hint("checkGuide"), ...checks);
   const retry = button("retry", () => navigate(true));
-  view.append(hint("checkIntro"), el("div", { className: "grid" }, values, tests), retry);
+  view.append(
+    hint("checkIntro"),
+    el("div", { className: "grid" }, values, screen, tests),
+    row(retry),
+  );
   let initial,
     released = false;
   live(signal, async () => {
@@ -145,6 +177,13 @@ function selfTest(signal) {
     if (signal.aborted) return;
     initial ??= data;
     if (!data.buttonDown && data.buttonChanged !== initial.buttonChanged) released = true;
+    const warning = data.displayAck === false || data.i2cError > 0;
+    screen.replaceChildren(
+      title("display"),
+      facts(displayFacts(data)),
+      hint(warning ? "checkWiring" : "checkScreen"),
+    );
+    screen.lastChild.className = warning ? "danger" : "";
     const readings = sensorFacts(data);
     const received = data.messages > initial.messages;
     values.replaceChildren(
@@ -322,17 +361,21 @@ async function gpsView(signal) {
     }
   }
   view.append(
-    summary,
-    card(title("position"), position, showMap, map),
-    row(link("serial", "#serial"), requestStatistics(messages)),
-    messages,
-    card(
-      title("recovery"),
-      hint("acquire"),
-      ...["restart", "cold", "factory"].map((kind) =>
-        stack(
-          button(kind, () => recover(kind), kind === "factory" ? "danger" : ""),
-          hint(kind + "Warning"),
+    columns(
+      stack(
+        summary,
+        card(title("position"), position, showMap, map),
+        row(link("serial", "#serial"), requestStatistics(messages)),
+        messages,
+      ),
+      card(
+        title("recovery"),
+        hint("acquire"),
+        ...["restart", "cold", "factory"].map((kind) =>
+          stack(
+            button(kind, () => recover(kind), kind === "factory" ? "danger" : ""),
+            hint(kind + "Warning"),
+          ),
         ),
       ),
     ),
@@ -351,7 +394,7 @@ async function gpsView(signal) {
     fix = data.Fix ? data : null;
     showMap.hidden = !fix;
     if (!fix) map.replaceChildren();
-    position.replaceChildren(fix ? facts(pick(data, ["lat", "lon"])) : t("noFix"));
+    position.replaceChildren(fix ? facts(pick(data, ["lat", "lon", "altitude"])) : t("noFix"));
     if (messages.open && data.log !== lastLog) {
       lastLog = data.log || "";
       const entries = lastLog

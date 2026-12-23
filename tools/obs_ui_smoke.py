@@ -49,6 +49,22 @@ def exercise(pool, headers, rounds, scan):
     check(status["flash"] == update["flash"], "Inconsistent Flash App version")
     check("log" in api("gps"), "Missing GPS messages")
 
+    test = api("selftest")
+    spi = test["variant"] == "OBS Pro v2.1"
+    check(test["panel"] == ("ST7567 · SPI" if spi else "SSD1306 · I²C"), "Wrong display type")
+    fields = ("i2cClock", "i2cTimeout", "i2cError")
+    if spi:
+        check(not any(k in test for k in (*fields, "displayAck")), "I²C diagnostics on SPI display")
+    else:
+        check(all(type(test.get(k)) is int for k in fields), "Missing I²C diagnostics")
+    if status["hardware"] == "Classic":
+        check(type(test.get("displayAck")) is bool, "Missing OLED startup result")
+    details = api("device?details=1")
+    check(details["partitions"]["running"] and details["HTTP"]["protocol"] == "HTTPS",
+          "Missing partition or connection details")
+    check(("sensors" in details) == (status["hardware"] == "Classic"), "Wrong sensor timing data")
+    print("Display and technical diagnostics OK")
+
     def listing(endpoint):
         start = time.monotonic()
         entries = {}

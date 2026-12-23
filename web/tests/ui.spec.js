@@ -1,5 +1,11 @@
 const { test, expect } = require("@playwright/test");
 const AxeBuilder = require("@axe-core/playwright").default;
+async function checkAccessibility(page) {
+  const audit = await new AxeBuilder({ page }).analyze();
+  expect(
+    audit.violations.filter((v) => ["serious", "critical"].includes(v.impact)).map((v) => v.id),
+  ).toEqual([]);
+}
 test.beforeEach(async ({ page }, testInfo) => {
   page.on("pageerror", (error) => {
     throw error;
@@ -27,10 +33,7 @@ test("four requests, offline actions and responsive layouts", async ({ page }) =
       width,
     );
   }
-  const audit = await new AxeBuilder({ page }).analyze();
-  expect(
-    audit.violations.filter((v) => ["serious", "critical"].includes(v.impact)).map((v) => v.id),
-  ).toEqual([]);
+  await checkAccessibility(page);
   await page.getByText("Select all").click();
   const saved = page.waitForEvent("download");
   await page.getByText("Download").click();
@@ -41,6 +44,7 @@ test("ride analysis uses recorded echoes", async ({ page }) => {
   await page.getByText("Analyze").first().click();
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("#workspace")).toBeVisible();
+  await checkAccessibility(page);
   await page.getByText("Expand analyzer").click();
   await expect(frame.locator("#selection")).toBeHidden();
   await frame.getByText("Timeline and playback").click();
@@ -256,7 +260,10 @@ test("a new privacy zone can start with the map or the OBS position", async ({ p
   });
   page.on("dialog", (d) => d.accept());
   await page.goto("/ui/#privacy");
-  const form = page.locator("form").last();
+  const form = page
+    .locator("form")
+    .filter({ has: page.locator('[name="lat"]') })
+    .first();
   await expect(form.getByLabel("Latitude")).toHaveValue("");
   expect(tiles).toBe(0);
   await form.getByText("Choose on map").click();
@@ -289,7 +296,7 @@ test("scan selection, settings parent and live readings", async ({ page }) => {
   const names = page.getByRole("combobox");
   await expect(names).toBeVisible();
   await names.selectOption("Workshop");
-  const form = page.locator("form").last();
+  const form = page.locator("form").first();
   await expect(form.locator("[name=ssid]")).toHaveValue("Workshop");
   await expect(form.locator("[name=trusted]")).not.toBeChecked();
   page.once("dialog", (d) => d.accept());
@@ -626,6 +633,7 @@ test("live GPS frames cross batches and stop cleanly", async ({ page }) => {
   expect((await poll).method()).toBe("POST");
   await expect(page.frameLocator("iframe").locator("header")).toBeHidden();
   await expect(page.frameLocator("iframe").locator("#log")).toContainText("GLL");
+  await checkAccessibility(page);
   await page.getByText("Stop", { exact: true }).click();
   await expect(page.getByText("Download", { exact: true })).toBeVisible();
 });
@@ -752,7 +760,9 @@ test("Pro release picker distinguishes unified, split and Classic-only firmware"
   page,
 }) => {
   await page.route("**/api/v1/status", (r) =>
-    r.fulfill({ json: { hardware: "Pro", firmware: "v0.24-dev", flash: "v0.4.135" } }),
+    r.fulfill({
+      json: { hardware: "Pro", firmware: "v0.24-dev", flash: "v0.4.135" },
+    }),
   );
   await page.route("**/api/v1/update/status", (r) =>
     r.fulfill({ json: { firmware: "v0.24-dev", flash: "v0.4.135" } }),
@@ -760,7 +770,10 @@ test("Pro release picker distinguishes unified, split and Classic-only firmware"
   const root = "https://github.com/openbikesensor/OpenBikeSensorFirmware/releases/download/";
   const release = (tag_name, names) => ({
     tag_name,
-    assets: names.map((name) => ({ name, browser_download_url: root + tag_name + "/" + name })),
+    assets: names.map((name) => ({
+      name,
+      browser_download_url: root + tag_name + "/" + name,
+    })),
   });
   await page.route("https://api.github.com/**", (r) =>
     r.fulfill({
@@ -934,7 +947,10 @@ test("open GPS capture stops when hidden and does not restart", async ({ page })
   await expect(page.getByText(/Dropped bytes/)).toBeVisible();
   const stopped = page.waitForRequest("**/api/v1/gps/capture/stop");
   await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    Object.defineProperty(document, "hidden", {
+      value: true,
+      configurable: true,
+    });
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await stopped;
@@ -945,4 +961,80 @@ test("open GPS capture stops when hidden and does not restart", async ({ page })
   await expect(page.getByText("Download", { exact: true })).toBeVisible();
   await expect(page.locator("#view")).not.toContainText("null");
   expect(starts).toBe(1);
+});
+
+test("one Wi-Fi or privacy editor at a time protects unsaved input", async ({ page }) => {
+  for (const [key, name, value] of [
+    ["wifi", "ssid", "New network"],
+    ["privacy", "radius", "666"],
+  ]) {
+    await page.goto("/ui/#" + key);
+    const input = page.locator("form [name=" + name + "]").first();
+    await input.fill(value);
+    const others = page.locator("form:not(.editing)");
+    await expect(others.first()).toHaveAttribute("inert", "");
+    await expect(input).toHaveValue(value);
+    await page.locator("form.editing").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.locator("form[inert]")).toHaveCount(0);
+    await expect(input).not.toHaveValue(value);
+    const existing = page.locator("form").last();
+    const control = key === "wifi" ? "trusted" : "radius";
+    if (key === "wifi") await existing.locator("[name=trusted]").check();
+    else await existing.locator("[name=radius]").fill("501");
+    await expect(page.locator("form").first()).toHaveAttribute("inert", "");
+    const endpoint = "**/api/v1/settings/" + (key === "wifi" ? "wifi" : "zone");
+    await page.route(endpoint, (r) => r.fulfill({ json: { ok: true } }));
+    const sent = page.waitForRequest(endpoint);
+    await existing.getByRole("button", { name: "Save", exact: true }).click();
+    const fields = new URLSearchParams((await sent).postData());
+    expect(fields.get("index")).toBe("0");
+    expect(fields.get(control)).toBe(key === "wifi" ? "on" : "501");
+    await expect(page.locator("#notice")).toHaveText("Saved");
+    await expect(page.locator("form[inert]")).toHaveCount(0);
+  }
+});
+test("display diagnostics distinguish Classic startup failure from Pro SPI", async ({ page }) => {
+  await page.route("**/api/v1/selftest", (r) =>
+    r.fulfill({
+      json: {
+        panel: "SSD1306 · I²C",
+        displayAck: false,
+        i2cError: 0,
+        i2cTimeout: 50,
+        i2cClock: 400,
+      },
+    }),
+  );
+  await page.goto("/ui/#selftest");
+  await expect(page.getByText("I²C clock (kHz)")).toBeVisible();
+  await expect(page.getByText("400", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Check display wiring/)).toBeVisible();
+  await page.route("**/api/v1/selftest", (r) => r.fulfill({ json: { panel: "ST7567 · SPI" } }));
+  await page.reload();
+  await expect(page.getByText("ST7567 · SPI")).toBeVisible();
+  await expect(page.getByText(/I²C|Check display wiring/)).toHaveCount(0);
+});
+test("expanded device data loads once and stays outside the support report", async ({ page }) => {
+  let reads = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/device?details=1")) reads++;
+  });
+  await page.goto("/ui/#device");
+  const open = page.getByText("Technical details", { exact: true });
+  await expect(open).toBeVisible();
+  expect(reads).toBe(0);
+  await open.click();
+  await expect(page.getByText("Workshop", { exact: true })).toBeVisible();
+  await open.click();
+  await open.click();
+  expect(reads).toBe(1);
+  expect(await page.locator("textarea").inputValue()).not.toContain("Workshop");
+});
+test("Bluetooth has one navigation parent per entry point", async ({ page }) => {
+  for (const key of ["settings", "more"]) {
+    await page.goto("/ui/#" + key);
+    await page.locator('#view a[href^="#bluetooth"]').click();
+    await expect(page.locator(".parent-link")).toHaveAttribute("href", "#" + key);
+    await expect(page.locator("nav [aria-current]")).toHaveCount(1);
+  }
 });

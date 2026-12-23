@@ -134,7 +134,8 @@ function menuIcon(key) {
 }
 function menu(key) {
   const tiles = menus[key].map((k) => {
-    const a = link(k, "#" + k, "tile");
+    const origin = k === "bluetooth" && key === "settings" ? "/settings" : "";
+    const a = link(k, "#" + k + origin, "tile");
     a.prepend(menuIcon(k));
     return a;
   });
@@ -160,6 +161,7 @@ function parentLink(page, arg, source) {
   const back = $(".parent-link");
   back.hidden = true;
   let key = sections.includes(page) ? "settings" : menus.more.includes(page) ? "more" : null;
+  if (page === "bluetooth" && arg !== "settings") key = "more";
   let dir = "/";
   if (page === "track" || (page === "sd" && arg && arg !== "%2F")) {
     const path = decodeURIComponent(arg || "/");
@@ -186,14 +188,15 @@ async function navigate(force = false) {
   document.documentElement.lang = lang;
   $("#language").textContent = lang === "en" ? "DE" : "EN";
   nav.replaceChildren();
+  const active =
+    page === "track"
+      ? "tracks"
+      : sections.includes(page) && (page !== "bluetooth" || arg === "settings")
+        ? "settings"
+        : page;
   for (const k of ["tracks", "update", "settings", "more", ...menus.more]) {
     const a = link(k, "#" + k, menus.more.includes(k) ? "desktop" : "");
-    if (
-      k === page ||
-      (k === "tracks" && page === "track") ||
-      (k === "settings" && sections.includes(page))
-    )
-      a.setAttribute("aria-current", "page");
+    if (k === active) a.setAttribute("aria-current", "page");
     const icon = menuIcon(k);
     if (k === "update" || k === "tracks")
       icon.append(

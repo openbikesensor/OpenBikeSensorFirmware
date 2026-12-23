@@ -7,7 +7,12 @@
 class GpsCapture {
   static constexpr size_t capacity = 8192;
   std::unique_ptr<uint8_t[]> bytes;
-  uint32_t duration = 0, started = 0, lastRead = 0, head = 0, tail = 0, lost = 0;
+  uint32_t duration = 0;
+  uint32_t started = 0;
+  uint32_t lastRead = 0;
+  uint32_t head = 0;
+  uint32_t tail = 0;
+  uint32_t lost = 0;
 public:
   bool start(unsigned seconds = 60) {
     // Zero disables the duration limit, never the idle or low-memory stop.
@@ -16,8 +21,11 @@ public:
     stop();
     if (ESP.getFreeHeap() < capacity + 24576) return false;
     bytes.reset(new (std::nothrow) uint8_t[capacity]);
-    started = lastRead = millis();
-    head = tail = lost = 0;
+    started = millis();
+    lastRead = started;
+    head = 0;
+    tail = 0;
+    lost = 0;
     return bool(bytes);
   }
   void stop() { bytes.reset(); }

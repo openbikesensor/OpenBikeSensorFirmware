@@ -65,6 +65,7 @@ class DisplayDevice {
     String gridText[ 4 ][ 6 ];
     uint8_t mLastProgress = 255;
     uint8_t mCurrentLine = 0;
+    bool mStartupAck = false;
     bool mInverted = false;
     bool mFlipped = true;
     uint32_t mHighlightTill = 0;
@@ -73,6 +74,7 @@ class DisplayDevice {
   public:
     explicit DisplayDevice(ObsVariant variant);
 
+    bool startupAck() const { return mStartupAck; } // Classic only
     uint8_t currentLine() const;
     uint8_t newLine();
     uint8_t scrollUp();

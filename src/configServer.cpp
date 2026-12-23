@@ -642,6 +642,18 @@ struct Route {
   Body body = {Body::None, 0};
 };
 
+static const char *sdCardTypeName() {
+  switch (SD.cardType()) {
+    case CARD_NONE: return "NONE";
+    case CARD_MMC: return "MMC";
+    case CARD_SD: return "SD";
+    case CARD_SDHC: return "SDHC";
+    default: return "UNKNOWN";
+  }
+}
+static String appVersion(const esp_partition_t *partition);
+static String wifiModeAsString();
+static String wifiSatusAsString();
 #include "configApi.inc"
 
 // Keep legacy bookmarks safe to open. Only a submitted form may change state.
@@ -1345,16 +1357,7 @@ static void handleAbout(Request *req, Response *res) {
   page += "<h3>SD Card</h3>";
   page += keyValue("SD card size", ObsUtils::toScaledByteString(SD.cardSize()));
 
-  String sdCardType;
-  switch (SD.cardType()) {
-    case CARD_NONE: sdCardType = "NONE"; break;
-    case CARD_MMC:  sdCardType = "MMC"; break;
-    case CARD_SD:   sdCardType = "SD"; break;
-    case CARD_SDHC: sdCardType = "SDHC"; break;
-    default:        sdCardType = "UNKNOWN"; break;
-  }
-
-  page += keyValue("SD card type", sdCardType);
+  page += keyValue("SD card type", sdCardTypeName());
   page += keyValue("SD fs size", ObsUtils::toScaledByteString(SD.totalBytes()));
   page += keyValue("SD fs used", ObsUtils::toScaledByteString(SD.usedBytes()));
 

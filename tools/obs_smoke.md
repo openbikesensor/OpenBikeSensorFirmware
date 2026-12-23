@@ -112,7 +112,14 @@ python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 20 --
 python3 tools/obs_ui_smoke.py /dev/ttyUSB1 --expect 'OBS Pro v2.1' --rounds 20 --scan
 ```
 
-The test compares every gzip asset to the local package. Each round waits
+The test compares every gzip asset to the local package. It reads `selftest`
+and `device?details=1` once before the loop. It checks display type, partition
+and connection fields without printing addresses. Classic reports whether the
+OLED acknowledged address 0x3c during startup. The I²C values describe the
+bus, including the last write error. Pro v2.1 uses SPI and omits I²C readings.
+Check legibility on the physical display separately.
+
+Each round waits
 500 ms to force a new connection, then reads GPS, sensors, settings and device
 details sequentially. The first request includes the TLS handshake. Compare
 internal free bytes, the low-water mark and the largest available block over

@@ -100,7 +100,6 @@ CircularBuffer<DataSet*, 10> dataBuffer;
 
 FileWriter* writer;
 
-const uint8_t displayAddress = 0x3c;
 
 
 // Enable dev-mode. Allows to
@@ -312,10 +311,6 @@ static void setupHardware(ObsVariant variant) {
     digitalWrite(GPS_POWER_PIN, HIGH);
     Wire.begin();
     Wire.setClock(500000);
-    Wire.beginTransmission(displayAddress);
-    if (Wire.endTransmission() != 0) {
-      log_w("Display not found");
-    }
   }
   static DisplayDevice display(variant);
   obsDisplay = &display;

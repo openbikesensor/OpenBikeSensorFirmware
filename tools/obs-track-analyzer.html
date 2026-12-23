@@ -35,7 +35,7 @@ Run About > Self-tests after changes. See embedded requirements for scope.
   --ink:#203038;
   --muted:#60717a;
   --line:#dce4e6;
-  --accent:#00897b;
+  --accent:#006859;
   --accent2:#f06292;
   --left:#087eaf;
   --right:#c27d23;
@@ -48,6 +48,7 @@ Run About > Self-tests after changes. See embedded requirements for scope.
 
 @media(prefers-color-scheme:dark) {
   :root:not([data-theme=light]) {
+  --link:#7fe4d6;
   --bg:#11191c;
   --panel:#1b2529;
   --ink:#e0e9ec;
@@ -63,6 +64,7 @@ Run About > Self-tests after changes. See embedded requirements for scope.
 
 :root[data-theme=dark] {
   color-scheme:dark;
+  --link:#7fe4d6;
   --bg:#11191c;
   --panel:#1b2529;
   --ink:#e0e9ec;
@@ -107,7 +109,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible {
   outline:2px solid var(--accent2);
   outline-offset:2px}
 a {
-  color:var(--accent);
+  color:var(--link,var(--accent));
   overflow-wrap:anywhere}
 input[type=range] {
   accent-color:var(--accent);
@@ -514,8 +516,8 @@ footer {
 #linkBox input {width:100%;min-width:0;}
 #pendingFile {flex:1 1 100%;text-align:left;overflow-wrap:anywhere;}
 </style></head><body>
-<header><div class="brand"><div class="logo" aria-hidden="true">↔</div><div><h1>OBS Track Analyzer <small id="appVersion"></small></h1><small data-i="subtitle">Local ride & device analysis</small></div></div><div class="toolbar"><button id="openBtn" class="primary" data-i="open">Open CSV</button><button id="demoBtn" data-i="demo">Demo</button><button id="langBtn" aria-label="Language">DE</button><select id="theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="aboutBtn" data-i="about">About / Tests</button></div></header>
-<main class="wrap"><input id="file" aria-label="Track CSV" type="file" accept=".csv,text/csv,text/plain" hidden><input id="osmFile" aria-label="OpenStreetMap GeoJSON" type="file" accept=".json,.geojson" hidden>
+<header><div class="brand"><div class="logo" aria-hidden="true">↔</div><div><h1>OBS Track Analyzer <small id="appVersion"></small></h1><small data-i="subtitle">Local ride & device analysis</small></div></div><div class="toolbar"><button id="openBtn" class="primary" data-i="open">Open CSV</button><button id="demoBtn" data-i="demo">Demo</button><button id="langBtn" title="DE / EN">DE</button><select id="theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="aboutBtn" data-i="about">About / Tests</button></div></header>
+<main class="wrap" aria-label="OBS Track Analyzer"><input id="file" aria-label="Track CSV" type="file" accept=".csv,text/csv,text/plain" hidden><input id="osmFile" aria-label="OpenStreetMap GeoJSON" type="file" accept=".json,.geojson" hidden>
 <section id="drop" class="drop"><h2 data-i="dropTitle">Analyze an OpenBikeSensor recording</h2><p class="intro" data-i="dropIntro">Drop a .obsdata.csv here or choose a file. No data leaves this browser unless you explicitly enable an online map service.</p><button id="choose" data-i="choose">Choose file</button> <button id="analysisLink" hidden data-i="analysisLink">Analysis link</button> <div id="pendingFile" class="notice" hidden></div><span id="status" class="status" role="status" aria-live="polite"></span><div id="progress" class="progress" hidden><span></span></div></section>
 <section id="linkBox" class="panel" hidden></section><section id="about" hidden></section><div id="workspace" hidden>
 <section id="navigator" class="panel" style="margin:8px 0"></section><nav id="nav" class="nav" aria-label="Analysis views"></nav><section id="selection" class="selection"><div class="controls"><strong id="trackName"></strong><output id="cursorLabel"></output><button id="prev" title="Previous interval">‹</button><button id="play" title="Playback">▶</button><button id="next" title="Next interval">›</button><select id="playRate" aria-label="Playback speed"><option value="1">1×</option><option value="5" selected>5×</option><option value="20">20×</option></select><button id="zoomIn" data-i="zoomIn">Zoom in</button><button id="zoomOut" data-i="zoomOut">Zoom out</button><button id="resetRange" data-i="all">All</button><button id="eventRange" data-i="around">± 5 s</button><label><input id="privacy" type="checkbox" checked> <span data-i="privacy">Hide privacy positions</span></label></div><div class="slider"><output id="rangeLabel"></output><input id="cursor" type="range" min="0" max="0" value="0" aria-label="Recording cursor"></div><div class="controls"><label for="from" data-i="from">From (s)</label><input id="from" type="number" min="0" step="0.1" style="width:110px"><label for="to" data-i="to">To (s)</label><input id="to" type="number" min="0" step="0.1" style="width:110px"><button id="applyRange" data-i="apply">Apply</button><small data-i="selectionHint">Drag on timeline to select · click to inspect · range filters statistics</small></div></section>
@@ -967,11 +969,14 @@ function el(tag, txt, cls) { let n = document.createElement(tag); if (txt != nul
 function add(parent, ...nodes) { for (const n of nodes)
     parent.append(n); return parent; }
 function button(text, fn, cls) { let b = el('button', text, cls); b.onclick = fn; return b; }
-function select(options, value, fn, cls) { let s = el('select', null, cls); for (const [v, l] of options) {
-    let o = el('option', l);
-    o.value = v;
-    s.append(o);
-} s.value = value; s.onchange = () => fn(s.value); return s; }
+function select(name, options, value, fn, cls) {
+    const s = el('select', null, cls);
+    s.setAttribute('aria-label', name);
+    for (const [v, l] of options) s.append(new Option(l, v));
+    s.value = value;
+    s.onchange = () => fn(s.value);
+    return s;
+}
 function labelInput(label, input) { let l = el('label', label + ' '); l.append(input); return l; }
 function numInput(value, min, max, step, fn) { let n = el('input'); n.type = 'number'; n.value = F(value) ? value : ''; n.min = min; n.max = max; n.step = step; n.style.width = '90px'; n.onchange = () => { let x = P.number(n.value); if (F(x) && x >= min && x <= max)
     fn(x);
@@ -1058,8 +1063,10 @@ function computeDistance() { let a = state.data.rows, dist = new Float64Array(a.
     dist[i] = sum;
 } state.distance = dist; state.connected = valid; }
 function distanceAt(t, ri) { let a = state.data.rows; if (ri == null)
-    ri = nearestRow(t); let r = a[ri]; if (!r)
-    return NA; let next = a[ri + 1]; if (next && state.connected[ri + 1] && t >= r.t && t <= next.t)
+    ri = nearestRow(t);
+let r = a[ri]; if (!r)
+    return NA;
+let next = a[ri + 1]; if (next && state.connected[ri + 1] && t >= r.t && t <= next.t)
     return state.distance[ri] + (state.distance[ri + 1] - state.distance[ri]) * (t - r.t) / (next.t - r.t); return state.distance[ri]; }
 function register(id, en, de, unit, kind, source, options = {}) { registry.set(id, { id, en, de, unit, kind, source, ...options }); }
 function metricName(id) { let m = registry.get(id); return m ? tr(m.en, m.de) + (m.unit ? ' · ' + m.unit : '') : id; }
@@ -1088,7 +1095,8 @@ function buildRegistry() { registry = new Map(); seriesCache.clear(); for (const
     for (const [id, label, unit, type] of P.sensorDefs)
         register(side + '.' + id, side + ' ' + label, (side === 'left' ? 'Links ' : 'Rechts ') + label, unit, 'diag', d => d.values[side + '.' + id], { type }); for (const m of [...registry.values()])
     if (m.type === 'counter')
-        register(m.id + '.rate', m.en + ' rate', m.de + ' Rate', m.unit + '/s', 'rate', m.source, { base: m.id }); for (const k of state.data.unknown)
+        register(m.id + '.rate', m.en + ' rate', m.de + ' Rate', m.unit + '/s', 'rate', m.source, { base: m.id });
+for (const k of state.data.unknown)
     if (state.data.rows.some(r => F(P.number(r.extra[k]))))
         register('extra:' + k, k, k, '', 'row', r => P.number(r.extra[k])); }
 function eventRaw(e) { if (e.sample < 0)
@@ -1096,7 +1104,8 @@ function eventRaw(e) { if (e.sample < 0)
 function series(id) { if (seriesCache.has(id))
     return seriesCache.get(id); let m = registry.get(id), d = state.data; if (!m)
     return { t: [], v: [], row: [], total: 0 }; let size = m.kind === 'sample' ? d.samples.time.length : m.kind === 'event' ? d.events.length : m.kind === 'diag' || m.kind === 'rate' ? d.diagnostics.length : d.rows.length; let t = new Float64Array(size), v = new Float64Array(size), ri = new Uint32Array(size), n = 0; function put(x, y, i) { t[n] = x; v[n] = y; ri[n++] = i; } if (m.kind === 'row')
-    d.rows.forEach((r, i) => put(r.t, r.Invalid === 1 && !['Invalid', 'InsidePrivacyArea'].includes(id) ? NA : m.source(r, i), i)); if (m.kind === 'sample') {
+    d.rows.forEach((r, i) => put(r.t, r.Invalid === 1 && !['Invalid', 'InsidePrivacyArea'].includes(id) ? NA : m.source(r, i), i));
+if (m.kind === 'sample') {
     let s = d.samples;
     for (let i = 0; i < size; i++) {
         let r = d.rows[s.row[i]];
@@ -1154,7 +1163,8 @@ function legend(parent, items) { let l = el('div', null, 'legend'); for (const [
 function tooltip(c, message, x, y) { let p = c.parentElement, tip = p.querySelector('.tooltip'); if (!message) {
     tip?.remove();
     return;
-} if (!tip) {
+}
+if (!tip) {
     tip = el('div', null, 'tooltip');
     p.append(tip);
 } tip.textContent = message; tip.style.left = Math.max(0, Math.min(x + 10, c.clientWidth - tip.offsetWidth - 5)) + 'px'; tip.style.top = Math.max(0, Math.min(y + 10, c.clientHeight - tip.offsetHeight - 5)) + 'px'; }
@@ -1628,7 +1638,7 @@ function mapPanel(p, local = false) {
     }
     let ctrl = el('div', null, 'controls');
     let opts = [['track', tr('Track', 'Strecke')], ...Array.from(registry.keys(), id => [id, metricName(id)])];
-    add(ctrl, select(opts, state.mapColor, v => { state.mapColor = v; render(); }),
+    add(ctrl, select(tr('Map color', 'Kartenfarbe'), opts, state.mapColor, v => { state.mapColor = v; render(); }),
         button('−', () => zoom(1 / 1.5)), button('+', () => zoom(1.5)));
     if (local) {
         followButton = button(tr('Follow cursor', 'Cursor folgen'), () => {
@@ -1640,9 +1650,8 @@ function mapPanel(p, local = false) {
         updateFollow();
         const reset = button('60 m', () => { camera.mapZoom = 1; followDetailMap(); updateFollow(); scheduleDraw(); });
         reset.title = tr('Reset scale and follow cursor', 'Maßstab zurücksetzen und Cursor folgen');
-        const orient = select([['north',tr('North up','Nord oben')],['heading',tr('Heading up','Fahrtrichtung oben')]],
+        const orient = select(tr('Detail map orientation', 'Ausrichtung der Detailkarte'), [['north',tr('North up','Nord oben')],['heading',tr('Heading up','Fahrtrichtung oben')]],
             state.detailHeadingUp ? 'heading' : 'north', v=>{state.detailHeadingUp=v==='heading';savePref();update();scheduleDraw();});
-        orient.setAttribute('aria-label',tr('Detail map orientation','Ausrichtung der Detailkarte'));
         const closeUp=button('10 m',()=>{camera.mapZoom=6;followDetailMap();updateFollow();scheduleDraw();});
         closeUp.title=tr('Close-up scale and follow cursor','Detailmaßstab für Lenker und Echo, Cursor folgen');
         add(ctrl, followButton, reset, closeUp, orient);
@@ -1730,7 +1739,8 @@ function mapPanel(p, local = false) {
         [tr('Right echo', 'Echo rechts'), themeColor('--right')]]);
     function trackColor(i) { if (!colorMetric)
         return '#f06292'; let v = mapValues[i]; if (!F(v))
-        return '#aabbcc'; if (['Left', 'Right'].includes(state.mapColor) && state.zone !== 'unknown')
+        return '#aabbcc';
+if (['Left', 'Right'].includes(state.mapColor) && state.zone !== 'unknown')
         return mapColor(v); return gradient((v - mapMin) / (mapMax - mapMin || 1)); }
     function draw() { let o = context(c); if (!o)
         return; let { ctx, w, h } = o; ctx.fillStyle = themeColor('--bg'); ctx.fillRect(0, 0, w, h); if (!pts.length) {
@@ -1903,7 +1913,8 @@ function mapPanel(p, local = false) {
             osmInfo.append(document.createTextNode(Object.entries(road.tags).filter(([k]) => /^(highway|name|maxspeed|cycleway|parking|width|lanes|surface|smoothness|oneway|lit|incline|zone:traffic|bridge|tunnel)/.test(k)).map(([k, v]) => k + '=' + v).join(' · ')));
         } else if (state.roads.length) osmInfo.textContent = tr('No matching road at cursor', 'Keine passende Straße am Cursor');
     }
-    c.onpointerdown = e => { if (!bounds) return; drag = { x: e.clientX, y: e.clientY, pan: [...camera.mapPan], id: e.pointerId, moved: false }; c.setPointerCapture(e.pointerId); };
+    c.onpointerdown = e => { if (!bounds) return;
+        drag = { x: e.clientX, y: e.clientY, pan: [...camera.mapPan], id: e.pointerId, moved: false }; c.setPointerCapture(e.pointerId); };
     c.onpointermove = e => { if (!drag)
         return; let dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.hypot(dx, dy) > 4)
         drag.moved = true; if (drag.moved) {
@@ -2027,7 +2038,8 @@ else if (json.type === 'FeatureCollection') {
 else
     throw Error('Expected Overpass JSON or GeoJSON FeatureCollection'); if (!roads.length)
     throw Error('No road geometry found'); if (roads.reduce((n, r) => n + r.xy.length, 0) > 300000)
-    throw Error('Road extract too large; use a local subset (max 300,000 vertices)'); const matches=await matchRoads(roads,token,(phase,done,total)=>{if(state.data===token)roadProgress((phase==='index'?tr('Indexing roads','Straßen indexieren'):tr('Matching GPS points','GPS-Punkte zuordnen'))+` · ${done}/${total}`);}); if(state.data!==token)return; state.roads = roads; state.roadJson = json; state.osmSource = source; state.matches=matches; render(); roadProgress(tr('Road geometry ready','Straßengeometrie bereit')+` · ${roads.length}`); }
+    throw Error('Road extract too large; use a local subset (max 300,000 vertices)');
+const matches=await matchRoads(roads,token,(phase,done,total)=>{if(state.data===token)roadProgress((phase==='index'?tr('Indexing roads','Straßen indexieren'):tr('Matching GPS points','GPS-Punkte zuordnen'))+` · ${done}/${total}`);}); if(state.data!==token)return; state.roads = roads; state.roadJson = json; state.osmSource = source; state.matches=matches; render(); roadProgress(tr('Road geometry ready','Straßengeometrie bereit')+` · ${roads.length}`); }
 function matchRoadsCore(state, progress=()=>{}) {
     const F=Number.isFinite, R=6378137, merc=(lat,lon)=>[R*lon*Math.PI/180,R*Math.log(Math.tan(Math.PI/4+Math.max(-85.0511,Math.min(85.0511,lat))*Math.PI/360))], publicPosition=r=>r&&r.Invalid!==1&&r.InsidePrivacyArea!==1&&F(r.Latitude)&&Math.abs(r.Latitude)<=90&&F(r.Longitude)&&Math.abs(r.Longitude)<=180; let grid = new Map(), size = 100; for (let ri = 0; ri < state.roads.length; ri++) {
     if(ri%100===0)progress("index",ri,state.roads.length); let road = state.roads[ri];
@@ -2050,7 +2062,8 @@ function matchRoadsCore(state, progress=()=>{}) {
                 }
         }
     }
-} let prev = null; return state.data.rows.map((r, i) => { if(i%500===0)progress("match",i,state.data.rows.length); if (!publicPosition(r)) {
+} let prev = null; return state.data.rows.map((r, i) => { if(i%500===0)progress("match",i,state.data.rows.length);
+        if (!publicPosition(r)) {
     prev = null;
     return null;
 } if (!state.connected[i])
@@ -2100,7 +2113,8 @@ function buildCorridors(rows,radius=25) {
         // Bound each linestring's number of vertices and length, retaining seam points.
         let chunk=[],length=0;
         const emit=()=>{if(chunk.length)clauses.push({length,pts:chunk.map(r=>r.Latitude.toFixed(5)+','+r.Longitude.toFixed(5)).join(',')});};
-        for(const i of [...keep].sort((a,b)=>a-b)){const r=run[i], last=chunk.at(-1),d=last?P.haversine(last,r):0;if(last&&(chunk.length>=100||length+d>4000)&&chunk.length>1){emit();chunk=[last];length=0;} if(last)length+=d;chunk.push(r);}emit();
+        for(const i of [...keep].sort((a,b)=>a-b)){const r=run[i], last=chunk.at(-1),d=last?P.haversine(last,r):0;if(last&&(chunk.length>=100||length+d>4000)&&chunk.length>1){emit();chunk=[last];length=0;} if(last)length+=d;
+        chunk.push(r);}emit();
     }
     let queries=[],group=[],length=0,n=0;
     const emit=()=>{if(group.length)queries.push('[out:json][timeout:35];('+group.map(c=>`way[highway](around:${radius},${c.pts});`).join('')+');out tags geom;');group=[];length=0;n=0;};
@@ -2220,7 +2234,8 @@ async function requestRoadQuery(q,ctrl,budget,onWait, deps={}) {
         const response=await request('https://overpass-api.de/api/interpreter',{
             method:'POST',body:new URLSearchParams({data:q}),credentials:'omit',referrerPolicy:'no-referrer',signal:ctrl.signal
         });
-        if(response.ok){const json=await response.json();if(json.remark||!Array.isArray(json.elements))throw Error(json.remark||'Invalid Overpass response');return json;}
+        if(response.ok){const json=await response.json();if(json.remark||!Array.isArray(json.elements))throw Error(json.remark||'Invalid Overpass response');
+        return json;}
         const header=response.headers?.get('Retry-After');
         if(!roadRetryable(response.status)){
             // A 406 is a refusal, not an invitation to try a different server.
@@ -2302,9 +2317,9 @@ function ridePanel(p) { let rows = currentRows(), d = state.data, idx = rows.len
     }
     lastSmooth = v;
 } let g = el('div', null, 'statgrid'); stat(g, tr('Ascent approx.', 'Anstieg ca.'), fmt(gain, 0) + ' m'); stat(g, tr('Descent approx.', 'Abstieg ca.'), fmt(loss, 0) + ' m'); stat(g, tr('Speed median', 'Tempo Median'), fmt(rangeStats('Speed').median, 1) + ' km/h'); stat(g, tr('Speed max', 'Tempo Max.'), fmt(rangeStats('Speed').max, 1) + ' km/h'); p.append(g, el('small', tr('Elevation gain: 5-fix moving mean; resets at GPS gaps. GPS altitude noise can strongly overestimate ascent.', 'Höhenmeter: gleitendes Mittel über 5 Fixes; Neustart bei GPS-Lücken. GPS-Höhenrauschen kann den Anstieg stark überschätzen.'))); timeline(p, ['Speed', 'derivedSpeed'], { zero: true, short: true }); timeline(p, ['Altitude'], { short: true }); }
-function eventPanel(p) { let ev = currentEvents(), valid = ev.filter(e => F(e.left)), s = stats(valid.map(e => e.left)), below = valid.filter(e => e.left < state.threshold).length; let ctrl = el('div', null, 'controls'); add(ctrl, labelInput(tr('Threshold cm', 'Schwelle cm'), numInput(state.threshold, 1, 999, 1, v => { state.threshold = v; render(); })), select([['unknown', tr('Context unknown', 'Kontext unbekannt')], ['urban', tr('Urban scale', 'Innerorts-Skala')], ['rural', tr('Rural scale', 'Außerorts-Skala')]], state.zone, v => { state.zone = v; render(); })); p.append(ctrl); let g = el('div', null, 'statgrid'); stat(g, tr('Below threshold', 'Unter Schwelle'), `${below} / ${valid.length}`, pct(below, valid.length)); stat(g, tr('Minimum', 'Minimum'), fmt(s.min, 1) + ' cm'); stat(g, 'Median', fmt(s.median, 1) + ' cm'); stat(g, tr('Mean', 'Mittel'), fmt(s.mean, 1) + ' cm'); p.append(g); let b = el('div', null, 'bar'); let cuts = state.zone === 'rural' ? [160, 180, 200, 220] : state.zone === 'urban' ? [110, 130, 150, 170] : [50, 100, 150, 200]; let counts = [0, 0, 0, 0, 0]; for (let e of valid)
+function eventPanel(p) { let ev = currentEvents(), valid = ev.filter(e => F(e.left)), s = stats(valid.map(e => e.left)), below = valid.filter(e => e.left < state.threshold).length; let ctrl = el('div', null, 'controls'); add(ctrl, labelInput(tr('Threshold cm', 'Schwelle cm'), numInput(state.threshold, 1, 999, 1, v => { state.threshold = v; render(); })), select(tr('Road context', 'Straßenumgebung'), [['unknown', tr('Context unknown', 'Kontext unbekannt')], ['urban', tr('Urban scale', 'Innerorts-Skala')], ['rural', tr('Rural scale', 'Außerorts-Skala')]], state.zone, v => { state.zone = v; render(); })); p.append(ctrl); let g = el('div', null, 'statgrid'); stat(g, tr('Below threshold', 'Unter Schwelle'), `${below} / ${valid.length}`, pct(below, valid.length)); stat(g, tr('Minimum', 'Minimum'), fmt(s.min, 1) + ' cm'); stat(g, 'Median', fmt(s.median, 1) + ' cm'); stat(g, tr('Mean', 'Mittel'), fmt(s.mean, 1) + ' cm'); p.append(g); let b = el('div', null, 'bar'); let cuts = state.zone === 'rural' ? [160, 180, 200, 220] : state.zone === 'urban' ? [110, 130, 150, 170] : [50, 100, 150, 200]; let counts = [0, 0, 0, 0, 0]; for (let e of valid)
     counts[cuts.filter(v => e.left >= v).length]++; let palette = state.zone === 'unknown' ? ['#6d476b', '#865d8c', '#9a7ea8', '#b9a2c6', '#c9becd'] : ['#960000', '#FF0000', '#FFDC00', '#43C800', '#439600']; counts.forEach((n, i) => { let x = el('span'); x.style.width = (valid.length ? n / valid.length * 100 : 0) + '%'; x.style.background = palette[i]; b.append(x); }); p.append(b); legend(p, counts.map((n, i) => [`${i === 0 ? '< ' + cuts[0] : i === 4 ? '≥ ' + cuts[3] : cuts[i - 1] + '–' + (cuts[i] - 1)} cm (${n})`, palette[i]])); p.append(el('small', tr('Threshold comparison, not a legal evaluation.', 'Schwellenvergleich, keine rechtliche Bewertung.'))); histogram(p, 'event'); ecdf(p, 'event'); }
-function eventsList(p) { let d = state.data, all = d.events.filter(e => !state.eventSelectionOnly || inRange(e.t)); let c = el('div', null, 'controls'); add(c, select([['all', tr('All events', 'Alle Ereignisse')], ['below', tr('Below threshold', 'Unter Schwelle')], ['valid', tr('Valid only', 'Nur gültige')]], state.eventFilter, v => { state.eventFilter = v; render(); }), select([['time', tr('By time', 'Nach Zeit')], ['distance', tr('By clearance', 'Nach Abstand')]], state.eventSort, v => { state.eventSort = v; render(); }), button(tr('Export events CSV', 'Ereignisse als CSV'), () => exportEvents())); c.append(check(tr('Selection only','Nur Auswahl'),!!state.eventSelectionOnly,v=>{state.eventSelectionOnly=v;render();})); p.append(c); if (state.eventFilter === 'below')
+function eventsList(p) { let d = state.data, all = d.events.filter(e => !state.eventSelectionOnly || inRange(e.t)); let c = el('div', null, 'controls'); add(c, select(tr('Filter events', 'Ereignisse filtern'), [['all', tr('All events', 'Alle Ereignisse')], ['below', tr('Below threshold', 'Unter Schwelle')], ['valid', tr('Valid only', 'Nur gültige')]], state.eventFilter, v => { state.eventFilter = v; render(); }), select(tr('Sort events', 'Ereignisse sortieren'), [['time', tr('By time', 'Nach Zeit')], ['distance', tr('By clearance', 'Nach Abstand')]], state.eventSort, v => { state.eventSort = v; render(); }), button(tr('Export events CSV', 'Ereignisse als CSV'), () => exportEvents())); c.append(check(tr('Selection only','Nur Auswahl'),!!state.eventSelectionOnly,v=>{state.eventSelectionOnly=v;render();})); p.append(c); if (state.eventFilter === 'below')
     all = all.filter(e => !e.invalid && F(e.left) && e.left < state.threshold); if (state.eventFilter === 'valid')
     all = all.filter(e => !e.invalid); all.sort((a, b) => state.eventSort === 'distance' ? (F(a.left) ? a.left : Infinity) - (F(b.left) ? b.left : Infinity) : a.t - b.t); let rows = all.map(e => [duration(e.t), fmt(e.left, 1), fmt(eventRaw(e), 1), fmt(e.left - eventRaw(e), 1), e.index, fmt(d.rows[e.row].Speed, 1), e.invalid ? 'Invalid' : e.line]); let body = table(p, [tr('Time', 'Zeit'), tr('Stored cm', 'Gespeich. cm'), tr('Raw cm', 'Roh cm'), 'Δ cm', 'Index', 'km/h', tr('Line / flag', 'Zeile / Flag')], rows, i => { let e = all[i]; focusEvent(e); }); for (let i = 0; i < all.length; i++) {
     let cell = body.children[i]?.children[1];
@@ -2374,7 +2389,7 @@ function clearancePanel(p) {
 }
 function profilePanel(p) {
     let d = state.data, s = d.samples, cntl = el('div', null, 'controls');
-    add(cntl, select([['time', tr('Time axis', 'Zeitachse')], ['distance', tr('Observed distance axis', 'Erfasste Streckenachse')]], state.profileAxis, v => { state.profileAxis = v; render(); }), select([['raw', tr('Raw clearance', 'Rohabstand')], ['stored', tr('Stored clearance', 'Gespeicherter Abstand')]], state.profileSource, v => { state.profileSource = v; render(); }));
+    add(cntl, select(tr('Profile axis', 'Profilachse'), [['time', tr('Time axis', 'Zeitachse')], ['distance', tr('Observed distance axis', 'Erfasste Streckenachse')]], state.profileAxis, v => { state.profileAxis = v; render(); }), select(tr('Clearance source', 'Abstandsquelle'), [['raw', tr('Raw clearance', 'Rohabstand')], ['stored', tr('Stored clearance', 'Gespeicherter Abstand')]], state.profileSource, v => { state.profileSource = v; render(); }));
     p.append(cntl);
     let c = canvas(p, 'chart profile', tr('Left and right clearance profile', 'Seitliches Freiraumprofil'));
     legend(p, [[tr('Left', 'Links'), themeColor('--left')], [tr('Virtual handlebar', 'Virtueller Lenker'), '#00897b'], [tr('Right', 'Rechts'), themeColor('--right')]]);
@@ -2417,7 +2432,8 @@ function profilePanel(p) {
         text(ctx, state.profileAxis === 'time' ? timeLabel(a) : fmt(a, 0) + 'm', X(a), h - 7, themeColor('--muted'), 'center'); }
     let dragStart=null;
     function toTime(x){let target=axisMin+(x-geom.x0)/(geom.x1-geom.x0)*(axisMax-axisMin);if(state.profileAxis==='time')return target;let best=Infinity,t=state.cursor;for(let i=0;i<d.rows.length;i++){if(!profileIn(d.rows[i].t))continue;let diff=Math.abs(state.distance[i]-target);if(diff<best){best=diff;t=d.rows[i].t;}}return t;}
-    c.style.touchAction='none';c.onpointerdown=e=>{dragStart=e.offsetX;c.setPointerCapture(e.pointerId);};c.onpointercancel=()=>{dragStart=null;};c.onpointerup=e=>{if(!geom||dragStart===null)return;const a=dragStart,b=e.offsetX;dragStart=null;if(Math.abs(a-b)>10){if(panelMode('profile')==='selection')setRange(toTime(a),toTime(b));else setChartRange('profile','profile',toTime(a),toTime(b));}else setCursor(toTime(b));};c.ondblclick=()=>{state.panelModes.profile='all';render();};
+    c.style.touchAction='none';c.onpointerdown=e=>{dragStart=e.offsetX;c.setPointerCapture(e.pointerId);};c.onpointercancel=()=>{dragStart=null;};c.onpointerup=e=>{if(!geom||dragStart===null)return;
+        const a=dragStart,b=e.offsetX;dragStart=null;if(Math.abs(a-b)>10){if(panelMode('profile')==='selection')setRange(toTime(a),toTime(b));else setChartRange('profile','profile',toTime(a),toTime(b));}else setCursor(toTime(b));};c.ondblclick=()=>{state.panelModes.profile='all';render();};
     renderers.push({ draw });
     p.append(el('small', tr('Points, not reconstructed edges. Distance axis pauses at stops and gaps; stored mode uses original offsets.', 'Punkte, keine rekonstruierten Kanten. Streckenachse pausiert bei Stillstand/Lücken; gespeicherte Abstände verwenden Original-Offsets.')));
 }
@@ -2502,7 +2518,7 @@ function sampleQuality(p) { let d = state.data, s = d.samples, counts = { l: { v
     legend(p, cls.map(([id, col, lab]) => [lab + ' ' + fmt(x[id], 0), col]));
     p.append(el('small', tr('Below offset: ', 'Unter Offset: ') + x.below + ' · ' + tr('Exactly echo threshold: ', 'Exakt Echo-Grenze: ') + x.equal, 'quality-foot'));
 } let g = el('div', null, 'statgrid'); stat(g, tr('Paired in-range echoes', 'Beidseitig im Bereich'), fmt(pairs, 0), pct(pairs, total)); stat(g, tr('Stored groups in range', 'Gespeicherte Gruppen im Bereich'), fmt(total, 0)); stat(g, tr('Median sample spacing', 'Median Messgruppenabstand'), fmt(rangeStats('sampleInterval').median, 1) + ' ms'); p.append(g, note(tr('Echo above threshold is not a hardware fault; missing does not equal timeout. Format boundary inclusive.', 'Echo über der Grenze ist kein Hardwarefehler; fehlend bedeutet nicht Timeout. Formatgrenze inklusiv.'))); }
-function metricPanel(p) { let c = el('div', null, 'controls'); let opts = [...registry.keys()].map(id => [id, metricName(id)]); add(c, select(opts, state.metric, v => { state.metric = v; render(); }, 'metric-select'), button(tr('Export series', 'Messreihe exportieren'), () => exportMetric(state.metric)), button(tr('Show on map', 'Auf Karte zeigen'), () => { state.mapColor = state.metric; state.view = 'traffic'; state.maxPanel = 'map'; render(); })); p.append(c); let m = registry.get(state.metric) || registry.get('Speed'); p.append(el('small', `${m.kind} · ${m.type || tr('value', 'Messwert')} · ${m.unit || '—'}`)); let s = rangeStats(m.id); statsUI(p, s, m.unit); timeline(p, [m.id], { events: m.kind === 'event' }); histogram(p, m.id); let ctrl = el('div', null, 'controls'); ctrl.append(labelInput(tr('Compare with', 'Vergleichen mit'), select([['', tr('None', 'Keine')], ...opts.filter(x => x[0] !== m.id)], state.metric2, v => { state.metric2 = v; render(); }))); p.append(ctrl); if (state.metric2 && registry.has(state.metric2) && state.metric2 !== m.id) {
+function metricPanel(p) { let c = el('div', null, 'controls'); let opts = [...registry.keys()].map(id => [id, metricName(id)]); add(c, select(tr('Metric', 'Messgröße'), opts, state.metric, v => { state.metric = v; render(); }, 'metric-select'), button(tr('Export series', 'Messreihe exportieren'), () => exportMetric(state.metric)), button(tr('Show on map', 'Auf Karte zeigen'), () => { state.mapColor = state.metric; state.view = 'traffic'; state.maxPanel = 'map'; render(); })); p.append(c); let m = registry.get(state.metric) || registry.get('Speed'); p.append(el('small', `${m.kind} · ${m.type || tr('value', 'Messwert')} · ${m.unit || '—'}`)); let s = rangeStats(m.id); statsUI(p, s, m.unit); timeline(p, [m.id], { events: m.kind === 'event' }); histogram(p, m.id); let ctrl = el('div', null, 'controls'); ctrl.append(labelInput(tr('Compare with', 'Vergleichen mit'), select(tr('Comparison metric', 'Vergleichsgröße'), [['', tr('None', 'Keine')], ...opts.filter(x => x[0] !== m.id)], state.metric2, v => { state.metric2 = v; render(); }))); p.append(ctrl); if (state.metric2 && registry.has(state.metric2) && state.metric2 !== m.id) {
     p.append(el('strong', metricName(state.metric2)));
     statsUI(p, rangeStats(state.metric2), registry.get(state.metric2).unit);
     if (registry.get(state.metric2).unit === m.unit)
@@ -2610,7 +2626,8 @@ function findingsPanel(p) { let d = state.data, rows = currentRows(), g = el('di
         p.append(l);
     }
 } if (!counters.some(id => rangeStats(id).max > 0))
-    p.append(note(tr('No nonzero hardware error counters observed in the selected range. Missing counters do not prove healthy hardware.', 'Keine von null abweichenden Hardware-Fehlerzähler im ausgewählten Bereich beobachtet. Fehlende Zähler belegen keine fehlerfreie Hardware.'))); if (gaps)
+    p.append(note(tr('No nonzero hardware error counters observed in the selected range. Missing counters do not prove healthy hardware.', 'Keine von null abweichenden Hardware-Fehlerzähler im ausgewählten Bereich beobachtet. Fehlende Zähler belegen keine fehlerfreie Hardware.')));
+if (gaps)
     p.append(note(tr('Recording gaps may be caused by privacy settings or lost records.', 'Aufzeichnungslücken können durch Privacy-Einstellungen oder Datenverlust entstehen.'), true)); if (d.warningCount)
     p.append(button(tr('Inspect parser warnings', 'Parserwarnungen ansehen'), () => { state.view = 'raw'; render(); })); }
 function diagLog(p) { let q = el('input'); q.type = 'search'; q.placeholder = tr('Filter diagnostic messages', 'Diagnosen filtern'); q.value = state.diagQuery; q.oninput = () => { state.diagQuery = q.value; state.diagPage = 0; refresh(); }; p.append(q); let holder = el('div'); p.append(holder); function refresh() { holder.replaceChildren(); let all = state.data.diagnostics.filter(d => inRange(d.t) && d.comment.toLowerCase().includes(state.diagQuery.toLowerCase())); let pages = Math.max(1, Math.ceil(all.length / 100)); state.diagPage = Math.min(state.diagPage, pages - 1); let slice = all.slice(state.diagPage * 100, state.diagPage * 100 + 100); let c = el('div', null, 'controls'); add(c, button('‹', () => { state.diagPage = Math.max(0, state.diagPage - 1); refresh(); }), el('small', `${state.diagPage + 1} / ${pages} · ${all.length}`), button('›', () => { state.diagPage = Math.min(pages - 1, state.diagPage + 1); refresh(); })); holder.append(c); table(holder, [tr('Time', 'Zeit'), tr('Message', 'Nachricht')], slice.map(d => [duration(d.t), d.comment]), i => jump(slice[i].t)); } refresh(); }
@@ -2621,7 +2638,7 @@ function rawExplorer(p) { let d = state.data, ctrl = el('div', null, 'controls')
     else
         set.delete(name); state.rawCols = [...set]; refresh(); });
     cg.append(c);
-} columns.append(cg); add(ctrl, q, select([['', tr('Source order', 'Quellreihenfolge')], ...d.header.map(k => [k, k])], state.rawSort, v => { state.rawSort = v; state.rawPage = 0; refresh(); }), button(state.rawDesc ? '↓' : '↑', () => { state.rawDesc = !state.rawDesc; render(); }), button(tr('Go to cursor', 'Zum Cursor'), () => { let idx = d.rows[nearestRow(state.cursor)].original; state.rawQuery = ''; q.value = ''; let all = filtered(); state.rawPage = Math.max(0, Math.floor(all.findIndex(x => x.i === idx) / 50)); state.rawOriginal = idx; refresh(); showOriginal(); }), button(tr('Save selected original row', 'Originalzeile speichern'), () => { let r = d.original[state.rawOriginal]; if (r)
+} columns.append(cg); add(ctrl, q, select(tr('Sort column', 'Sortierspalte'), [['', tr('Source order', 'Quellreihenfolge')], ...d.header.map(k => [k, k])], state.rawSort, v => { state.rawSort = v; state.rawPage = 0; refresh(); }), button(state.rawDesc ? '↓' : '↑', () => { state.rawDesc = !state.rawDesc; render(); }), button(tr('Go to cursor', 'Zum Cursor'), () => { let idx = d.rows[nearestRow(state.cursor)].original; state.rawQuery = ''; q.value = ''; let all = filtered(); state.rawPage = Math.max(0, Math.floor(all.findIndex(x => x.i === idx) / 50)); state.rawOriginal = idx; refresh(); showOriginal(); }), button(tr('Save selected original row', 'Originalzeile speichern'), () => { let r = d.original[state.rawOriginal]; if (r)
     dl('obs-row.txt', r.raw); })); p.append(ctrl, columns); let h = el('div'), detail = el('div'); p.append(h, detail); function filtered() { let search = state.rawQuery.toLowerCase(); let result = d.original.map((r, i) => ({ r, i })).filter(({ r }) => (r.row < 0 || inRange(d.rows[r.row].t)) && (!search || r.raw.toLowerCase().includes(search))); if (state.rawSort) {
     let col = d.header.indexOf(state.rawSort);
     for (let item of result)
@@ -2637,7 +2654,7 @@ function roadSummary(p) { if (!state.roads.length) {
     p.append(el('p', tr('Import a local Overpass JSON or GeoJSON road extract using the map. No network is needed.', 'Lokalen Overpass-JSON- oder GeoJSON-Straßenausschnitt in der Karte importieren. Kein Netzwerk erforderlich.')));
     return;
 } let d = state.data, groups = new Map(), eventGroups = new Map(), matched = 0, total = 0; let opts = ['highway', 'name', 'maxspeed', 'cycleway', 'cycleway:left', 'cycleway:right', 'parking:left', 'parking:right', 'surface', 'width', 'lanes', 'zone:traffic']; if (!state.roadAttr)
-    state.roadAttr = 'highway'; p.append(select(opts.map(k => [k, k]), state.roadAttr, v => { state.roadAttr = v; render(); })); let a = state.roadAttr; for (let i = 0; i < d.rows.length; i++) {
+    state.roadAttr = 'highway'; p.append(select(tr('Road attribute', 'Straßeneigenschaft'), opts.map(k => [k, k]), state.roadAttr, v => { state.roadAttr = v; render(); })); let a = state.roadAttr; for (let i = 0; i < d.rows.length; i++) {
     let r = d.rows[i];
     if (!inRange(r.t) || !publicPosition(r))
         continue;
@@ -2676,18 +2693,21 @@ function getInteresting(){if(state.interesting)return state.interesting;let out=
     let lost=null,prev=null;for(const r of d.rows){if(prev&&r.t-prev.t>2500)addEvent('gap','Recording gap','Aufzeichnungslücke',r.t,duration(r.t-prev.t),prev.t,r.t);if(r.InsidePrivacyArea===1){if(lost!==null){addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration((prev?.t??lost)-lost),lost,prev?.t??lost);lost=null;}}else if(!publicPosition(r)){if(lost===null)lost=r.t;}else if(lost!==null){addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration(r.t-lost),lost,r.t);addEvent('gps','Position recovered','GPS-Position wieder da',r.t);lost=null;}prev=r;}if(lost!==null)addEvent('gps','Position unavailable','GPS-Position fehlt',lost,duration(d.duration-lost),lost,d.duration);return state.interesting=out.sort((a,b)=>a.t-b.t);}
 function stepAnyEvent(dir){if(!state.selectedInteresting){stepEvent(dir);return;}let list=getInteresting(),i=list.indexOf(state.selectedInteresting),e=i>=0?list[i+dir]:dir>0?list.find(e=>e.t>state.focus.t):list.findLast(e=>e.t<state.focus.t);if(e)focusInteresting(e);}
 function focusInteresting(e){if(e.event){focusEvent(e.event);return;}stopPlay();followDetailMap();state.sampleSelection=-1;state.selectedInteresting=e;state.selectedEvent=null;state.focus={t:e.t,start:Math.max(0,e.start-5000),end:Math.min(state.data.duration,e.end+5000)};state.cursor=e.t;state.panelModes.measure='focus';state.panelModes.profile='focus';state.view='events';state.maxPanel='';render();}
-function interestingPanel(p){let list=getInteresting(),ctrl=el('div',null,'controls');add(ctrl,check(tr('Selection only','Nur Auswahl'),!!state.interestingSelection,v=>{state.interestingSelection=v;render();}),select([['all',tr('All types','Alle Typen')],['confirmed',tr('Confirmed','Bestätigt')],['other',tr('Other findings','Andere Befunde')]],state.interestingFilter||'all',v=>{state.interestingFilter=v;render();}));p.append(ctrl);list=list.filter(e=>(!state.interestingSelection||inRange(e.t))&&(state.interestingFilter==='confirmed'?e.type==='confirmed':state.interestingFilter==='other'?e.type!=='confirmed':true));p.append(el('small',tr('Observed extrema and diagnostic evidence, not proof of hardware failure. GPS gaps exclude marked privacy intervals.','Beobachtete Extremwerte und Diagnosehinweise, kein Nachweis eines Hardwareausfalls. GPS-Lücken ohne markierte Privacy-Intervalle.')));let body=table(p,[tr('Time','Zeit'),tr('Event','Ereignis'),tr('Value','Wert'),tr('Duration','Dauer')],list.map(e=>[duration(e.t),tr(e.en,e.de),e.value,e.end>e.start?duration(e.end-e.start):'—']),i=>focusInteresting(list[i]));list.forEach((e,i)=>{if(e===state.selectedInteresting||(e.event&&e.event===state.selectedEvent))body.children[i]?.classList.add('selected');});}
+function interestingPanel(p){let list=getInteresting(),ctrl=el('div',null,'controls');add(ctrl,check(tr('Selection only','Nur Auswahl'),!!state.interestingSelection,v=>{state.interestingSelection=v;render();}),select(tr('Event type', 'Ereignistyp'), [['all',tr('All types','Alle Typen')],['confirmed',tr('Confirmed','Bestätigt')],['other',tr('Other findings','Andere Befunde')]],state.interestingFilter||'all',v=>{state.interestingFilter=v;render();}));p.append(ctrl);list=list.filter(e=>(!state.interestingSelection||inRange(e.t))&&(state.interestingFilter==='confirmed'?e.type==='confirmed':state.interestingFilter==='other'?e.type!=='confirmed':true));p.append(el('small',tr('Observed extrema and diagnostic evidence, not proof of hardware failure. GPS gaps exclude marked privacy intervals.','Beobachtete Extremwerte und Diagnosehinweise, kein Nachweis eines Hardwareausfalls. GPS-Lücken ohne markierte Privacy-Intervalle.')));let body=table(p,[tr('Time','Zeit'),tr('Event','Ereignis'),tr('Value','Wert'),tr('Duration','Dauer')],list.map(e=>[duration(e.t),tr(e.en,e.de),e.value,e.end>e.start?duration(e.end-e.start):'—']),i=>focusInteresting(list[i]));list.forEach((e,i)=>{if(e===state.selectedInteresting||(e.event&&e.event===state.selectedEvent))body.children[i]?.classList.add('selected');});}
 // Integrate speed within a continuous local window, falling back to valid adjacent GPS fixes.
 // Unknown intervals split the coordinate system; do not bridge missing data.
 function localMotion(rows,focus){let i=0;while(i+1<rows.length&&rows[i+1].t<=focus)i++;const points=[{t:rows[i].t,x:0}];function delta(a,b){let dt=b.t-a.t;if(dt<=0||dt>2500||a.segment!==b.segment)return NA;if(F(a.Speed)&&a.Speed>=0&&a.Speed<=100&&F(b.Speed)&&b.Speed>=0&&b.Speed<=100&&a.Invalid!==1&&b.Invalid!==1)return (a.Speed+b.Speed)/2*dt/3600;if(publicPosition(a)&&publicPosition(b)){let m=P.haversine(a,b);if(m/dt*3600<=100)return m;}return NA;}
     let x=0;for(let j=i+1;j<rows.length&&rows[j].t-focus<=120000;j++){let v=delta(rows[j-1],rows[j]);if(!F(v))break;x+=v;points.push({t:rows[j].t,x});}x=0;for(let j=i-1;j>=0&&focus-rows[j].t<=120000;j--){let v=delta(rows[j],rows[j+1]);if(!F(v))break;x-=v;points.unshift({t:rows[j].t,x});}
-    const at=t=>{if(t<points[0].t||t>points.at(-1).t)return NA;let lo=0,hi=points.length-1;while(lo<hi){let mid=(lo+hi+1)>>1;if(points[mid].t<=t)lo=mid;else hi=mid-1;}let a=points[lo],b=points[lo+1];return b?a.x+(b.x-a.x)*(t-a.t)/(b.t-a.t):a.x;};const origin=at(focus);return {points,at:t=>at(t)-origin,valid:F(origin)&&points.length>1};}
+    const at=t=>{if(t<points[0].t||t>points.at(-1).t)return NA;
+        let lo=0,hi=points.length-1;while(lo<hi){let mid=(lo+hi+1)>>1;if(points[mid].t<=t)lo=mid;else hi=mid-1;}let a=points[lo],b=points[lo+1];return b?a.x+(b.x-a.x)*(t-a.t)/(b.t-a.t):a.x;};const origin=at(focus);return {points,at:t=>at(t)-origin,valid:F(origin)&&points.length>1};}
 function eventInspector(p){let d=state.data,s=d.samples,focus=state.focus?.t??state.cursor,rad=state.inspectorRadius||10,seconds=state.inspectorSeconds||5,motion=localMotion(d.rows,focus),spatial=state.inspectorAxis!=='time'&&motion.valid,points=motion.points,lo=Math.max(0,focus-seconds*1000),hi=Math.min(d.duration,focus+seconds*1000);
     if(spatial){let near=points.filter(q=>Math.abs(motion.at(q.t))<=rad);let a=points.findLast(q=>q.t<focus&&motion.at(q.t)<-rad),b=points.find(q=>q.t>focus&&motion.at(q.t)>rad);lo=a?.t??near[0]?.t??focus;hi=b?.t??near.at(-1)?.t??focus;}
     const axis=t=>spatial?motion.at(t):(t-focus)/1000,extent=spatial?rad:seconds;
-    let samples=[];for(let i=0;i<s.time.length;i++){let t=s.time[i];if(t<lo||t>hi)continue;let x=axis(t),r=d.rows[s.row[i]];if(!F(x)||Math.abs(x)>extent||r.Invalid===1)continue;samples.push({i,t,x,l:P.clearance(s.l[i],d.maxEcho,r.Factor,0),r:P.clearance(s.r[i],d.maxEcho,r.Factor,0)});}samples.sort((a,b)=>a.t-b.t);
+    let samples=[];for(let i=0;i<s.time.length;i++){let t=s.time[i];if(t<lo||t>hi)continue;
+        let x=axis(t),r=d.rows[s.row[i]];if(!F(x)||Math.abs(x)>extent||r.Invalid===1)continue;
+        samples.push({i,t,x,l:P.clearance(s.l[i],d.maxEcho,r.Factor,0),r:P.clearance(s.r[i],d.maxEcho,r.Factor,0)});}samples.sort((a,b)=>a.t-b.t);
     const first=samples[0]?.t??lo,last=samples.at(-1)?.t??hi;
-    let ctrl=el('div',null,'controls');const step=dir=>{let q=dir>0?samples.find(q=>q.t>state.cursor+.01):samples.findLast(q=>q.t<state.cursor-.01);if(q)setCursor(q.t,q.i);};add(ctrl,button('‹ '+tr('Event','Ereignis'),()=>stepAnyEvent(-1)),button(tr('Event','Ereignis')+' ›',()=>stepAnyEvent(1)),button(tr('Focus cursor','Cursor fokussieren'),()=>jump(state.cursor,true)),select([['distance','± m'],['time','± s']],state.inspectorAxis||'distance',v=>{state.inspectorAxis=v;render();}),labelInput('± m',numInput(rad,2,100,1,v=>{state.inspectorRadius=v;render();})),labelInput('± s',numInput(seconds,1,60,1,v=>{state.inspectorSeconds=v;render();})),button('⏮',()=>setCursor(first)),button('‹ '+tr('Sample','Messung'),()=>step(-1)),button(tr('Sample','Messung')+' ›',()=>step(1)),select([['0.25','0.25×'],['0.5','0.5×'],['1','1×'],['2','2×'],['5','5×']],state.inspectorRate||'1',v=>state.inspectorRate=v),button(tr('Play / stop','Start / Stopp'),()=>{if(playTimer){stopPlay();return;}if(state.cursor<first||state.cursor>=last)setCursor(first);let prev=performance.now();playTimer=setInterval(()=>{let now=performance.now(),t=state.cursor+(now-prev)*Number(state.inspectorRate||1);prev=now;if(t>=last){setCursor(last);stopPlay();}else setCursor(t);},80);$('play').textContent='Ⅱ';}));p.append(ctrl);
+    let ctrl=el('div',null,'controls');const step=dir=>{let q=dir>0?samples.find(q=>q.t>state.cursor+.01):samples.findLast(q=>q.t<state.cursor-.01);if(q)setCursor(q.t,q.i);};add(ctrl,button('‹ '+tr('Event','Ereignis'),()=>stepAnyEvent(-1)),button(tr('Event','Ereignis')+' ›',()=>stepAnyEvent(1)),button(tr('Focus cursor','Cursor fokussieren'),()=>jump(state.cursor,true)),select(tr('Detail axis', 'Detailachse'), [['distance','± m'],['time','± s']],state.inspectorAxis||'distance',v=>{state.inspectorAxis=v;render();}),labelInput('± m',numInput(rad,2,100,1,v=>{state.inspectorRadius=v;render();})),labelInput('± s',numInput(seconds,1,60,1,v=>{state.inspectorSeconds=v;render();})),button('⏮',()=>setCursor(first)),button('‹ '+tr('Sample','Messung'),()=>step(-1)),button(tr('Sample','Messung')+' ›',()=>step(1)),select(tr('Playback speed', 'Wiedergabegeschwindigkeit'), [['0.25','0.25×'],['0.5','0.5×'],['1','1×'],['2','2×'],['5','5×']],state.inspectorRate||'1',v=>state.inspectorRate=v),button(tr('Play / stop','Start / Stopp'),()=>{if(playTimer){stopPlay();return;}if(state.cursor<first||state.cursor>=last)setCursor(first);let prev=performance.now();playTimer=setInterval(()=>{let now=performance.now(),t=state.cursor+(now-prev)*Number(state.inspectorRate||1);prev=now;if(t>=last){setCursor(last);stopPlay();}else setCursor(t);},80);$('play').textContent='Ⅱ';}));p.append(ctrl);
     let c=canvas(p,'chart inspector-chart',tr('Spatial event detail','Räumliche Ereignisdetails')),details=el('div',null,'statgrid');p.append(details);legend(p,[[tr('Left','Links'),themeColor('--left')],[tr('Right','Rechts'),themeColor('--right')],[tr('Confirmation','Bestätigung'),'#f06292']]);p.append(note(tr('Relative bicycle trajectory from speed or adjacent fixes; no object contours. Points may overlap at stops. Unknown motion is not bridged.','Relative Fahrradbewegung aus Geschwindigkeit oder benachbarten GPS-Fixes; keine Objektkonturen. Punkte können im Stillstand überlappen. Unbekannte Bewegung wird nicht überbrückt.')));if(!spatial&&state.inspectorAxis!=='time')p.append(note(tr('Motion unavailable: using time axis','Bewegungsdaten fehlen: Zeitachse verwendet'),true));
     let geometry;function draw(){let o=context(c);if(!o)return;let {ctx,w,h}=o,x0=45,x1=w-14,y0=15,y1=h-30,mid=(y0+y1)/2,scale=(y1-y0)/2/350,X=x=>x0+(x+extent)/(2*extent)*(x1-x0);geometry={x0,x1};for(let cm=-300;cm<=300;cm+=100){rule(ctx,x0,mid-cm*scale,x1,mid-cm*scale,themeColor('--line'));text(ctx,cm===0?'0':(cm>0?'L ':'R ')+Math.abs(cm),x0-4,mid-cm*scale+4,themeColor('--muted'),'right');}let a=F(state.offsetL)?state.offsetL:0,b=F(state.offsetR)?state.offsetR:0;ctx.fillStyle='#00897b25';ctx.fillRect(x0,mid-a*scale,x1-x0,(a+b)*scale);for(let k=-extent;k<=extent;k+=niceStep(extent*2,6)){let x=X(k);rule(ctx,x,y0,x,y1,themeColor('--line'));text(ctx,fmt(k,1)+(spatial?' m':' s'),x,h-8,themeColor('--muted'),'center');}rule(ctx,X(0),y0,X(0),y1,'#f06292',[4,3]);for(const q of samples){for(const [v,sign,col] of [[q.l,1,themeColor('--left')],[q.r,-1,themeColor('--right')]]){if(!F(v))continue;ctx.fillStyle=q.i===state.selectedEvent?.sample&&sign===1?'#f06292':col;ctx.beginPath();ctx.arc(X(q.x),mid-sign*v*scale,q.i===state.selectedEvent?.sample?5:2.5,0,Math.PI*2);ctx.fill();}}let pos=axis(state.cursor);if(F(pos)&&Math.abs(pos)<=extent){let x=X(pos);ctx.lineWidth=4;rule(ctx,x,mid-a*scale,x,mid+b*scale,'#00897b');rule(ctx,x-8,mid,x+8,mid,'#00897b');ctx.lineWidth=1;rule(ctx,x,y0,x,y1,themeColor('--ink'),[4,3]);}}
     function update(){details.replaceChildren();const chosen=inspectionSample();let q=samples.find(v=>v.i===chosen)||null;stat(details,tr('Relative position','Relative Position'),fmt(axis(state.cursor),2)+(spatial?' m':' s'));stat(details,tr('Left clearance','Freiraum links'),fmt(q?q.l-state.offsetL:NA,1)+' cm');stat(details,tr('Right clearance','Freiraum rechts'),fmt(q?q.r-state.offsetR:NA,1)+' cm');stat(details,tr('Stored samples','Gespeicherte Messgruppen'),samples.length);stat(details,tr('Observed width','Beobachtete Breite'),fmt(q?q.l+q.r:NA,1)+' cm');stat(details,tr('Sample age','Zeitabstand'),fmt(q?Math.abs(q.t-state.cursor):NA,0)+' ms');if(state.selectedEvent)stat(details,tr('Confirmed stored','Bestätigt gespeichert'),fmt(state.selectedEvent.left,1)+' cm');}
@@ -2732,7 +2752,8 @@ function render() { if (!state.data)
     custom.append(p);
 } let ids = state.view === 'custom' ? state.custom : views[state.view][2]; if (state.maxPanel && ids.includes(state.maxPanel))
     ids = [state.maxPanel]; $('dashboard').replaceChildren(); if (!ids.length)
-    $('dashboard').append(el('div', tr('Choose panels above', 'Oben Ansichten auswählen'), 'empty')); overviewKPIs(); renderNavigator(); $('trackName').textContent = state.name; $('rangeLabel').textContent = duration(state.lo) + ' – ' + duration(state.hi); $('from').value = (state.lo / 1000).toFixed(3).replace(/\.?0+$/, ''); $('to').value = (state.hi / 1000).toFixed(3).replace(/\.?0+$/, ''); $('cursor').min = 0; $('cursor').max = state.data.duration; $('cursor').step = 1; $('cursor').value = state.cursor; for (let id of ids) {
+    $('dashboard').append(el('div', tr('Choose panels above', 'Oben Ansichten auswählen'), 'empty'));
+overviewKPIs(); renderNavigator(); $('trackName').textContent = state.name; $('rangeLabel').textContent = duration(state.lo) + ' – ' + duration(state.hi); $('from').value = (state.lo / 1000).toFixed(3).replace(/\.?0+$/, ''); $('to').value = (state.hi / 1000).toFixed(3).replace(/\.?0+$/, ''); $('cursor').min = 0; $('cursor').max = state.data.duration; $('cursor').step = 1; $('cursor').value = state.cursor; for (let id of ids) {
     let v = panels[id];
     if (!v)
         continue;
@@ -2743,7 +2764,7 @@ function render() { if (!state.data)
         state.custom = [...ids];
         state.view = 'custom';
     } state.custom = state.custom.filter(k => k !== id); state.maxPanel = ''; savePref(); render(); }));
-    if (['map','ride','measure','profile','gps','diag','metrics'].includes(id)) head.append(select([['selection',tr('Selection','Auswahl')],['all',tr('Entire track','Gesamte Fahrt')],['focus',tr('Event','Ereignis')],['independent',tr('Independent','Unabhängig')]],panelMode(id),v=>{state.panelModes[id]=v;if(v!=='independent')for(const k of Object.keys(state.localRanges))if(k===id||k.startsWith(id+':'))delete state.localRanges[k];render();}));
+    if (['map','ride','measure','profile','gps','diag','metrics'].includes(id)) head.append(select(tr('Chart range', 'Diagrammbereich'), [['selection',tr('Selection','Auswahl')],['all',tr('Entire track','Gesamte Fahrt')],['focus',tr('Event','Ereignis')],['independent',tr('Independent','Unabhängig')]],panelMode(id),v=>{state.panelModes[id]=v;if(v!=='independent')for(const k of Object.keys(state.localRanges))if(k===id||k.startsWith(id+':'))delete state.localRanges[k];render();}));
     let body = el('div', null, 'panel-body');
     add(panel, head, body);
     $('dashboard').append(panel);
@@ -3153,7 +3174,8 @@ document.addEventListener('drop', e => { e.preventDefault(); $('drop').classList
         openFile(f);
 } });
 document.addEventListener('keydown', e => { if (!state.data || $('workspace').hidden || /INPUT|SELECT|TEXTAREA|BUTTON|A/.test(e.target.tagName))
-    return; if (e.key === 'ArrowRight')
+    return;
+if (e.key === 'ArrowRight')
     $('next').click(); if (e.key === 'ArrowLeft')
     $('prev').click(); if (e.code === 'Space') {
     e.preventDefault();
