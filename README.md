@@ -122,6 +122,7 @@ and start with a fresh installation.
 ## More documentation
 
 * [Using the Classic web interface on your phone (English, with screenshots)](docs/software/firmware/classic/README.md)
+* [Developing the web interface](web/developers.md)
 * [openbikesensor.org](https://www.openbikesensor.org/)
 
 

@@ -58,7 +58,7 @@ for (const file of [
   "../tools/ublox-analyzer.html",
   "../tools/obs-track-analyzer.html",
 ]) {
-  const html = readFileSync(file, "utf8").replace("@css@", readFileSync("css/base.css", "utf8"));
+  const html = readFileSync(file, "utf8").replace("/* @css@ */", readFileSync("css/base.css", "utf8"));
   for (const result of (await validator.validateString(html)).results)
     errors(file, result.messages);
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/gi)) await script(file, js);

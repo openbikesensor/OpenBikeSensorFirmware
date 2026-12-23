@@ -22,7 +22,7 @@ async function capture(browser) {
   await page.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
-  await page.addInitScript(() => localStorage.setItem("obs.lastCheck", Date.now()));
+  await page.addInitScript(() => localStorage.setItem("obs.lastCheck", String(Date.now())));
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("response", (r) => {
@@ -104,4 +104,7 @@ async function capture(browser) {
   } finally {
     await browser.close();
   }
-})();
+})().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
