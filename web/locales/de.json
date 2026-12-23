@@ -121,7 +121,7 @@
   "stop": "Stopp",
   "serial": "GPS-Seriell",
   "dropped": "Verlorene Bytes",
-  "rawWarning": "Rohdaten können genaue Standorte enthalten. Seite während der Aufnahme geöffnet lassen.",
+  "rawWarning": "Rohdaten können genaue Positionen enthalten. Die Aufnahme endet beim Verlassen oder Ausblenden der Seite. Der Download umfasst die letzten 16 MiB.",
   "powerCycle": "GPS-Rücksetzung bestätigt. OpenBikeSensor aus- und wieder einschalten.",
   "restarted": "Empfänger antwortet nach Neustart",
   "position": "Aktuelle Position",
@@ -296,5 +296,15 @@
   "waitingData": "Warte auf Daten",
   "Fix": "GPS-Position",
   "sdTest": "SD-Verzeichnis lesbar",
-  "checkNote": "In Gebäuden ist der GPS-Empfang oft eingeschränkt. Dieser Test schreibt nichts auf die SD-Karte."
+  "checkNote": "In Gebäuden ist der GPS-Empfang oft eingeschränkt. Dieser Test schreibt nichts auf die SD-Karte.",
+  "whileVisible": "Solange die Seite sichtbar ist",
+  "logTail": "Der Download enthält nur die letzten 16 MiB.",
+  "archive": "Download wird vorbereitet …",
+  "readingTrack": "Fahrt wird von der SD-Karte gelesen …",
+  "openingAnalyzer": "Analyzer wird geladen …",
+  "parsingTrack": "Fahrt wird analysiert …",
+  "selectEmpty": "Leere Fahrten auswählen",
+  "headerOnly": "Nur Kopfzeilen",
+  "checkingTracks": "Kleine Fahrten werden geprüft …",
+  "emptySelected": "Ausgewählte Fahrten mit nur Kopfzeilen"
 }

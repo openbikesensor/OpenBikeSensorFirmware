@@ -839,3 +839,110 @@ test("SD folder rows are compact and GPS files explain their purpose", async ({ 
   await expect(page.getByText(/NEO-6 assistance/)).toBeVisible();
   await expect(page.getByText(/last position and time/)).toBeVisible();
 });
+
+test("only complete OBS headers without data are selected, never moved automatically", async ({
+  page,
+}) => {
+  const header =
+    "OBSDataFormat=2&MaximumMeasurementsPerLine=1&TrackId=test\n" +
+    "Date;Time;Millis;Comment;Latitude;Longitude;Altitude;Course;Speed;HDOP;Satellites;BatteryLevel;Left;Right;Confirmed;Marked;Invalid;InsidePrivacyArea;Factor;Measurements;Tms1;Lus1;Rus1\n";
+  const samples = {
+    blank: "",
+    valid: header,
+    windows: header.replaceAll("\n", "\r\n"),
+    missingColumn: header.replace("Altitude;", ""),
+    partial: header.slice(0, -4),
+    nofix: header + "01.01.2026;12:00:00;500;no fix;NaN;NaN\n",
+    malformed: "not a track\n",
+    single: header + ";",
+    hidden: header + "\n",
+    large: header + "a".repeat(4096),
+  };
+  const writes = [],
+    reads = [];
+  await page.addInitScript(() => localStorage.setItem("obs.lengths", "no"));
+  await page.route("**/api/v1/tracks?*", (r) =>
+    r.fulfill({
+      json: {
+        files: Object.entries(samples).map(([name, s]) => ({
+          name: name + ".obsdata.csv",
+          size: s.length,
+          dir: false,
+        })),
+        more: false,
+      },
+    }),
+  );
+  await page.route("**/sd?*", (r) => {
+    const name = new URL(r.request().url()).searchParams.get("path").slice(1).split(".")[0];
+    reads.push(name);
+    return r.fulfill({ body: samples[name] });
+  });
+  page.on("request", (r) => {
+    if (r.method() === "POST") writes.push(r.url());
+  });
+  await page.goto("/ui/");
+  await page.getByText("Select empty tracks").click();
+  await expect(page.locator(".file input:checked")).toHaveCount(2);
+  for (const name of ["valid", "windows"]) {
+    await expect(
+      page
+        .locator(".file")
+        .filter({ hasText: name + ".obsdata.csv" })
+        .locator("input"),
+    ).toBeChecked();
+  }
+  expect(writes).toEqual([]);
+  expect(reads).not.toContain("large");
+  expect(reads).not.toContain("blank");
+  await expect(page.getByText("Select empty tracks")).toBeDisabled();
+});
+
+test("track transfer and analyzer startup report progress and finish cleanly", async ({ page }) => {
+  let resumeFile, resumeTool;
+  const file = new Promise((resolve) => (resumeFile = resolve));
+  const tool = new Promise((resolve) => (resumeTool = resolve));
+  await page.route("**/sd?*", async (r) => {
+    await file;
+    await r.continue();
+  });
+  await page.route("**/ui/track.*.html", async (r) => {
+    await tool;
+    await r.continue();
+  });
+  await page.goto("/ui/");
+  await page.getByText("Analyze").first().click();
+  await expect(page.getByRole("progressbar", { name: /Reading track/ })).toBeVisible();
+  resumeFile();
+  await expect(page.getByRole("progressbar", { name: /Loading analyzer/ })).toBeVisible();
+  resumeTool();
+  await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
+  await expect(page.locator("#view progress")).toHaveCount(0);
+});
+
+test("open GPS capture stops when hidden and does not restart", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  let starts = 0;
+  await page.route("**/api/v1/gps/capture/start", (r) => {
+    starts++;
+    expect(r.request().postData()).toBe("seconds=visible");
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/ui/#serial");
+  await expect(page.getByLabel("Recording duration")).toHaveValue("visible");
+  await page.getByText("Record data").click();
+  await expect(page.getByText(/Dropped bytes/)).toBeVisible();
+  const stopped = page.waitForRequest("**/api/v1/gps/capture/stop");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await stopped;
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByText("Download", { exact: true })).toBeVisible();
+  await expect(page.locator("#view")).not.toContainText("null");
+  expect(starts).toBe(1);
+});

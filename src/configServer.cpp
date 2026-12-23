@@ -674,8 +674,9 @@ static const Route routes[] = {
   }},
   {"/api/v1/gps/capture/start", HTTP_POST, [](Request *q, Response *r) {
     const String seconds = getParameter(q->fields, "seconds", "60");
-    if (!api::number(seconds, 1, 300)) return api::fail(r, "invalid");
-    if (gpsCapture.start(seconds.toInt())) api::ok(r); else api::fail(r, "memory", 503);
+    const bool visible = seconds == "visible";
+    if (!visible && !api::number(seconds, 1, 300)) return api::fail(r, "invalid");
+    if (gpsCapture.start(visible ? 0 : seconds.toInt())) api::ok(r); else api::fail(r, "memory", 503);
   }, form},
   {"/api/v1/gps/capture", HTTP_GET, [](Request *, Response *r) {
     if (!gpsCapture.active()) return api::fail(r, "stopped", 409);
@@ -2322,6 +2323,8 @@ static void handleSd(Request *req, Response *res) {
     res->setHeader("Content-Type", dataType.c_str());
   }
 
+  // The body is chunked. Give the SPA a total without changing HTTP framing.
+  res->setHeader("X-File-Size", String(file.size()));
   res->unbuffered();
   uint8_t buffer[HTTP_UPLOAD_BUFLEN];
   size_t read;

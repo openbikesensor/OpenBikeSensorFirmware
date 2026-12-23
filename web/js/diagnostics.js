@@ -172,14 +172,20 @@ function requestStatistics(messages) {
 function captureControls(signal) {
   const output = stack();
   let stop = false;
-  const cancel = button("stop", () => {
+  function endCapture() {
     stop = true;
-  });
+  }
+  const cancel = button("stop", endCapture);
   cancel.hidden = true;
   const monitor = stack();
-  const duration = el("select", {}, ...[15, 30, 60, 120, 300].map((s) => new Option(s + " s", s)));
-  duration.value = prefs.get("captureSeconds") || "60";
-  if (!duration.value) duration.value = "60";
+  const duration = el(
+    "select",
+    {},
+    new Option(t("whileVisible"), "visible"),
+    ...[15, 30, 60, 120, 300].map((s) => new Option(s + " s", s)),
+  );
+  duration.value = prefs.get("captureSeconds") || "visible";
+  if (!duration.value) duration.value = "visible";
   duration.onchange = () => prefs.set("captureSeconds", duration.value);
   const stats = requestStatistics();
   stats.hidden = true;
@@ -195,7 +201,11 @@ function captureControls(signal) {
       offset = 0;
     stop = false;
     cancel.hidden = false;
+    // Bound the downloadable log, including long sessions. The ESP retains only 8 KiB.
     const chunks = [];
+    let retained = 0;
+    document.addEventListener("visibilitychange", endCapture);
+    window.addEventListener("pagehide", endCapture);
     let total = 0,
       lost = 0;
     try {
@@ -205,11 +215,12 @@ function captureControls(signal) {
         decoder.startObsStream();
         cancel.scrollIntoView({ block: "start" });
       }
-      const seconds = Number(duration.value);
+      const seconds = duration.value;
       await api("gps/capture/start", { seconds });
       started = true;
       stats.hidden = false;
-      const end = Date.now() + seconds * 1000;
+      const begin = Date.now();
+      const end = seconds === "visible" ? Infinity : begin + Number(seconds) * 1000;
       while (!stop && !signal.aborted && !document.hidden && Date.now() < end) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         if (signal.aborted || stop || document.hidden || Date.now() >= end) break;
@@ -219,19 +230,24 @@ function captureControls(signal) {
         const header = new DataView(data);
         lost = Math.max(header.getUint32(4, true), header.getUint32(0, true) - total);
         const chunk = data.slice(8);
-        chunks.push(chunk);
+        if (chunk.byteLength) chunks.push(chunk);
+        retained += chunk.byteLength;
+        while (retained > 16 * 1024 * 1024) retained -= chunks.shift().byteLength;
         decoder?.appendObsStream(new Uint8Array(chunk), header.getUint32(0, true) !== offset);
-        offset = header.getUint32(0, true) + chunk.byteLength;
+        offset = (header.getUint32(0, true) + chunk.byteLength) >>> 0;
         total += data.byteLength - 8;
-        const remaining = Math.max(0, Math.ceil((end - Date.now()) / 1000));
-        output.replaceChildren(
-          remaining + " s · " + bytes(total) + " · " + t("dropped") + " " + lost,
-        );
+        const clock =
+          seconds === "visible"
+            ? Math.floor((Date.now() - begin) / 1000)
+            : Math.max(0, Math.ceil((end - Date.now()) / 1000));
+        output.replaceChildren(clock + " s · " + bytes(total) + " · " + t("dropped") + " " + lost);
       }
     } catch (e) {
       // The ESP may finish the timed capture during the last TLS handshake.
       if (e.message !== "stopped" || !total) throw e;
     } finally {
+      document.removeEventListener("visibilitychange", endCapture);
+      window.removeEventListener("pagehide", endCapture);
       stats.hidden = true;
       if (started) await api("gps/capture/stop", {}).catch(() => {});
       start.disabled = stream.disabled = duration.disabled = false;
@@ -242,6 +258,7 @@ function captureControls(signal) {
         const log = new Blob(chunks);
         output.replaceChildren(
           bytes(total) + " · " + t("dropped") + " " + lost,
+          retained < total ? hint("logTail") : "",
           row(
             button("download", () => download(log, "OBS.ubx")),
             decoder

@@ -231,17 +231,32 @@ textarea {
   height: 17rem;
   font: 0.9rem monospace;
 }
+progress {
+  width: 100%;
+  accent-color: var(--blue);
+}
+.file-list {
+  gap: 0;
+  padding-block: 0.45rem;
+}
+.file-list > .row:first-child {
+  padding-bottom: 0.35rem;
+}
 .file {
+  gap: 0.45rem;
   border-top: 1px solid var(--line);
-  padding: 0.45rem 0;
+  padding: 0.3rem 0;
 }
 .file label {
   flex: 1;
 }
 .file label div {
+  gap: 0.08rem;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.file button {
+.file .button {
+  padding-inline: 0.6rem;
   font-size: 0.9rem;
 }
 .actions {

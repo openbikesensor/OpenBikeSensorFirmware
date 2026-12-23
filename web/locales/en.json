@@ -121,7 +121,7 @@
   "stop": "Stop",
   "serial": "GPS serial",
   "dropped": "Dropped bytes",
-  "rawWarning": "Raw logs may contain precise locations. Keep this page open while recording.",
+  "rawWarning": "Raw data may contain precise locations. Recording stops when you leave or hide this page. The download keeps the latest 16 MiB.",
   "powerCycle": "GPS reset acknowledged. Switch the OpenBikeSensor off and on again.",
   "restarted": "Receiver responded after restart",
   "position": "Current position",
@@ -296,5 +296,15 @@
   "waitingData": "Waiting for data",
   "Fix": "GPS fix",
   "sdTest": "SD root readable",
-  "checkNote": "GPS reception indoors can be limited. This test does not write to the SD card."
+  "checkNote": "GPS reception indoors can be limited. This test does not write to the SD card.",
+  "whileVisible": "While this page is visible",
+  "logTail": "Download contains only the latest 16 MiB.",
+  "archive": "Preparing download…",
+  "readingTrack": "Reading track from SD card…",
+  "openingAnalyzer": "Loading analyzer…",
+  "parsingTrack": "Analyzing track…",
+  "selectEmpty": "Select empty tracks",
+  "headerOnly": "Header only",
+  "checkingTracks": "Checking small tracks for empty files…",
+  "emptySelected": "Tracks with headers only selected"
 }

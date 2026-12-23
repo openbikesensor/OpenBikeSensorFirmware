@@ -42,6 +42,7 @@ function clearFiles() {
 function distanceLabel(file) {
   const d = distances.get(file.path);
   if (!d || d.size !== file.size) return bytes(file.size);
+  if (d.headerOnly) return bytes(file.size) + " · " + t("headerOnly");
   const metres = d.metres;
   const length =
     metres == null
@@ -98,6 +99,58 @@ const sdPath = (path) => "/sd?" + new URLSearchParams({ path });
 const bytes = (n) =>
   new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(n / 1024) + " KiB";
 const isTrack = (path) => path.endsWith(".obsdata.csv");
+// OBS writes one metadata line and a column line. No GPS fix is not evidence
+// of an empty ride. Reject even a partial data row or an incomplete header.
+function headerOnly(text) {
+  if (text.length > 4096) return false;
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length !== 2 || !/^OBSDataFormat=\d+&/.test(lines[0])) return false;
+  const count = Number(new URLSearchParams(lines[0]).get("MaximumMeasurementsPerLine"));
+  if (!Number.isInteger(count) || count < 1 || count > 100) return false;
+  // Match the complete column line written by src/writer.cpp.
+  const columns =
+    "Date;Time;Millis;Comment;Latitude;Longitude;Altitude;Course;Speed;HDOP;Satellites;" +
+    "BatteryLevel;Left;Right;Confirmed;Marked;Invalid;InsidePrivacyArea;Factor;Measurements;";
+  if (!lines[1].startsWith(columns)) return false;
+  const fields = lines[1].slice(columns.length).split(";");
+  if (fields.length !== count * 3) return false;
+  for (let i = 1; i <= count; i++) {
+    const j = (i - 1) * 3;
+    if (fields[j] !== "Tms" + i || fields[j + 1] !== "Lus" + i || fields[j + 2] !== "Rus" + i)
+      return false;
+  }
+  return true;
+}
+async function findEmptyTracks(files, content, signal) {
+  // Current OBS headers are about 1 KiB. Always verify the full candidate on SD.
+  const candidates = files.filter((f) => f.size > 0 && f.size <= 4096);
+  const matches = [];
+  const progress = fileProgress("checkingTracks");
+  let cancelled = false;
+  progress.node.append(
+    button("cancel", () => {
+      cancelled = true;
+    }),
+  );
+  view.prepend(progress.node);
+  content.inert = true;
+  progress.node.scrollIntoView({ block: "nearest" });
+  try {
+    for (const [i, file] of candidates.entries()) {
+      progress.show("checkingTracks", i, candidates.length, i + 1 + "/" + candidates.length);
+      const blob = await request(sdPath(file.path), null, "blob", signal);
+      if (blob.size !== file.size) throw Error("incomplete");
+      const text = await blob.text();
+      if (cancelled || signal.aborted) return;
+      if (headerOnly(text)) matches.push(file);
+    }
+    return matches;
+  } finally {
+    content.inert = false;
+    progress.node.remove();
+  }
+}
 function trackTime(name) {
   const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})\.(\d{2})\.(\d{2})-/.exec(name);
   if (!match) return name;
@@ -130,7 +183,33 @@ function tarHeader(name, size) {
   );
   return header;
 }
+function fileProgress(key) {
+  const label = el("span", { role: "status" }, t(key));
+  const bar = el("progress", { ariaLabel: t(key) });
+  const node = stack(label, bar);
+  return {
+    node,
+    show(stage, done, total, detail = "") {
+      label.textContent = t(stage) + (detail ? " · " + detail : "");
+      bar.ariaLabel = t(stage);
+      if (total) {
+        bar.max = total;
+        bar.value = done;
+      } else bar.removeAttribute("value");
+    },
+  };
+}
 async function archive(files, signal) {
+  const progress = fileProgress("archive");
+  view.prepend(progress.node);
+  progress.node.scrollIntoView({ block: "nearest" });
+  try {
+    await pack(files, signal, progress);
+  } finally {
+    progress.node.remove();
+  }
+}
+async function pack(files, signal, progress) {
   let parts = [],
     total = 0,
     index = 1;
@@ -143,14 +222,22 @@ async function archive(files, signal) {
     parts = [];
     total = 0;
   }
-  for (const file of files) {
+  for (const [i, file] of files.entries()) {
     signal.throwIfAborted();
+    progress.show("archive", i, files.length, i + 1 + "/" + files.length);
     if (total + file.size + 2048 > 64 * 1024 * 1024) flush();
     if (file.size > 64 * 1024 * 1024 - 2048 || new TextEncoder().encode(file.name).length > 100) {
       view.prepend(link(file.name, sdPath(file.path)));
       continue;
     }
-    const blob = await request(sdPath(file.path), null, "blob", signal);
+    const blob = await request(sdPath(file.path), null, "blob", signal, (done) =>
+      progress.show(
+        "archive",
+        i + done / (file.size || 1),
+        files.length,
+        i + 1 + "/" + files.length + " · " + bytes(done),
+      ),
+    );
     if (blob.size !== file.size) throw Error("incomplete");
     const padding = new Uint8Array((512 - (blob.size % 512)) % 512);
     parts.push(tarHeader(file.name, blob.size), blob, padding);
@@ -262,9 +349,21 @@ async function track(path, signal) {
       location.hash = "tracks";
     }),
   );
-  const blob = await request(sdPath(path), null, "blob", signal);
-  const text = await blob.text();
-  if (!signal.aborted) await analyzer("track", { text, size: blob.size, name: file.name, path });
+  const progress = fileProgress("readingTrack");
+  view.append(progress.node);
+  try {
+    const blob = await request(sdPath(path), null, "blob", signal, (done, total) =>
+      progress.show("readingTrack", done, total, bytes(done) + (total ? " / " + bytes(total) : "")),
+    );
+    const text = await blob.text();
+    signal.throwIfAborted();
+    progress.show("openingAnalyzer");
+    await analyzer("track", { text, size: blob.size, name: file.name, path }, view, () =>
+      progress.show("parsingTrack"),
+    );
+  } finally {
+    progress.node.remove();
+  }
 }
 async function fileBrowser(tracks, path, signal) {
   const content = stack();
@@ -277,6 +376,8 @@ async function fileBrowser(tracks, path, signal) {
     const cached = directories.get(key);
     if (cached && Date.now() - cached.time < 60000) return cached.files;
     const files = [];
+    const loading = el("div", { role: "status" }, t("loading"));
+    content.replaceChildren(loading);
     for (let offset = 0; ; offset += 64) {
       signal.throwIfAborted();
       const page = await api(
@@ -290,9 +391,11 @@ async function fileBrowser(tracks, path, signal) {
       for (const f of page.files)
         files.push({ ...f, path: (dir === "/" ? "" : dir) + "/" + f.name });
       if (!page.more) break;
+      loading.textContent = t("loading") + " · " + files.length;
       // Keep the first page readable while the device scans the rest.
       if (!offset) {
         const preview = card();
+        preview.className = "file-list";
         for (const file of files) {
           if (!hidden && file.name.startsWith(".")) continue;
           preview.append(
@@ -305,7 +408,7 @@ async function fileBrowser(tracks, path, signal) {
             ),
           );
         }
-        content.replaceChildren(el("div", { role: "status" }, t("loading")), preview);
+        content.replaceChildren(loading, preview);
       }
     }
     if (directories.size >= 12) directories.delete(directories.keys().next().value);
@@ -348,9 +451,10 @@ async function fileBrowser(tracks, path, signal) {
         try {
           const blob = await request(sdPath(file.path), null, "blob", signal);
           if (blob.size !== file.size || signal.aborted) return;
-          const metres = estimateDistance(await blob.text());
+          const text = await blob.text();
+          const metres = estimateDistance(text);
           if (!label.isConnected || signal.aborted) return;
-          distances.set(file.path, { size: file.size, metres });
+          distances.set(file.path, { size: file.size, metres, headerOnly: headerOnly(text) });
           label.textContent = distanceLabel(file);
         } catch {
           return;
@@ -385,6 +489,7 @@ async function fileBrowser(tracks, path, signal) {
       const list = card(),
         side = el("aside"),
         choices = stack();
+      list.className = "file-list";
       const all = check("selectAll");
       const controls = row(
         button("refresh", async () => {
@@ -433,7 +538,9 @@ async function fileBrowser(tracks, path, signal) {
         };
         content.replaceChildren(controls, show);
       }
+      let empty;
       function choose() {
+        if (empty) empty.disabled = selected.size > 0;
         const items = [...selected];
         all.firstChild.checked = !!items.length && items.length === regular.length;
         all.firstChild.indeterminate = !!items.length && !all.firstChild.checked;
@@ -468,7 +575,23 @@ async function fileBrowser(tracks, path, signal) {
           else selected.delete(f);
         render();
       };
-      if (regular.length) list.append(all);
+      if (regular.length) {
+        const tools = row(all);
+        if (tracks && path !== "/trash") {
+          empty = button("selectEmpty", async () => {
+            const matches = await findEmptyTracks(regular, content, signal);
+            if (!matches) return;
+            for (const file of matches) {
+              selected.add(file);
+              distances.set(file.path, { size: file.size, headerOnly: true });
+            }
+            render();
+            notice(t("emptySelected") + " " + matches.length);
+          });
+          tools.append(empty);
+        }
+        list.append(tools);
+      }
       if (!visible.length) list.append(hint("empty"));
       for (const f of visible) {
         if (f.dir) {

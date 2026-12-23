@@ -8,7 +8,30 @@ function serial(run) {
   queue = result.catch(() => {});
   return result;
 }
-function request(path, body = null, format = "auto", signal = current.signal) {
+async function readBlob(response, progress) {
+  const size = Number(
+    response.headers.get("X-File-Size") || response.headers.get("Content-Length"),
+  );
+  if (!progress || !response.body) return response.blob();
+  const reader = response.body.getReader();
+  const parts = [];
+  let received = 0,
+    lastUpdate = -Infinity;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    received += value.byteLength;
+    const now = performance.now();
+    if (now - lastUpdate >= 100 || received === size) {
+      progress(received, size);
+      lastUpdate = now;
+    }
+  }
+  if (size && received !== size) throw Error("incomplete");
+  return new Blob(parts);
+}
+function request(path, body = null, format = "auto", signal = current.signal, progress) {
   const key = path + "|" + format;
   if (!body && reads.get(key)?.signal === signal) return reads.get(key).result;
   const result = serial(async () => {
@@ -43,7 +66,7 @@ function request(path, body = null, format = "auto", signal = current.signal) {
           });
         }
         const result = await (format === "blob"
-          ? response.blob()
+          ? readBlob(response, progress)
           : json
             ? response.json()
             : response.text());
@@ -122,7 +145,7 @@ function upload(path, file, progress) {
       }),
   );
 }
-function analyzer(kind, data, mount = view) {
+function analyzer(kind, data, mount = view, parsing) {
   const frame = el("iframe", { title: t(kind), allowFullscreen: true });
   const signal = current.signal;
   return serial(
@@ -138,19 +161,20 @@ function analyzer(kind, data, mount = view) {
           resolve();
         };
         signal.addEventListener("abort", done, { once: true });
-        frame.onload = () => {
+        frame.onload = async () => {
           clearTimeout(timer);
           try {
             const child = frame.contentWindow;
             if (kind === "track") {
               const tool = child.OBSAnalyzer;
-              tool.loadText(data.text, data.name).then(() => {
-                if (signal.aborted || !tool.state.distance) return;
+              parsing?.();
+              await tool.loadText(data.text, data.name);
+              if (!signal.aborted && tool.state.distance) {
                 const metres = tool.state.connected.some(Boolean)
                   ? tool.state.distance.at(-1)
                   : null;
                 distances.set(data.path, { size: data.size, metres });
-              });
+              }
             } else if (data) child.loadObsCapture(data);
             resolve(child);
           } catch {
