@@ -81,6 +81,7 @@ static bool httpOptIn;
 static const IPAddress obsApAddress(172, 20, 0, 1);
 enum class CertificateAction { None, Renew, Replace, Format };
 static CertificateAction pendingAction;
+static PowerAction pendingPower;
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
@@ -716,6 +717,18 @@ static const Route routes[] = {
   {"/api/v1/gps/factory", HTTP_POST, [](Request *, Response *r) {
     if (gps.factoryReset()) api::ok(r); else api::fail(r, "receiver", 503);
   }},
+  {"/api/v1/power", HTTP_POST, [](Request *q, Response *r) {
+    if (q->fields.size() != 1) return api::fail(r, "invalid");
+    const String mode = getParameter(q->fields, "mode");
+    if (mode == "server") pendingPower = PowerAction::Server;
+    else if (mode == "road") pendingPower = PowerAction::Road;
+    else if (mode == "off" && obsVariant() == ObsVariant::Pro21) pendingPower = PowerAction::Off;
+    else return api::fail(r, "invalid");
+    // The main loop takes over once dispatch has finished the response and released the lock.
+    nativeHttpsReady = false;
+    r->setStatusCode(202);
+    api::ok(r);
+  }, {Body::Form, 32}},
   {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
     r->setStatusCode(202);
     api::ok(r);
@@ -2444,7 +2457,8 @@ static void handleHttpAction(Request *req, Response *res) {
   sendRedirect(res, "/");
 }
 
-void configServerHandle() {
+PowerAction configServerHandle() {
+  if (pendingPower != PowerAction::None) return pendingPower;
   if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
   if (dnsServer) {
     dnsServer->processNextRequest();
@@ -2452,6 +2466,7 @@ void configServerHandle() {
   if (obsImprov) {
     obsImprov->handle();
   }
+  return PowerAction::None;
 }
 
 static void handleFirmwareUpdateSd(Request *, Response * res) {

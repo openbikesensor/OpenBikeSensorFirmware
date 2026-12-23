@@ -33,7 +33,8 @@ function rideAcross(signal) {
     angle += (next - x) / 22;
     x = next;
     bike.style.transform = "translateX(" + x + "px)";
-    for (const wheel of wheels) wheel.style.transform = "rotate(" + angle + "rad)";
+    for (const wheel of wheels)
+      wheel.style.transform = "rotate(" + angle + "rad)";
     const crank = (angle * direction) / 2;
     leg.setAttribute(
       "d",
@@ -81,7 +82,10 @@ function about() {
         external("Website", "https://www.openbikesensor.org/"),
         external("docs", "https://www.openbikesensor.org/docs/"),
         external("forum", "https://forum.openbikesensor.org/"),
-        external("GitHub", "https://github.com/openbikesensor/OpenBikeSensorFirmware/issues"),
+        external(
+          "GitHub",
+          "https://github.com/openbikesensor/OpenBikeSensorFirmware/issues",
+        ),
       ),
     ),
     card(
@@ -91,9 +95,15 @@ function about() {
         "LGPL-3.0-or-later",
         "https://github.com/openbikesensor/OpenBikeSensorFirmware/blob/main/LICENSE",
       ),
-      external("Logo · Lukas Betzler", "https://github.com/turbo-distortion/OpenBikeSensor-Logo"),
+      external(
+        "Logo · Lukas Betzler",
+        "https://github.com/turbo-distortion/OpenBikeSensor-Logo",
+      ),
       hint("favicon"),
-      external("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
+      external(
+        "CC BY-SA 4.0",
+        "https://creativecommons.org/licenses/by-sa/4.0/",
+      ),
     ),
   );
 }
@@ -107,16 +117,19 @@ const menuPaths = {
 
   selftest: "M5 4h14v17H5zM9 3h6v3H9zM8 13l3 3 5-6",
   serial: "M3 4h18v16H3zM6 9l3 3-3 3m6 0h5",
-  device: "M6 6h12v12H6zM9 9h6v6H9zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3",
+  device:
+    "M6 6h12v12H6zM9 9h6v6H9zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3",
   sd: "M4 21V9l6-6h10v18zM12 6v3m4-3v3M8 16h8v5H8z",
   gps: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 2v4m0 12v4M2 12h4m12 0h4M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
   bluetooth: "M6 6l12 12-6 4V2l6 4L6 18",
   about: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 11v6m0-10v.4",
-  portal: "M7 18H6a4 4 0 0 1-1-8a7 7 0 0 1 14 1a3.5 3.5 0 0 1-1 7h-1M12 21V11m-4 4 4-4 4 4",
+  portal:
+    "M7 18H6a4 4 0 0 1-1-8a7 7 0 0 1 14 1a3.5 3.5 0 0 1-1 7h-1M12 21V11m-4 4 4-4 4 4",
   wifi: "M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 19v.5",
   bike: "M5 13a4 4 0 1 0 0 8a4 4 0 1 0 0-8M19 13a4 4 0 1 0 0 8a4 4 0 1 0 0-8M5 17l4-9 3 9H5m7 0 5-9H9L8 5m-2 0h4m9 12L16 4h3",
   maps: "M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15m6-12v15",
-  privacy: "M12 22S4 14 4 10a8 8 0 0 1 16 0c0 4-8 12-8 12zM12 7a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
+  privacy:
+    "M12 22S4 14 4 10a8 8 0 0 1 16 0c0 4-8 12-8 12zM12 7a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
   display: "M2 4h20v13H2zM12 17v3m-5 0h10M6 13V9m4 4V7m4 6v-2m4 2V8",
   backup: "M4 10a9 9 0 1 1 1 7M4 4v6h6M13 8v5l3 2",
   security: "M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8 12l3 3 5-6",
@@ -147,20 +160,62 @@ function deviceActions() {
   original.prepend(menuIcon("original"));
   return row(original);
 }
+const powerButton = $("#power");
+powerButton.append(menuIcon("reboot"));
+powerButton.onclick = openPower;
+function openPower() {
+  if (dirty) return notice(t("saveFirst"), true);
+  if (view.querySelector("[inert]")) return notice(t("powerBusy"), true);
+  const dialog = el("dialog", { onclose: () => dialog.remove() });
+  dialog.setAttribute("aria-labelledby", "powerTitle");
+  const options = stack(el("h2", { id: "powerTitle" }, t("powerOptions")));
+  for (const mode of ["server", "road", "off"]) {
+    if (mode === "off" && device.variant !== "OBS Pro v2.1") continue;
+    const label = mode + "Power";
+    const action = button(
+      label,
+      async () => {
+        if (!confirm(t(label) + "?")) return;
+        options.inert = true;
+        dialog.oncancel = (event) => event.preventDefault();
+        try {
+          await api("power", { mode });
+          current.abort();
+          powerButton.disabled = true;
+          view.replaceChildren(el("p", {}, t(label + "Hint")));
+          if (mode === "server")
+            view.append(button("refresh", () => location.reload()));
+          $("h1").textContent = t(label);
+          notice();
+          window.scrollTo(0, 0);
+        } finally {
+          dialog.close();
+        }
+      },
+      mode === "off" ? "danger" : "",
+    );
+    options.append(stack(action, hint(label + "Hint")));
+  }
+  const cancel = button("cancel", () => dialog.close());
+  cancel.autofocus = true;
+  options.append(cancel);
+  dialog.append(options);
+  document.body.append(dialog);
+  dialog.showModal();
+}
 function rebootButton() {
-  const reboot = button("reboot", async () => {
-    if (confirm(t("reboot") + "?")) {
-      await api("reboot", {});
-      notice(t("restartNeeded"));
-    }
-  });
+  const reboot = button("reboot", openPower);
   reboot.prepend(menuIcon("reboot"));
   return reboot;
 }
 function parentLink(page, arg, source) {
   const back = $(".parent-link");
   back.hidden = true;
-  let key = sections.includes(page) ? "settings" : menus.more.includes(page) ? "more" : null;
+  let key = sections.includes(page)
+    ? "settings"
+    : menus.more.includes(page)
+      ? "more"
+      : null;
   if (page === "bluetooth" && arg !== "settings") key = "more";
   let dir = "/";
   if (page === "track" || (page === "sd" && arg && arg !== "%2F")) {
@@ -186,6 +241,7 @@ async function navigate(force = false) {
   const [key, arg, source] = lastHash.slice(1).split("/");
   const page = key || "tracks";
   document.documentElement.lang = lang;
+  powerButton.title = powerButton.ariaLabel = t("powerOptions");
   $("#language").textContent = lang === "en" ? "DE" : "EN";
   nav.replaceChildren();
   const active =
@@ -217,7 +273,9 @@ async function navigate(force = false) {
     nav.append(a);
   }
   nav.append(el("div", { className: "desktop" }, deviceActions()));
-  $("#version").textContent = device.firmware ? device.hardware + " · " + device.firmware : "";
+  $("#version").textContent = device.firmware
+    ? device.hardware + " · " + device.firmware
+    : "";
   $("#name").textContent = device.name || "OpenBikeSensor";
   $("h1").textContent = t(page);
   document.title = t(page) + " · OpenBikeSensor";
@@ -233,6 +291,7 @@ async function navigate(force = false) {
       const data = await api("status");
       if (signal.aborted) return;
       device = data;
+      powerButton.disabled = false;
       $("#version").textContent = device.hardware + " · " + device.firmware;
       $("#name").textContent = device.name;
     }
@@ -240,7 +299,11 @@ async function navigate(force = false) {
     if (Object.hasOwn(menus, page)) menu(page);
     else if (sections.includes(page)) await settings(page, signal);
     else if (page === "tracks" || page === "sd")
-      await fileBrowser(page === "tracks", decodeURIComponent(arg || "/"), signal);
+      await fileBrowser(
+        page === "tracks",
+        decodeURIComponent(arg || "/"),
+        signal,
+      );
     else if (page === "track") await track(decodeURIComponent(arg), signal);
     else if (page === "selftest") selfTest(signal);
     else if (page === "serial") view.append(captureControls(signal));

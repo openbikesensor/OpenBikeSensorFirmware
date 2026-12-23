@@ -40,6 +40,9 @@ async function capture(browser) {
   await expect(page.locator(".folder-count").nth(1)).toHaveText("1");
   await expect(page.locator(".file").last()).toContainText("Header only");
   await shot("tracks");
+  await page.locator("#power").click();
+  await shot("power");
+  await page.getByRole("dialog").getByText("Cancel").click();
   await page.getByText("Analyze", { exact: true }).first().click();
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("#workspace")).toBeVisible();

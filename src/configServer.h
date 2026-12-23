@@ -45,7 +45,8 @@
 void startServer(ObsConfig *pConfig);
 bool configServerWasConnectedViaHttp();
 void uploadTracks(obshttp::Response *res = nullptr);
-void configServerHandle();
+enum class PowerAction { None, Server, Road, Off };
+PowerAction configServerHandle();
 
 void processCertificateAction();
 void processServerTransfer();

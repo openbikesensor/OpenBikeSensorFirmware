@@ -48,6 +48,10 @@ The ESP accepts **one HTTPS connection**, reuses it for up to **four requests** 
 - SD listings arrive in pages of 64. Show the first page early and enable bulk operations only after the listing is complete. Refresh invalidates cached data. Background length estimation reads visible files up to 128 KiB one at a time.
 - Keep optional internet access separate. The browser looks up releases, the ESP downloads the selected image, and local file installation remains available offline. Map tiles and road queries have separate permissions. Never send device credentials to external hosts.
 
+## Power controls
+
+The header and Backup page share `openPower()`. The authenticated `POST /api/v1/power` accepts one form field, `mode=server`, `mode=road` or `mode=off`. Both the UI and firmware restrict shutdown to Pro v2.1. A 202 acknowledges the request. The main loop acts after the response, using the physical shutdown routine or an ESP restart. The server request lives in RTC memory for one software restart only. Road mode follows normal startup, including physical button overrides. Keep the existing reboot endpoint for older clients.
+
 ## Change a setting
 
 Follow an existing section such as **Bike** through the stack.

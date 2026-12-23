@@ -30,7 +30,9 @@
 #include "SPIFFS.h"
 #include <algorithm>
 #include <driver/rtc_io.h>
+#include <esp_attr.h>
 #include <esp_bt.h>
+#include <esp_system.h>
 #include <esp_partition.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
@@ -352,7 +354,13 @@ static void waitForGpsFix(bool pro21) {
   }
 }
 
+// Retain the request for one software restart only, without writing flash.
+static constexpr uint32_t SERVER_BOOT = 0x4f425357;
+RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
+
 void setup() {
+  const bool restartInServer = esp_reset_reason() == ESP_RST_SW && nextBoot == SERVER_BOOT;
+  nextBoot = 0;
   Serial.begin(115200);
   log_i("openbikesensor.org - OBS/%s", OBSVersion);
 
@@ -417,7 +425,7 @@ void setup() {
   // Check, if the button is pressed
   // Enter configuration mode and enable OTA
   //##############################################################
-  bool triggerServerMode = false;
+  bool triggerServerMode = restartInServer;
   if (Serial.peek() == 'I') {
     log_i("IMPROV char detected on serial, will start in server mode.");
     triggerServerMode = true;
@@ -504,7 +512,13 @@ void serverLoop() {
   processServerTransfer();
   std::lock_guard<std::mutex> lock(configServerMutex());
   gps.handle();
-  configServerHandle();
+  const auto power = configServerHandle();
+  if (power != PowerAction::None) {
+    delay(350); // Allow the HTTP acknowledgement to reach the client.
+    if (power == PowerAction::Off) powerOffPro21();
+    nextBoot = power == PowerAction::Server ? SERVER_BOOT : 0;
+    esp_restart();
+  }
   sensorManager->pollDistancesAlternating();
   handleButtonInServerMode();
 }

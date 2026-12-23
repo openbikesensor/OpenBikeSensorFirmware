@@ -88,8 +88,14 @@ class Handler(BaseHTTPRequestHandler):
         if scenario == "auth":
             return self.send({"error": "PIN"}, 401)
         if key == "status":
-            return self.send(dict(name=settings["name"], hardware="Classic", portal=settings["tokenSet"],
+            return self.send(dict(name=settings["name"], hardware="Classic", variant="OBS Classic", portal=settings["tokenSet"],
                                   firmware=versions["firmware"], flash=versions["flash"], online=True))
+        if key == "power":
+            if self.command != "POST":
+                return self.send({"error": "method"}, 405)
+            if data not in ({"mode": "server"}, {"mode": "road"}):
+                return self.send({"error": "invalid"}, 400)
+            return self.send(dict(ok=True), 202)
         if key == "settings":
             return self.send(settings)
         if key == "settings/reset":

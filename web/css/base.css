@@ -56,6 +56,27 @@ header {
   border-bottom: 1px solid var(--line);
   flex-wrap: nowrap;
 }
+header #power,
+header #language {
+  padding: 0;
+  flex: 0 0 44px;
+  justify-content: center;
+}
+@media (width <= 360px) {
+  header {
+    gap: 0.35rem;
+  }
+}
+dialog {
+  width: min(23rem, 92vw);
+  background: var(--paper);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
 header div,
 .grow {
   flex: 1;

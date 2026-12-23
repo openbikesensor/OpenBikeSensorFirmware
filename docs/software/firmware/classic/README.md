@@ -19,7 +19,14 @@ These English screenshots show the v0.24 development interface at 375 × 812 pix
 <img src="settings.png" width="275" alt="Settings menu with Portal, Wi-Fi, Bike, Maps and Privacy zones">
 <img src="more.png" width="275" alt="More menu with Device details, Self-test, SD card, GPS and GPS serial">
 
-**To record your next ride**, switch the Classic off and back on without holding the button. Server mode is for setup and review.
+### Choose the next start mode
+
+Save any edits, then tap the power icon beside the language button. Choose a mode and confirm, or tap **Cancel** to keep working.
+
+- **Restart in road mode** disconnects the web interface and prepares the Classic to record your ride. You can also switch it off and back on without holding the handlebar button.
+- **Restart in server mode** brings the web interface back for this restart only. Reconnect to Wi-Fi and refresh the page. If the address changed, use the IP shown on the OLED.
+
+<img src="power.png" width="275" alt="Power options for restarting the Classic in server or road mode">
 
 ## Set up your bike
 

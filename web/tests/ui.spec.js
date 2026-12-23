@@ -1312,3 +1312,59 @@ test("German event list separates stored and calculated clearance at phone width
   await expect(panel).toContainText("Sensorabstand");
   await expect(panel).toContainText("Abstand ab Lenker: L 82 / R 100 cm");
 });
+test("power options confirm one request and limit shutdown to Pro v2.1", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/v1/power")) posts.push(r.postData());
+  });
+  const power = page.getByRole("button", { name: "Power options" });
+  const dialog = page.getByRole("dialog");
+  await page.goto("./#backup");
+  await page.getByText("Restart OpenBikeSensor", { exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Power off")).toHaveCount(0);
+  await dialog.getByText("Cancel").click();
+  await power.click();
+  await checkAccessibility(page);
+  page.once("dialog", (d) => d.dismiss());
+  await dialog.getByText("Restart in road mode").click();
+  await expect(dialog).toBeVisible();
+  expect(posts).toEqual([]);
+  page.once("dialog", (d) => d.accept());
+  await dialog.getByText("Restart in server mode").click();
+  await expect(page.getByRole("button", { name: "Refresh" })).toBeVisible();
+  for (const variant of ["OBS Pro v2.2/v2.3", "OBS Pro v2.1"]) {
+    const canSleep = variant === "OBS Pro v2.1";
+    await page.route("**/api/v1/status", (r) =>
+      r.fulfill({ json: { variant, hardware: "Pro", firmware: "v0.24-dev", name: "Test" } }),
+    );
+    if (canSleep)
+      await page.route("**/api/v1/power", (r) => r.fulfill({ status: 202, json: { ok: true } }));
+    await page.reload();
+    await power.click();
+    await expect(dialog.getByText("Power off")).toHaveCount(canSleep ? 1 : 0);
+    page.once("dialog", (d) => d.accept());
+    await dialog.getByText(canSleep ? "Power off" : "Restart in road mode").click();
+    await expect(power).toBeDisabled();
+  }
+  expect(posts).toEqual(["mode=server", "mode=road", "mode=off"]);
+});
+test("German power dialog supports Escape and protects unsaved settings", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("./#bike");
+  await page.getByLabel("Left (cm)").waitFor();
+  await page.locator("#language").click();
+  const power = page.getByRole("button", { name: "Ein/Aus" });
+  await power.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Im Fahrmodus neu starten")).toBeVisible();
+  expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.locator('input[name="left"]').fill("45");
+  await power.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("#notice")).toHaveText("Bitte zuerst speichern.");
+  await expect(page.locator('input[name="left"]')).toHaveValue("45");
+});
