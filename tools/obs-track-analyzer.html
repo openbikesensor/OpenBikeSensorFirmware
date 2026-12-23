@@ -26,6 +26,24 @@ Run About > Self-tests after changes. See embedded requirements for scope.
 .embedded summary {cursor:pointer;padding:8px;font-weight:600}
 .embedded #nav {margin:4px 0}
 .embedded #trackName {display:none}
+.embedded .event-bar {display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.embedded .event-bar strong {flex:1;text-align:center;line-height:1.35;font-variant-numeric:tabular-nums}
+.embedded .event-bar button {min-width:44px;min-height:44px;font-size:18px}
+.embedded .map-tools {margin-bottom:6px}
+.embedded .map-tools summary {color:var(--link,var(--accent))}
+.embedded [data-panel=events] tr.clickable {height:44px}
+.embedded [data-panel=events] tr[aria-current] {background:var(--soft)}
+@media(max-width:600px) {
+  .embedded [data-panel=localmap] .panel-body {padding:8px}
+  .embedded [data-panel=localmap] canvas.map {height:clamp(195px,45dvh,310px)}
+  .embedded [data-panel=localmap] .panel-head {padding:6px 10px}
+  .embedded [data-panel=localmap] .panel-head button {min-width:40px;min-height:40px}
+  .embedded [data-panel=events] .controls select {width:100%}
+  .embedded [data-panel=events] .controls button {width:100%}
+  .embedded [data-panel=events] th,.embedded [data-panel=events] td {padding-inline:5px}
+  .embedded [data-panel=events] details:not([open]) ~ .tablewrap :is(th,td):nth-child(n+4) {display:none}
+  .embedded [data-panel=events] details:not([open]) ~ .tablewrap td:nth-child(3)::after {content:"›";float:right;padding-left:4px}
+}
 .embedded #status {display:block;overflow-wrap:anywhere}
 
 :root {
@@ -37,8 +55,8 @@ Run About > Self-tests after changes. See embedded requirements for scope.
   --line:#dce4e6;
   --accent:#006859;
   --accent2:#f06292;
-  --left:#087eaf;
-  --right:#c27d23;
+  --left:#066f9b;
+  --right:#975805;
   --bad:#960000;
   --warn:#ad7700;
   --soft:#eaf5f2;
@@ -1624,7 +1642,41 @@ function followDetailMap() {
         state.detailMap.mapPan = [0, 0];
     }
 }
+function eventBar() {
+    const list = listedEvents();
+    const current = state.selectedEvent;
+    const i = list.indexOf(current);
+    const bar = el('div', null, 'event-bar');
+    const back = button('☷', () => {
+        state.view = 'events';
+        state.maxPanel = '';
+        render();
+        const panel = document.querySelector('[data-panel="events"]');
+        const row = panel?.querySelector('[aria-current]');
+        (row || panel)?.scrollIntoView({block: row ? 'center' : 'start'});
+        row?.focus({preventScroll:true});
+    });
+    back.title = tr('Event list', 'Ereignisliste');
+    back.setAttribute('aria-label', back.title);
+    const label = el('strong', i < 0 ? tr('Event', 'Ereignis') : (i+1)+' / '+list.length);
+    const gap = current.invalid ? tr('Invalid', 'Ungültig') : F(current.left) ? fmt(current.left, 1)+' cm' : '—';
+    label.append(el('br'), duration(current.t)+' · '+gap);
+    function step(dir, name) {
+        const adjacent = list[i+dir];
+        const control = button(dir < 0 ? '‹' : '›', () => focusEvent(adjacent));
+        control.title = name;
+        control.setAttribute('aria-label', name);
+        control.disabled = i < 0 || !adjacent;
+        return control;
+    }
+    add(bar, back, step(-1, tr('Previous event','Vorheriges Ereignis')), label,
+        step(1, tr('Next event','Nächstes Ereignis')));
+    return bar;
+}
 function mapPanel(p, local = false) {
+    const compact = local && embedded();
+    const event = compact && state.selectedEvent;
+    if (event) p.append(eventBar());
     const camera = local ? (state.detailMap ||= newDetailMap()) : state;
     const zoom = factor => {
         camera.mapZoom = Math.max(local ? .25 : .2, Math.min(local ? 6 : 100, camera.mapZoom * factor));
@@ -1673,7 +1725,13 @@ function mapPanel(p, local = false) {
         ctrl.append(labelInput(tr('Radius m','Radius m'),numInput(state.corridorRadius||25,10,100,5,v=>state.corridorRadius=v)));
     }
     ctrl.append(check(local ? tr('All echo points','Alle Echo-Punkte') : tr('Echo points','Echo-Punkte'), !!camera.mapEcho, v => { camera.mapEcho=v; render(); }));
-    p.append(ctrl);
+    if (compact) {
+        const tools = el('details', null, 'map-tools');
+        tools.open = !!camera.toolsOpen;
+        tools.ontoggle = () => { if (tools.isConnected) camera.toolsOpen = tools.open; };
+        add(tools, el('summary', tr('Zoom, direction and map layers','Zoom, Richtung und Kartenebenen')), ctrl);
+        p.append(tools);
+    } else p.append(ctrl);
     let c = canvas(p, 'map', local ? tr('Detail map', 'Detailkarte') : tr('Track map', 'Streckenkarte')), detail = el('div', null, 'map-note'), osmInfo = el('div', null, 'map-note');
     const measurementInfo = local ? el('div', null, 'map-note') : null;
     p.append(detail); if (measurementInfo) p.append(measurementInfo); p.append(osmInfo);
@@ -1725,6 +1783,25 @@ function mapPanel(p, local = false) {
         p.append(legendText);
     }
     const echoes=[];
+    // Use the recorded pose of each echo. Never bridge a GPS gap or a private interval.
+    if (event && !event.invalid && !camera.mapEcho) {
+        const anchor = detailPosition(d.rows, projected, state.connected, event.t);
+        if (anchor?.public) {
+            const start = Math.max(0, nearestRow(event.t - 2000) - 1);
+            for (let j = start; j < d.rows.length && d.rows[j].t <= event.t + 2000; j++) {
+                const row = d.rows[j];
+                if (row.Invalid === 1) continue;
+                for (let i = row.first; i < row.first + row.n; i++) {
+                    if (Math.abs(d.samples.time[i] - event.t) > 2000) continue;
+                    const m = mapMeasurement(d, projected, state.connected, i);
+                    if (!linkedMapPositions(anchor, m?.fix, state.connected)) continue;
+                    for (const v of m.sides) if (v.xy)
+                        echoes.push([...v.xy, themeColor(v.side < 0 ? '--left' : '--right')]);
+                }
+            }
+        }
+        if (echoes.length) p.append(el('small', tr('Echoes within ±2 s of the event','Echos im Zeitraum ±2 s um das Ereignis')));
+    }
     if (camera.mapEcho) {
         const samples = d.samples, stride = Math.max(1, Math.ceil(samples.time.length/30000));
         for (let i=0; i<samples.time.length; i+=stride) {
@@ -1818,7 +1895,7 @@ if (['Left', 'Right'].includes(state.mapColor) && state.zone !== 'unknown')
             ctx.fillStyle = trackColor(i);
             ctx.fillRect(x - 1, y - 1, 2, 2);
         }
-    } ctx.globalAlpha = 1; if(camera.mapEcho){ctx.globalAlpha=.6;for(const [x,y,col] of echoes){ctx.fillStyle=col;const [px,py]=point(x,y);ctx.fillRect(px-1,py-1,2,2);}ctx.globalAlpha=1;} for (const e of state.data.events.filter(e=>!e.invalid&&mapIn(e.t))) {
+    } ctx.globalAlpha = 1; if(echoes.length){ctx.globalAlpha=.6;for(const [x,y,col] of echoes){ctx.fillStyle=col;const [px,py]=point(x,y);ctx.fillRect(px-1,py-1,2,2);}ctx.globalAlpha=1;} for (const e of state.data.events.filter(e=>!e.invalid&&mapIn(e.t))) {
         let q = local ? detailPosition(d.rows, projected, state.connected, e.t)?.xy : projected[e.row];
         if (!q)
             continue;
@@ -2319,9 +2396,26 @@ function ridePanel(p) { let rows = currentRows(), d = state.data, idx = rows.len
 } let g = el('div', null, 'statgrid'); stat(g, tr('Ascent approx.', 'Anstieg ca.'), fmt(gain, 0) + ' m'); stat(g, tr('Descent approx.', 'Abstieg ca.'), fmt(loss, 0) + ' m'); stat(g, tr('Speed median', 'Tempo Median'), fmt(rangeStats('Speed').median, 1) + ' km/h'); stat(g, tr('Speed max', 'Tempo Max.'), fmt(rangeStats('Speed').max, 1) + ' km/h'); p.append(g, el('small', tr('Elevation gain: 5-fix moving mean; resets at GPS gaps. GPS altitude noise can strongly overestimate ascent.', 'Höhenmeter: gleitendes Mittel über 5 Fixes; Neustart bei GPS-Lücken. GPS-Höhenrauschen kann den Anstieg stark überschätzen.'))); timeline(p, ['Speed', 'derivedSpeed'], { zero: true, short: true }); timeline(p, ['Altitude'], { short: true }); }
 function eventPanel(p) { let ev = currentEvents(), valid = ev.filter(e => F(e.left)), s = stats(valid.map(e => e.left)), below = valid.filter(e => e.left < state.threshold).length; let ctrl = el('div', null, 'controls'); add(ctrl, labelInput(tr('Threshold cm', 'Schwelle cm'), numInput(state.threshold, 1, 999, 1, v => { state.threshold = v; render(); })), select(tr('Road context', 'Straßenumgebung'), [['unknown', tr('Context unknown', 'Kontext unbekannt')], ['urban', tr('Urban scale', 'Innerorts-Skala')], ['rural', tr('Rural scale', 'Außerorts-Skala')]], state.zone, v => { state.zone = v; render(); })); p.append(ctrl); let g = el('div', null, 'statgrid'); stat(g, tr('Below threshold', 'Unter Schwelle'), `${below} / ${valid.length}`, pct(below, valid.length)); stat(g, tr('Minimum', 'Minimum'), fmt(s.min, 1) + ' cm'); stat(g, 'Median', fmt(s.median, 1) + ' cm'); stat(g, tr('Mean', 'Mittel'), fmt(s.mean, 1) + ' cm'); p.append(g); let b = el('div', null, 'bar'); let cuts = state.zone === 'rural' ? [160, 180, 200, 220] : state.zone === 'urban' ? [110, 130, 150, 170] : [50, 100, 150, 200]; let counts = [0, 0, 0, 0, 0]; for (let e of valid)
     counts[cuts.filter(v => e.left >= v).length]++; let palette = state.zone === 'unknown' ? ['#6d476b', '#865d8c', '#9a7ea8', '#b9a2c6', '#c9becd'] : ['#960000', '#FF0000', '#FFDC00', '#43C800', '#439600']; counts.forEach((n, i) => { let x = el('span'); x.style.width = (valid.length ? n / valid.length * 100 : 0) + '%'; x.style.background = palette[i]; b.append(x); }); p.append(b); legend(p, counts.map((n, i) => [`${i === 0 ? '< ' + cuts[0] : i === 4 ? '≥ ' + cuts[3] : cuts[i - 1] + '–' + (cuts[i] - 1)} cm (${n})`, palette[i]])); p.append(el('small', tr('Threshold comparison, not a legal evaluation.', 'Schwellenvergleich, keine rechtliche Bewertung.'))); histogram(p, 'event'); ecdf(p, 'event'); }
-function eventsList(p) { let d = state.data, all = d.events.filter(e => !state.eventSelectionOnly || inRange(e.t)); let c = el('div', null, 'controls'); add(c, select(tr('Filter events', 'Ereignisse filtern'), [['all', tr('All events', 'Alle Ereignisse')], ['below', tr('Below threshold', 'Unter Schwelle')], ['valid', tr('Valid only', 'Nur gültige')]], state.eventFilter, v => { state.eventFilter = v; render(); }), select(tr('Sort events', 'Ereignisse sortieren'), [['time', tr('By time', 'Nach Zeit')], ['distance', tr('By clearance', 'Nach Abstand')]], state.eventSort, v => { state.eventSort = v; render(); }), button(tr('Export events CSV', 'Ereignisse als CSV'), () => exportEvents())); c.append(check(tr('Selection only','Nur Auswahl'),!!state.eventSelectionOnly,v=>{state.eventSelectionOnly=v;render();})); p.append(c); if (state.eventFilter === 'below')
-    all = all.filter(e => !e.invalid && F(e.left) && e.left < state.threshold); if (state.eventFilter === 'valid')
-    all = all.filter(e => !e.invalid); all.sort((a, b) => state.eventSort === 'distance' ? (F(a.left) ? a.left : Infinity) - (F(b.left) ? b.left : Infinity) : a.t - b.t); let rows = all.map(e => [duration(e.t), fmt(e.left, 1), fmt(eventRaw(e), 1), fmt(e.left - eventRaw(e), 1), e.index, fmt(d.rows[e.row].Speed, 1), e.invalid ? 'Invalid' : e.line]); let body = table(p, [tr('Time', 'Zeit'), tr('Stored cm', 'Gespeich. cm'), tr('Raw cm', 'Roh cm'), 'Δ cm', 'Index', 'km/h', tr('Line / flag', 'Zeile / Flag')], rows, i => { let e = all[i]; focusEvent(e); }); for (let i = 0; i < all.length; i++) {
+function listedEvents() {
+    let list = state.data.events.filter(e => !state.eventSelectionOnly || inRange(e.t));
+    if (state.eventFilter === 'below') list = list.filter(e => !e.invalid && F(e.left) && e.left < state.threshold);
+    if (state.eventFilter === 'valid') list = list.filter(e => !e.invalid);
+    const gap = e => F(e.left) ? e.left : Infinity;
+    return list.sort((a,b) => state.eventSort === 'distance' ? gap(a) - gap(b) : a.t - b.t);
+}
+function eventsList(p) {
+    const d = state.data, all = listedEvents();
+    let c = el('div', null, 'controls'); add(c, select(tr('Filter events', 'Ereignisse filtern'), [['all', tr('All events', 'Alle Ereignisse')], ['below', tr('Below threshold', 'Unter Schwelle')], ['valid', tr('Valid only', 'Nur gültige')]], state.eventFilter, v => { state.eventFilter = v; render(); }), select(tr('Sort events', 'Ereignisse sortieren'), [['time', tr('By time', 'Nach Zeit')], ['distance', tr('By clearance', 'Nach Abstand')]], state.eventSort, v => { state.eventSort = v; render(); }), button(tr('Export events CSV', 'Ereignisse als CSV'), () => exportEvents())); c.append(check(tr('Selection only','Nur Auswahl'),!!state.eventSelectionOnly,v=>{state.eventSelectionOnly=v;render();}));
+    if (embedded()) {
+        const filters = el('details');
+        filters.open = !!state.eventToolsOpen;
+        filters.ontoggle = () => { if (filters.isConnected) state.eventToolsOpen = filters.open; };
+        add(filters, el('summary', tr('Filters, columns and CSV','Filter, Spalten und CSV')+' ('+all.length+')'), c);
+        p.append(filters);
+    } else p.append(c);
+    if (!all.length) p.append(note(tr('No matching events', 'Keine passenden Ereignisse')));
+    let rows = all.map(e => [duration(e.t), fmt(e.left, 1), fmt(eventRaw(e), 1), fmt(e.left - eventRaw(e), 1), e.index, fmt(d.rows[e.row].Speed, 1), e.invalid ? 'Invalid' : e.line]); let body = table(p, [tr('Time', 'Zeit'), tr('Stored cm', 'Gespeich. cm'), tr('Raw cm', 'Roh cm'), 'Δ cm', 'Index', 'km/h', tr('Line / flag', 'Zeile / Flag')], rows, i => { let e = all[i]; focusEvent(e); }); for (let i = 0; i < all.length; i++) {
+    if (all[i] === state.selectedEvent) body.children[i]?.setAttribute('aria-current','true');
     let cell = body.children[i]?.children[1];
     if (cell && F(all[i].left)) {
         cell.style.color = state.zone === 'unknown' ? (all[i].left < state.threshold ? themeColor('--bad') : themeColor('--ink')) : mapColor(all[i].left);
@@ -2339,7 +2433,7 @@ function rawDetail(p) { let d = state.data, s = d.samples; let g = el('div', nul
     let cell = body.children[e.sample - r.first]?.children[0];
     if (cell) {
         cell.style.fontWeight = 'bold';
-        cell.style.color = '#f06292';
+        cell.style.color = themeColor('--bad');
         cell.textContent += ' ●';
     }
 } } cursorUpdates.push(update); update(); }
@@ -2684,8 +2778,14 @@ function panelMode(id){return state.panelModes?.[id]||(['map','navigator'].inclu
 function chartRange(id,key=id){const mode=panelMode(id);if(mode==='all')return [0,state.data.duration];if(mode==='focus'&&state.focus)return [state.focus.start,state.focus.end];if(mode==='independent')return state.localRanges?.[key]||state.localRanges?.[id]||[state.lo,state.hi];return [state.lo,state.hi];}
 function setChartRange(id,key,a,b){if(id==='navigator'){setRange(a,b);return;}let d=state.data.duration,lo=Math.max(0,Math.min(a,b,d)),hi=Math.min(d,Math.max(a,b,0));if(hi-lo<1)return;state.panelModes[id]='independent';state.localRanges[key]=[lo,hi];state.localRanges[id]=[lo,hi];render();}
 function renderNavigator(){let p=$('navigator');p.replaceChildren();let ctrl=el('div',null,'controls');add(ctrl,el('strong',tr('Full recording','Gesamte Aufzeichnung'),'recording-title'),button(tr('All data','Alle Daten'),()=>setRange(0,state.data.duration)),button(tr('Clear event focus','Ereignisfokus lösen'),()=>{state.focus=null;state.selectedEvent=null;state.selectedInteresting=null;stopPlay();render();}),el('small',tr('Drag to filter · click to move cursor','Ziehen: Analysebereich · Klick: Cursor')));p.append(ctrl);recordingFacts(p);let c=canvas(p,'','Recording navigator'),drag=null;function draw(){let o=context(c);if(!o)return;let {ctx,w,h}=o,X=t=>10+t/(state.data.duration||1)*(w-20);ctx.fillStyle=themeColor('--line');ctx.fillRect(10,12,w-20,25);for(let r of state.data.rows)if(r.InsidePrivacyArea===1){ctx.fillStyle='#8885';ctx.fillRect(X(r.t),12,Math.max(1,(w-20)*1000/state.data.duration),25);}ctx.fillStyle='#00897b45';ctx.fillRect(X(state.lo),12,X(state.hi)-X(state.lo),25);for(let e of state.data.events)rule(ctx,X(e.t),8,X(e.t),41,'#f06292');for(let e of getInteresting())if(e.type!=='confirmed')rule(ctx,X(e.t),32,X(e.t),40,'#d99c36');if(state.focus)rule(ctx,X(state.focus.start),44,X(state.focus.end),44,'#f06292');if(drag){ctx.fillStyle='#00897b55';ctx.fillRect(Math.min(drag.a,drag.b),8,Math.abs(drag.b-drag.a),35);}rule(ctx,X(state.cursor),4,X(state.cursor),45,themeColor('--ink'));text(ctx,'0:00',10,58);text(ctx,duration(state.data.duration),w-10,58,themeColor('--muted'),'right');}const to=x=>Math.max(0,Math.min(state.data.duration,(x-10)/(c.clientWidth-20)*state.data.duration));c.onpointerdown=e=>{drag={a:e.offsetX,b:e.offsetX};c.setPointerCapture(e.pointerId);};c.onpointermove=e=>{if(drag){drag.b=e.offsetX;scheduleDraw();}};c.onpointercancel=()=>{drag=null;scheduleDraw();};c.onpointerup=e=>{if(!drag)return;let a=drag.a,b=e.offsetX;drag=null;if(Math.abs(a-b)>5)setRange(to(a),to(b));else setCursor(to(b));};c.ondblclick=()=>setRange(0,state.data.duration);renderers.push({draw});}
-function focusEvent(e){stopPlay();followDetailMap();state.sampleSelection=-1;state.selectedEvent=e;state.selectedInteresting=null;state.focus={t:e.t,start:Math.max(0,e.t-5000),end:Math.min(state.data.duration,e.t+5000)};state.cursor=e.t;state.panelModes.measure='focus';state.panelModes.profile='focus';state.view='measure';state.maxPanel='';render();
-    if (embedded()) document.querySelector('[data-panel="localmap"]')?.scrollIntoView({block:'start'});
+function focusEvent(e){
+    if (embedded() && !state.selectedEvent) state.detailMap.mapZoom = 6;
+    stopPlay();followDetailMap();state.sampleSelection=-1;state.selectedEvent=e;state.selectedInteresting=null;state.focus={t:e.t,start:Math.max(0,e.t-5000),end:Math.min(state.data.duration,e.t+5000)};state.cursor=e.t;state.panelModes.measure='focus';state.panelModes.profile='focus';state.view='measure';state.maxPanel='';render();
+    if (embedded()) {
+        const panel = document.querySelector('[data-panel="localmap"]');
+        panel?.scrollIntoView({block:'start'});
+        panel?.querySelector('.event-bar button')?.focus({preventScroll:true});
+    }
 }
 function getInteresting(){if(state.interesting)return state.interesting;let out=[],d=state.data;const addEvent=(type,en,de,t,value='',start=t,end=t,event=null)=>out.push({type,en,de,t,start,end,value,event});for(const e of d.events)if(!e.invalid)addEvent('confirmed','Confirmed pass','Bestätigte Überholung',e.t,fmt(e.left,1)+' cm',e.t,e.t,e);
     for(const [id,en,de,min] of [['Speed','Highest speed','Höchste Geschwindigkeit',false],['rawLeft','Smallest left raw clearance','Kleinster linker Rohabstand',true],['rawRight','Smallest right raw clearance','Kleinster rechter Rohabstand',true],['width','Narrowest paired width','Engste beidseitige Breite',true],['HDOP','Highest HDOP','Schlechtester HDOP',false],['BatteryLevel','Lowest battery','Niedrigste Batteriespannung',true],['eventDelta','Largest event discrepancy','Größte Ereignisabweichung',false]]){const s=series(id);let best=-1;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;let v=id==='eventDelta'?Math.abs(s.v[i]):s.v[i],b=best<0?0:id==='eventDelta'?Math.abs(s.v[best]):s.v[best];if(best<0||(min?v<b:v>b))best=i;}if(best>=0)addEvent(id,en,de,s.t[best],fmt(s.v[best],2)+' '+registry.get(id).unit);}
@@ -2734,7 +2834,9 @@ function loadPref() { try {
 catch { } }
 function render() { if (!state.data)
     return; resizeObs.disconnect(); renderers = []; cursorUpdates = []; $('workspace').hidden = false; $('about').hidden = true; $('drop').classList.add('compact'); let nav = $('nav'); nav.replaceChildren(); for (const [id, v] of Object.entries(views))
-    { const tab = button(tr(v[0], v[1]), () => { state.view = id; state.maxPanel = ''; render(); $('nav').querySelector('[data-view="'+id+'"]')?.focus({preventScroll:true}); }, state.view === id ? 'active' : ''); tab.dataset.view = id; tab.setAttribute('aria-pressed',String(state.view===id)); nav.append(tab); } let custom = $('custom'); custom.hidden = state.view !== 'custom'; custom.replaceChildren(); if (state.view === 'custom') {
+    { const tab = button(tr(v[0], v[1]), () => { state.view = id; state.maxPanel = ''; render();
+        if (embedded() && id === 'events') $('nav').scrollIntoView({block:'start'});
+        $('nav').querySelector('[data-view="'+id+'"]')?.focus({preventScroll:true}); }, state.view === id ? 'active' : ''); tab.dataset.view = id; tab.setAttribute('aria-pressed',String(state.view===id)); nav.append(tab); } let custom = $('custom'); custom.hidden = state.view !== 'custom'; custom.replaceChildren(); if (state.view === 'custom') {
     let p = el('div', null, 'pills');
     for (const [id, v] of Object.entries(panels)) {
         const active=state.custom.includes(id);
@@ -2753,7 +2855,10 @@ function render() { if (!state.data)
 } let ids = state.view === 'custom' ? state.custom : views[state.view][2]; if (state.maxPanel && ids.includes(state.maxPanel))
     ids = [state.maxPanel]; $('dashboard').replaceChildren(); if (!ids.length)
     $('dashboard').append(el('div', tr('Choose panels above', 'Oben Ansichten auswählen'), 'empty'));
-overviewKPIs(); renderNavigator(); $('trackName').textContent = state.name; $('rangeLabel').textContent = duration(state.lo) + ' – ' + duration(state.hi); $('from').value = (state.lo / 1000).toFixed(3).replace(/\.?0+$/, ''); $('to').value = (state.hi / 1000).toFixed(3).replace(/\.?0+$/, ''); $('cursor').min = 0; $('cursor').max = state.data.duration; $('cursor').step = 1; $('cursor').value = state.cursor; for (let id of ids) {
+    $('kpis').hidden = embedded() && state.view !== 'overview';
+    $('selectionHeading').hidden = $('kpis').hidden;
+    if (!$('kpis').hidden) overviewKPIs();
+    renderNavigator(); $('trackName').textContent = state.name; $('rangeLabel').textContent = duration(state.lo) + ' – ' + duration(state.hi); $('from').value = (state.lo / 1000).toFixed(3).replace(/\.?0+$/, ''); $('to').value = (state.hi / 1000).toFixed(3).replace(/\.?0+$/, ''); $('cursor').min = 0; $('cursor').max = state.data.duration; $('cursor').step = 1; $('cursor').value = state.cursor; for (let id of ids) {
     let v = panels[id];
     if (!v)
         continue;
@@ -2910,7 +3015,7 @@ async function loadText(text, name, token = ++loadToken, sourceURL = null, resto
         buildRegistry();
         applyAnalysisLink(restore); pendingLink = null; pendingFileNotice();
         render();
-        status(`${name} · ${fmt(result.original.length, 0)} ${tr('records', 'Datensätze')} · ${fmt(result.samples.time.length, 0)} ${tr('groups', 'Gruppen')} · ${fmt(result.warningCount, 0)} ${tr('warnings', 'Warnungen')}`);
+        status(`${embedded() ? '' : name + ' · '}${fmt(result.original.length, 0)} ${tr('records', 'Datensätze')} · ${fmt(result.samples.time.length, 0)} ${tr('groups', 'Gruppen')} · ${fmt(result.warningCount, 0)} ${tr('warnings', 'Warnungen')}`);
     }
     catch (e) {
         console.error(e);

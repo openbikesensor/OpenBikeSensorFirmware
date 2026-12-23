@@ -26,6 +26,7 @@ void status(Request *, Response *res) {
   d["name"] = theObsConfig->getProperty<String>(C::PROPERTY_OBS_NAME);
   d["firmware"] = OBSVersion;
   d["flash"] = Firmware::getFlashAppVersion();
+  d["variant"] = obsVariantName();
   d["hardware"] = isObsPro() ? "Pro" : "Classic";
   d["portal"] = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN).length() > 0;
   d["online"] = WiFi.status() == WL_CONNECTED;

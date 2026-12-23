@@ -163,6 +163,14 @@ come from different interfaces. A matching build alone cannot prove a clean
 update, especially when reinstalling the same image. Avoid sharing raw USB
 logs since they may contain credentials.
 
+Flash App v0.5.142 reports SD validation, erase, write and verification stages
+over USB. Percentages restart for each pass. The monitor accepts the combined
+version and reset message as well as the older two-line format. A reported
+fallback fails the test even if the previous image matches the target.
+Classic and Pro v2.2/v2.3 use the SSD1306 OLED. The Pro v2.1 SPI panel may
+stay blank while the Flash App runs. Keep power connected. The browser
+verifies the installed build after reconnection.
+
 ### Native GitHub download check
 
 Run the two-install round trip on a bench OBS with internet access, a working

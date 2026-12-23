@@ -81,7 +81,7 @@ function advancedDetails(signal) {
   box.ontoggle = () => {
     if (!box.open || signal.aborted) return;
     box.ontoggle = null;
-    load();
+    load().catch(report);
   };
   return box;
 }

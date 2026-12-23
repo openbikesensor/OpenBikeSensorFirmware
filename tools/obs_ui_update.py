@@ -16,8 +16,20 @@ import urllib3
 from obs_smoke import CertificateCheck, check, server
 
 
+def flash_start(line):
+    # v0.5.142 combines version and reset reason in one log entry.
+    return bool(re.search(rb"OpenBikeSensorFlash (?:version |v?\d+\.\d+\.\d+, reset reason )", line))
+
+
 def flash_marker(line):
     """Report only known boot stages. USB can also contain credentials."""
+    if b"flash-sd: " in line:
+        message = line.split(b"flash-sd: ", 1)[1]
+        percent = re.match(rb"(?:100|[1-9]?0)%(?=\s|\x1b|$)", message)
+        if percent:
+            return percent.group().decode("ascii")
+        if b", reset reason 0x" in message:
+            line = message.replace(b", reset reason ", b" Reset reason ")
     match = re.search(rb"Running partition: (?:flashApp|app)\b|(?:Reset reason |rst:)0x[0-9a-fA-F]+"
                       rb"|Loaded app from partition at offset 0x[0-9a-fA-F]+", line)
     if match:
@@ -27,6 +39,12 @@ def flash_marker(line):
                    b"Partition swap done", b"New partition table created",
                    b"Rollback to previously worked partition", b"sdmmc_card_init failed",
                    b"ota data partition invalid", b"is not bootable", b"invalid magic byte",
+                   b"CHECKING: SD CARD", b"CHECKING: SD FIRMWARE",
+                   b"INSTALLING: ERASING FLASH", b"INSTALLING: WRITING FIRMWARE",
+                   b"VERIFYING: INSTALLED FIRMWARE", b"Update complete, restarting",
+                   b"UPDATING: PARTITION LAYOUT", b"MOVING: FLASH APP",
+                   b"Returning to previous application", b"Previous app unavailable",
+                   b"VERIFY FAILED", b"FIX AND RESTART", b"DO NOT POWER OFF",
                    b"UPDATE FAILED", b"Checksum mismatch"):
         if marker in line:
             return marker.decode("ascii")
@@ -125,6 +143,7 @@ def main():
                 started = time.monotonic()
                 deadline = started + 600
                 boots = flash_boots = 0
+                fallback = False
                 ready = False
                 try:
                     while browser.poll() is None:
@@ -139,14 +158,17 @@ def main():
                             ready = True
                         if b"Firmware validated." in line:
                             print("Firmware validated", flush=True)
-                        if b"OpenBikeSensorFlash version" in line:
+                        if flash_start(line):
                             flash_boots += 1
                             print(f"{time.monotonic() - started:.1f}s Flash App start {flash_boots}", flush=True)
                         if marker := flash_marker(line):
                             print(f"{time.monotonic() - started:.1f}s {marker}", flush=True)
+                            if marker in ("Returning to previous application", "VERIFY FAILED"):
+                                fallback = True
                         check(not any(msg in line for msg in (b"Guru Meditation", b"Brownout detector", b"panic'ed")),
                               "Crash during update")
                     check(browser.returncode == 0, "UI update failed")
+                    check(not fallback, "Flash App failed verification or returned to the previous image")
                     check(flash_boots == cycles, f"Unexpected Flash App boot count: {flash_boots}")
                     check(boots == cycles and ready, f"Expected {cycles} application boots into HTTPS server mode")
                 finally:

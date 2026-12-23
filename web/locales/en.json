@@ -1,4 +1,5 @@
 {
+  "trackActions": "File actions",
   "tracks": "Tracks",
   "track": "Track analysis",
   "update": "Update",
@@ -151,7 +152,7 @@
   "firmware": "Firmware",
   "installed": "Currently installed",
   "repair": "Install or repair the Flash App first.",
-  "interrupt": "The OpenBikeSensor goes offline during installation. Keep power connected. Watch the device display for progress.",
+  "interrupt": "The OpenBikeSensor goes offline during installation. Keep power connected until the version is verified.",
   "preparing": "Preparing download…",
   "unavailable": "No compatible release found",
   "choose": "Select a version",
@@ -342,5 +343,7 @@
   "Card (MiB)": "Card size (MiB)",
   "Language": "Language",
   "AutoReconnect": "Auto reconnect",
-  "Hostname": "Hostname"
+  "Hostname": "Hostname",
+  "oledInstall": "During a firmware update the OLED shows the SD file check, write progress and final verification. Keep power connected until restart.",
+  "spiInstall": "The Pro v2.1 SPI display may stay blank during a firmware update. Keep power connected. The browser checks the version after restart."
 }

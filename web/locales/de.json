@@ -1,4 +1,5 @@
 {
+  "trackActions": "Dateiaktionen",
   "tracks": "Fahrten",
   "track": "Fahrtanalyse",
   "update": "Update",
@@ -151,7 +152,7 @@
   "firmware": "Firmware",
   "installed": "Aktuell installiert",
   "repair": "Zuerst die Flash App installieren oder reparieren.",
-  "interrupt": "Während der Installation ist der OpenBikeSensor offline. Stromversorgung beibehalten. Fortschritt am Gerät verfolgen.",
+  "interrupt": "Während der Installation ist der OpenBikeSensor offline. Stromversorgung beibehalten, bis die Version geprüft ist.",
   "preparing": "Download wird vorbereitet…",
   "unavailable": "Keine passende Version gefunden",
   "choose": "Version auswählen",
@@ -342,5 +343,7 @@
   "Card (MiB)": "Kartengröße (MiB)",
   "Language": "Sprache",
   "AutoReconnect": "Automatisch verbinden",
-  "Hostname": "Rechnername"
+  "Hostname": "Rechnername",
+  "oledInstall": "Beim Firmware-Update zeigt das OLED die Prüfung der SD-Datei, den Schreibfortschritt und die abschließende Prüfung. Bis zum Neustart nicht ausschalten.",
+  "spiInstall": "Beim Firmware-Update kann das SPI-Display des Pro v2.1 leer bleiben. Nicht ausschalten. Nach dem Neustart prüft der Browser die Version."
 }

@@ -343,12 +343,13 @@ function fileActions(files, signal, refresh) {
 async function track(path, signal) {
   const file = { path, name: path.split("/").pop() };
   if (!isTrack(path) || !path.startsWith("/")) throw Error("invalid");
-  view.append(hint(file.name));
-  view.append(
-    fileActions([file], signal, () => {
-      location.hash = "tracks";
-    }),
-  );
+  const actions = fileActions([file], signal, () => {
+    location.hash = "tracks";
+  });
+  const tools = details("trackActions", actions);
+  tools.querySelector("summary").append(el("br"), hint(file.name));
+  tools.open = matchMedia("(min-width: 900px)").matches;
+  view.append(tools);
   const progress = fileProgress("readingTrack");
   view.append(progress.node);
   try {

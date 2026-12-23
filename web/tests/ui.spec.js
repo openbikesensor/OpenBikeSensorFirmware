@@ -1038,3 +1038,62 @@ test("Bluetooth has one navigation parent per entry point", async ({ page }) => 
     await expect(page.locator("nav [aria-current]")).toHaveCount(1);
   }
 });
+
+test("mobile event map keeps the selected order, measured echoes and list position", async ({
+  page,
+}) => {
+  const csv = require("node:fs")
+    .readFileSync("dev/fixtures/ride.csv", "utf8")
+    .replace("159;100;0;", "159;100;1;");
+  await page.route("**/sd?*", (r) => r.fulfill({ body: csv, contentType: "text/csv" }));
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.goto("/ui/#track/%2Ftest.obsdata.csv");
+  const frame = page.frameLocator("iframe");
+  await frame.locator('[data-view="events"]').click();
+  const events = frame.locator('[data-panel="events"]');
+  await events.locator("summary").click();
+  await events.getByLabel("Sort events").selectOption("distance");
+  await events.locator("summary").click();
+  await events.locator("tbody tr").first().click();
+  const panel = frame.locator('[data-panel="localmap"]');
+  await expect(panel.locator(".event-bar")).toContainText("82 cm");
+  await expect(panel).toContainText("L 114 cm");
+  await expect(panel).toContainText("Echoes within ±2 s");
+  await expect(panel.locator("canvas")).toBeInViewport();
+  await expect(panel.getByRole("button", { name: "Previous event" })).toBeDisabled();
+  await panel.getByRole("button", { name: "Next event" }).click();
+  await expect(panel.locator(".event-bar")).toContainText("159 cm");
+  await expect(panel.getByRole("button", { name: "Next event" })).toBeDisabled();
+  await panel.getByRole("button", { name: "Event list" }).click();
+  await expect(events.locator("tr[aria-current]")).toContainText("159");
+});
+test("only Pro v2.1 uses SPI for the flash progress hint", async ({ page }) => {
+  let variant = "OBS Pro v2.1";
+  await page.route("**/api/v1/status", (r) =>
+    r.fulfill({ json: { hardware: "Pro", variant, firmware: "v0.24.1072" } }),
+  );
+  await page.route("**/api/v1/update/status", (r) =>
+    r.fulfill({ json: { firmware: "v0.24.1072", flash: "v0.5.142" } }),
+  );
+  await page.goto("/ui/#update");
+  await expect(page.getByText(/SPI display may stay blank/)).toBeVisible();
+  variant = "OBS Pro v2.2/v2.3";
+  await page.reload();
+  await expect(page.getByText(/OLED shows/)).toBeVisible();
+  await expect(page.getByText(/SPI display/)).toHaveCount(0);
+});
+test("technical details recover after a failed read without reloading the page", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/api/v1/device?details=1", (r) =>
+    ++attempts === 1
+      ? r.fulfill({ status: 400, json: { error: "invalid" } })
+      : r.fulfill({ json: { hardware: { Chip: "ESP32" } } }),
+  );
+  await page.goto("/ui/#device");
+  await page.getByText("Technical details", { exact: true }).click();
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByText("ESP32", { exact: true })).toBeVisible();
+  expect(attempts).toBe(2);
+});

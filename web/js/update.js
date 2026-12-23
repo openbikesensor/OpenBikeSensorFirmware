@@ -117,6 +117,15 @@ async function updates(signal) {
     forms = el("div", { className: "grid" });
   const unsafe = check("unsafe", false);
   let installing = false;
+  function instructions() {
+    if (device.variant === "OBS Pro v2.1") return t("spiInstall");
+    if (
+      device.variant &&
+      (info.flash?.replace(/^v/, "") === "0.5.142" || newer(info.flash, "v0.5.142"))
+    )
+      return t("oledInstall");
+    return t("interrupt");
+  }
   async function verify(flash, tag, baseline, file) {
     // ESP-IDF app_elf_sha256 follows the image and segment headers plus 144 descriptor bytes.
     const build =
@@ -126,6 +135,7 @@ async function updates(signal) {
           ).join("")
         : null;
     status.replaceChildren(t("reconnect"));
+    if (!flash) status.append(hint(instructions()));
     status.scrollIntoView({ block: "nearest" });
     for (const ms of [2000, 4000, 8000, 12000, 15000, 15000, 15000, 15000]) {
       await new Promise((resolve) => setTimeout(resolve, ms));
@@ -255,7 +265,7 @@ async function updates(signal) {
       } else part.failed();
     }
   }
-  status.append(info.result || t("interrupt"));
+  status.append(info.result || instructions());
   view.append(
     status,
     row(pre, button("refresh", refresh)),

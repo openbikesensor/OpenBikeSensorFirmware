@@ -13,13 +13,25 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
-from obs_ui_update import flash_marker, image_id, parse_args as update_args
+from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    def test_flash_feedback_versions(self):
+        startup = b"I (90) flash-sd: OpenBikeSensorFlash v0.5.142, reset reason 0x3\x1b[0m"
+        self.assertTrue(flash_start(startup))
+        self.assertTrue(flash_start(b"OpenBikeSensorFlash version v0.4.135."))
+        self.assertFalse(flash_start(b"App 'OpenBikeSensorFlash', Version: 'v0.5.142'"))
+        self.assertEqual(flash_marker(startup), "Reset reason 0x3")
+        self.assertEqual(flash_marker(b"flash-sd: 100%\x1b[0m"), "100%")
+        self.assertIsNone(flash_marker(b"other: 100%"))
+        self.assertIsNone(flash_marker(b"flash-sd: 100%secret"))
+        self.assertEqual(flash_marker(b"flash-sd: INSTALLING: WRITING FIRMWARE"), "INSTALLING: WRITING FIRMWARE")
+        self.assertEqual(flash_marker(b"flash-sd: Returning to previous application"), "Returning to previous application")
+
     def test_flash_markers_exclude_unrelated_serial_data(self):
         self.assertEqual(flash_marker(b"\x1b[32mI (90) flash: Running partition: flashApp\x1b[0m"),
                          "Running partition: flashApp")
@@ -91,7 +103,9 @@ class HttpsTests(unittest.TestCase):
         data["selftest"]["i2cClock"] = 400
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)
-        del data["selftest"]["i2cClock"]
+        data["selftest"] = {"variant": "OBS Pro v2.2/v2.3", "panel": "SSD1306 · I²C",
+                            "i2cClock": 400, "i2cError": 0, "i2cTimeout": 50}
+        exercise(pool, {}, 1, False)
         data["tracks"]["files"][0]["size"] = 2
         with self.assertRaisesRegex(ValueError, "listings disagree"):
             exercise(pool, {}, 1, False)
