@@ -19,7 +19,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, default=8080)
 parser.add_argument("--delay", type=int, default=0, help="milliseconds per API call")
 parser.add_argument("--strict", action="store_true")
-parser.add_argument("--scenario", choices=["normal", "fresh", "no-sd", "no-fix", "no-gps", "large",
+parser.add_argument("--scenario", choices=["normal", "guide", "fresh", "no-sd", "no-fix", "no-gps", "large",
                                            "portal-error", "no-flash", "interrupted", "auth"], default="normal")
 args = parser.parse_args()
 scenario = args.scenario
@@ -35,6 +35,17 @@ settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenar
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
                 ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
 versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
+
+
+if scenario == "guide":
+    sample = HERE.parents[1] / "docs/software/firmware/classic/obs-to-hlrs.obsdata.csv"
+    files = {
+        "/2026-06-14T09.00.00-hlrs.obsdata.csv": sample.read_bytes(),
+        "/2026-06-13T16.30.00-empty.obsdata.csv": b"".join(ride.splitlines(keepends=True)[:2]),
+        "/uploaded/2026-01-01T12.00.00-demo.obsdata.csv": ride,
+    }
+    settings.update(name="OBS Classic", zones=[])
+    versions.update(firmware="v0.24-dev", flash="v0.5.142")
 
 
 class Handler(BaseHTTPRequestHandler):

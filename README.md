@@ -119,9 +119,9 @@ and on https://www.openbikesensor.org/docs/firmware/. Consider making a backup
 and start with a fresh installation.
 
 
-## Find the more documentation
+## More documentation
 
-You can find the OpenBikeSensor documentation under:
+* [Using the Classic web interface on your phone (English, with screenshots)](docs/software/firmware/classic/README.md)
 * [openbikesensor.org](https://www.openbikesensor.org/)
 
 
