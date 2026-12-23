@@ -26,7 +26,7 @@ scenario = args.scenario
 lock = threading.Lock()
 ride = (HERE / "fixtures/ride.csv").read_bytes()
 files = {"/2026-01-%02dT12.00.00-demo.obsdata.csv" % i: ride for i in range(1, 150 if scenario == "large" else 4)}
-files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/old.obsdata.csv": ride})
+files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/2026-01-01T12.00.00-demo.obsdata.csv": ride + b"\n"})
 # Synthetic location near OpenBikeSensor e. V., Liststraße 43, 70180 Stuttgart.
 # Coordinates © OpenStreetMap contributors (ODbL).
 home = dict(lat=48.76298, lon=9.17140)
@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(gzip.decompress(asset[0]), mime=asset[2])
         acquired = lock.acquire(blocking=not args.strict)
         if not acquired:
-            return self.send({"error": "parallel request"}, 409)
+            return self.send({"error": "parallel request"}, 429)
         try:
             time.sleep(args.delay / 1000)
             values = parse_qs(url.query, keep_blank_values=True)
@@ -128,6 +128,13 @@ class Handler(BaseHTTPRequestHandler):
             action = data["action"]
             if path not in files:
                 return self.send({"error": "missing"}, 404)
+            trash = path.startswith("/trash/")
+            if key == "files/action":
+                if not ((action == "delete" and trash) or (action == "trash" and not trash) or
+                        (action == "restore" and (trash or path.startswith("/uploaded/")))):
+                    return self.send({"error": "invalid"}, 400)
+            elif trash or action != "upload":
+                return self.send({"error": "invalid"}, 400)
             target = {"trash": "/trash/", "restore": "/", "upload": "/uploaded/"}.get(action, "") + path.split("/")[-1]
             if target != path and target in files:
                 return self.send({"error": "collision"}, 409)

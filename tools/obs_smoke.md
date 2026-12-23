@@ -130,6 +130,21 @@ folder flags, pagination and visible track counts. Use the existing HTTPS reuse 
 for handshake counts and recovery. Run browser flows against synthetic data
 with `cd web && npm test`, including simulated update verification.
 
+### SD file conflicts on a bench device
+
+The default smoke test only reads the listings. For a manual test, use a spare
+card with two disposable tracks of the same unique name, one in the root and
+one in /trash. Give them different contents and keep copies for comparison.
+
+1. Try moving the root copy to the trash, then restoring the trash copy.
+   Both requests to `POST /api/v1/files/action` should return 409 with
+   `collision`. Download both copies and compare their contents.
+2. Cancel permanent deletion and check that no request is sent. Then delete
+   only the disposable trash copy. Direct deletion from the root must return 400.
+3. Move the root copy to the trash and restore it. Check its contents again.
+   Move it back to the trash and delete it. Refresh each listing and compare
+   the remaining names and sizes with the initial inventory.
+
 ### Opt-in browser update cycle
 
 This writes flash and stages firmware on SD. Use stable power, a verified recovery

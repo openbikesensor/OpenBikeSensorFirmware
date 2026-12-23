@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     throw error;
   });
   page.on("response", (response) => {
-    if (response.status() === 409) throw Error("Overlapping requests: " + response.url());
+    if (response.status() === 429) throw Error("Overlapping requests: " + response.url());
   });
   await page.route(/^https:/, (route) =>
     new URL(route.request().url()).origin === "https://127.0.0.1:8183"
@@ -1096,4 +1096,41 @@ test("technical details recover after a failed read without reloading the page",
   await page.getByRole("button", { name: "Try again", exact: true }).click();
   await expect(page.getByText("ESP32", { exact: true })).toBeVisible();
   expect(attempts).toBe(2);
+});
+
+test("track conflicts keep both files and cancelling deletion sends no request", async ({
+  page,
+}) => {
+  const name = "2026-01-01T12.00.00-demo.obsdata.csv";
+  const writes = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/files/action"))
+      writes.push(request.postDataJSON());
+  });
+  page.on("dialog", (dialog) =>
+    dialog.message().includes("Delete permanently")
+      ? dialog.dismiss()
+      : dialog.accept(),
+  );
+  await page.goto("/ui/");
+  const file = page.locator(".file").filter({ has: page.locator(`a[href$="${name}"]`) });
+  const conflict = page.getByText("A file with this name already exists", {
+    exact: false,
+  });
+  for (const action of ["Move to trash", "Restore to root"]) {
+    if (action === "Restore to root")
+      await page.getByText("Trash", { exact: true }).click();
+    await file.locator("input").check();
+    await page.getByRole("button", { name: action }).click();
+    await expect(conflict).toBeVisible();
+    await expect(file.locator("input")).not.toBeChecked();
+    await expect(page.locator(".folder-count")).toHaveText(["3", "1", "1"]);
+  }
+  await file.locator("input").check();
+  await page.getByRole("button", { name: "Delete permanently" }).click();
+  await expect(file.locator("input")).toBeChecked();
+  expect(writes).toEqual([
+    { path: "/" + name, action: "trash" },
+    { path: "/trash/" + name, action: "restore" },
+  ]);
 });
