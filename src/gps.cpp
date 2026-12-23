@@ -856,6 +856,12 @@ bool Gps::setBaud() {
   mSerial.setRxBufferSize(1024);
 
   mSerial.begin(115200, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  // end() removes the callback, so it must be set again after begin().
+  mSerial.onReceiveError([this](hardwareSerial_error_t error) {
+    if (error == UART_BUFFER_FULL_ERROR || error == UART_FIFO_OVF_ERROR) {
+      mRxOverflowCount++;
+    }
+  });
   while(mSerial.read() >= 0) ;
 
   const uint32_t baudRates[] = {115200, 38400, 9600};
@@ -1246,6 +1252,10 @@ int32_t Gps::getValidMessageCount() const {
 
 int32_t Gps::getMessagesWithFailedCrcCount() const {
   return mMessagesWithFailedCrcReceived;
+}
+
+uint32_t Gps::getRxOverflowCount() const {
+  return mRxOverflowCount;
 }
 
 void Gps::showWaitStatus(DisplayDevice const * display) const {

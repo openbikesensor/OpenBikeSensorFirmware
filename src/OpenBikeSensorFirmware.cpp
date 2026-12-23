@@ -613,12 +613,14 @@ void loop() {
   while (gps.currentTowEquals(thisLoopTow)) {
     loops++;
     currentTimeMillis = millis();
+    button.handle(currentTimeMillis);
+    // read GPS data before a possible break below, otherwise a stale TOW of 0
+    // (e.g. after a GNSS restart without valid time) never gets updated
+    gps.handle();
     // No GPS Mode:
     if (thisLoopTow == 0 && ((startTimeMillis / 1000) != (currentTimeMillis / 1000)) ) {
       break;
     }
-    button.handle(currentTimeMillis);
-    gps.handle();
     if (sensorManager->pollDistancesAlternating()) {
       // if a new minimum on the selected sensor is detected, the value and the time of detection will be stored
       const uint16_t reading = sensorManager->sensorValues[confirmationSensorID];
