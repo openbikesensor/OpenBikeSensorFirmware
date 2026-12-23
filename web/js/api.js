@@ -38,6 +38,8 @@ function request(path, body = null, format = "auto", signal = current.signal) {
             : { error: (await response.text()).slice(0, 120) };
           throw Object.assign(Error(problem.error || "HTTP " + response.status), {
             status: problem.status,
+            httpStatus: response.status,
+            server: response.headers.get("Server"),
           });
         }
         const result = await (format === "blob"

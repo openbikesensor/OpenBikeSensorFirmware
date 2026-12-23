@@ -27,7 +27,7 @@
 #include "alpdata.h"
 #include "timeutils.h"
 
-#include "caBundle.h"
+#include <WiFiClientSecure.h>
 
 /* Download http://alp.u-blox.com/current_14d.alp (ssl?) if there is a new one
  * Takes 5 seconds to update the data.
@@ -57,7 +57,7 @@ void AlpData::update(DisplayDevice *display) {
   display->showTextOnGrid(0, 5, "ALP data...");
 
   WiFiClientSecure wiFiClient;
-  setObsCaBundle(wiFiClient);
+  wiFiClient.useBuiltinCACertBundle();
   HTTPClient httpClient;
   httpClient.begin(wiFiClient, ALP_DOWNLOAD_URL);
   const char *lastModifiedHeaderName = "Last-Modified";

@@ -121,8 +121,10 @@ async function updates(signal) {
       let next;
       try {
         next = await api("update/status");
-      } catch {
-        continue;
+      } catch (error) {
+        // Older firmware identifies itself in the HTTP response but has no SPA or status API.
+        if (flash || !tag || error.httpStatus !== 404 || error.server !== "OBS/" + tag) continue;
+        next = { firmware: tag, legacy: true };
       }
       const version = flash ? next.flash : next.firmware;
       if (next.failed) {
@@ -142,9 +144,10 @@ async function updates(signal) {
         if (!flash) {
           $("#version").textContent = device.hardware + " · " + version;
         }
+        if (next.legacy) forms.replaceChildren();
         status.replaceChildren(
           t("verified") + " " + version,
-          button("refresh", () => navigate(true)),
+          next.legacy ? link("original", "/") : button("refresh", () => navigate(true)),
         );
         return;
       }

@@ -145,6 +145,23 @@ The USB monitor requests server mode when the application boots. Do not disconne
 or reset during installation. If the browser times out, check the board and
 installed build before attempting another upload. This test never runs in CI.
 
+### Native GitHub download check
+
+The file test above uses local images. To exercise the ESP-IDF HTTPS client,
+use a bench board with internet access, a working SD card, a verified backup
+and a local recovery image. In `/ui/#update`, select a compatible GitHub release.
+Leave certificate verification enabled. Check the Flash App first, then firmware.
+The browser fetches release metadata. The OBS follows the release redirect and
+downloads the binary with the SDK's built-in CA bundle.
+
+Expect HTTP 202 and a temporary HTTPS outage. Keep power connected. Return
+to server mode when the application boots. Compare the installed version with
+the selected tag and the SHA-256 of `/sdflash/app.bin` with the GitHub asset
+digest before installing another image. Releases without the SPA can return
+404 on `/api/v1/update/status`. The preview accepts this only when the Server
+header identifies the exact requested firmware tag. Use the original interface
+at `/updatesd` to restore the preview, then rerun the UI smoke test.
+
 ### HTTPS routes and static assets
 
 The SPA preview at `/ui/` and demo at `/ui-demo/` use the normal PIN and leave the settings

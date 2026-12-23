@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "obsClient.h"
-#include "caBundle.h"
 #include <esp_crt_bundle.h>
 #include <WiFi.h>
 #include <esp_tls_errors.h>
@@ -35,8 +34,6 @@ bool ObsClient::open(const String &url, const String &agent, int timeout, int bo
   cfg.buffer_size_tx = 2048; // signed GitHub redirect URLs
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
   error = "tls";
-  if (esp_crt_bundle_set(x509_crt_bundle_start,
-      uintptr_t(x509_crt_bundle_end) - uintptr_t(x509_crt_bundle_start)) != ESP_OK) return false;
   handle = esp_http_client_init(&cfg);
   if (!handle) return false;
   if (bodySize && (esp_http_client_set_method(handle, HTTP_METHOD_POST) != ESP_OK ||

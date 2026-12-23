@@ -79,10 +79,7 @@ test("settings, diagnostics and GPS", async ({ page }) => {
   await page.locator("#language").click();
   await expect(page.locator("h1")).toHaveText("Gerätedetails");
 });
-test("daily check and unified update", async ({ page }) => {
-  await page.route("**/api/v1/status", (r) =>
-    r.fulfill({ json: { name: "Test", firmware: "v0.24.99" } }),
-  );
+async function mockReleases(page) {
   await page.route("https://api.github.com/**", (route) => {
     const project = route.request().url().includes("SensorFlash")
       ? "OpenBikeSensorFlash"
@@ -106,6 +103,41 @@ test("daily check and unified update", async ({ page }) => {
       ],
     });
   });
+}
+
+test("legacy firmware needs an exact OBS version header and links to the original UI", async ({
+  page,
+}) => {
+  await mockReleases(page);
+  await page.goto("/ui/#update");
+  const install = page.getByRole("button", { name: "Install", exact: true }).first();
+  await expect(install).toBeVisible();
+  let reads = 0;
+  await page.route("**/api/v1/update/firmware", (r) =>
+    r.fulfill({ status: 202, json: { ok: true } }),
+  );
+  await page.route("**/api/v1/update/status", (r) =>
+    r.fulfill({
+      status: 404,
+      headers: { Server: ++reads === 1 ? "OBS/v1.0.01" : "OBS/v1.0.0" },
+      body: "Not Found",
+    }),
+  );
+  page.on("dialog", (d) => d.accept());
+  await install.click();
+  await expect(page.getByText("Installed version verified v1.0.0")).toBeVisible({ timeout: 10000 });
+  expect(reads).toBe(2);
+  await expect(
+    page.locator("#view").getByRole("link", { name: "Original interface" }),
+  ).toHaveAttribute("href", "/");
+  await expect(install).toHaveCount(0);
+});
+
+test("daily check and unified update", async ({ page }) => {
+  await page.route("**/api/v1/status", (r) =>
+    r.fulfill({ json: { name: "Test", firmware: "v0.24.99" } }),
+  );
+  await mockReleases(page);
   await page.goto("/ui/");
   await expect(page.locator("#badge")).toBeVisible();
   await page.locator("#badge").click();
@@ -605,13 +637,11 @@ test("invalid images explain the correct download and clear progress", async ({ 
     });
     const manual = page.locator("details").filter({ hasText: "Install from file" }).nth(part);
     await manual.locator("summary").click();
-    await manual
-      .locator("input")
-      .setInputFiles({
-        name: "broken.bin",
-        mimeType: "application/octet-stream",
-        buffer: Buffer.alloc(64),
-      });
+    await manual.locator("input").setInputFiles({
+      name: "broken.bin",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.alloc(64),
+    });
     await manual.getByRole("button", { name: "Install", exact: true }).click();
     await expect(page.locator("#notice")).toContainText(file);
     await expect(manual.locator("progress")).toBeHidden();
