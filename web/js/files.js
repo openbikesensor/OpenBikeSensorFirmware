@@ -1,3 +1,9 @@
+const gpsFiles = new Map([
+  ["/current_14d.alp", "alpFile"],
+  ["/current_14d.hdr", "alpHeader"],
+  ["/current_14d.new", "alpTemp"],
+  ["/aid_ini.ubx", "aidFile"],
+]);
 // The cache is tab-local. A refresh or file mutation discards both listings and estimates.
 const trackFolders = new Map([
   ["/", "new"],
@@ -98,7 +104,10 @@ function trackTime(name) {
   const date = new Date(match[1] + "T" + match.slice(2).join(":") + "Z");
   return isNaN(date)
     ? name
-    : new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }).format(date);
+    : new Intl.DateTimeFormat(lang, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date);
 }
 function tarHeader(name, size) {
   const header = new Uint8Array(512);
@@ -398,7 +407,11 @@ async function fileBrowser(tracks, path, signal) {
         const tabs = el("div", { className: "folders" });
         for (const [dir, key] of trackFolders) {
           const tab = link(key, route(dir), dir === path ? "button active" : "button");
-          const chip = el("span", { className: "folder-count", hidden: true, role: "img" });
+          const chip = el("span", {
+            className: "folder-count",
+            hidden: true,
+            role: "img",
+          });
           chip.dataset.path = dir;
           tab.replaceChildren(el("span", {}, t(key)), chip);
           tabs.append(tab);
@@ -459,7 +472,7 @@ async function fileBrowser(tracks, path, signal) {
       if (!visible.length) list.append(hint("empty"));
       for (const f of visible) {
         if (f.dir) {
-          list.append(link(f.name, route(f.path), "tile"));
+          list.append(link(f.name, route(f.path), "tile folder"));
           continue;
         }
         const input = el("input", {
@@ -476,7 +489,10 @@ async function fileBrowser(tracks, path, signal) {
           size.dataset.estimate = "";
           size.file = f;
         }
-        const label = el("label", {}, input, stack(el("strong", {}, trackTime(f.name)), size));
+        const info = stack(el("strong", {}, trackTime(f.name)), size);
+        const gpsFile = gpsFiles.get(f.path.toLowerCase());
+        if (gpsFile) info.append(hint(gpsFile));
+        const label = el("label", {}, input, info);
         list.append(
           el(
             "div",

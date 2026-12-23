@@ -861,7 +861,7 @@ bool Gps::setBaud() {
   const uint32_t baudRates[] = {115200, 38400, 9600};
   uint32_t foundBaudRate = 0;
   for (const uint32_t baudRate : baudRates) {
-    mSerial.updateBaudRate(baudRate);
+    setSerialBaud(baudRate);
     if (checkCommunication()) {
       foundBaudRate = baudRate;
       break;
@@ -896,15 +896,15 @@ bool Gps::setBaud() {
     sendUbx(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT));
   }
   mSerial.flush();
-  mSerial.updateBaudRate(115200);
+  setSerialBaud(115200);
 
   // check if connected:
   if (!checkCommunication()) {
     log_e("Switch to 115200 was not possible, back to %d.", foundBaudRate);
-    mSerial.updateBaudRate(foundBaudRate);
+    setSerialBaud(foundBaudRate);
     if (checkCommunication()
         && !usesValset() && sendAndWaitForAck(UBX_MSG::CFG_PRT, UBX_CFG_PRT, sizeof(UBX_CFG_PRT))) {
-      mSerial.updateBaudRate(115200);
+      setSerialBaud(115200);
     }
   }
   if (checkCommunication()) {
@@ -1107,7 +1107,8 @@ bool Gps::waitForData(const uint16_t timeoutMs) {
 }
 
 static const String STATIC_MSG_PREFIX[] = {
-  "DBG: San Vel ", "DBG: San Pos ", "DBG: San Alt ", "NTC: ANTSTATUS=", "readGPSData", "TIMEGPS set:"
+  "DBG: San Vel ", "DBG: San Pos ", "DBG: San Alt ", "NTC: ANTSTATUS=", "readGPSData", "TIMEGPS set:",
+  "NAV-PVT flags=", "NAV-SOL flags="
 };
 
 void Gps::addStatisticsMessage(String newMessage) {
@@ -1554,11 +1555,11 @@ void Gps::logFixFlags(const char *source, uint8_t flags) {
     return;
   }
   mLastFixBits = bits;
-  // Include iTOW so the statistics queue preserves repeated transitions.
-  char message[80];
-  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d iTOW=%" PRIu32,
+  // Keep the latest state for each message type, independent of GPS time.
+  char message[64];
+  snprintf(message, sizeof(message), "%s flags=0x%02X fixOK=%d diff=%d",
            source, flags, (bits & GpsRecord::FIX_OK) != 0,
-           (bits & GpsRecord::DIFF_SOLN) != 0, mIncomingGpsRecord.getTow());
+           (bits & GpsRecord::DIFF_SOLN) != 0);
   addStatisticsMessage(message);
 }
 

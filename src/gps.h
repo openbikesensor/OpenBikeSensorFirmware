@@ -93,6 +93,7 @@ class Gps {
     uint32_t getUptime() const;
 
     uint32_t getBaudRate();
+    uint32_t configuredBaudRate() const { return mConfiguredBaudRate; }
 
     void pollStatistics();
     void superviseAcquisition();
@@ -646,6 +647,11 @@ class Gps {
     uint32_t mMessageStarted = 0;
     uint32_t mGpsUptime = 0;
     uint32_t mFoundBaudRate = 0;
+    uint32_t mConfiguredBaudRate = 0;
+    void setSerialBaud(uint32_t baud) {
+      mSerial.updateBaudRate(baud);
+      mConfiguredBaudRate = baud;
+    }
     uint8_t mUbxChA = 0;
     uint8_t mUbxChB = 0;
     std::vector<String> mMessages;

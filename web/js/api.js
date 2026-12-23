@@ -157,7 +157,7 @@ function analyzer(kind, data, mount = view) {
             reject(Error("incomplete"));
           }
         };
-        frame.src = analyzers[kind];
+        frame.src = analyzers[kind] + (kind === "gps" ? "#obs-" + lang : "");
         const toggle = button("expand", () => {
           const expanded = pane.classList.toggle("expanded");
           toggle.textContent = t(expanded ? "collapse" : "expand");

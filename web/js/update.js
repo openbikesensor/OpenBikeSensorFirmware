@@ -51,19 +51,31 @@ async function releases(flash = false) {
   const project = flash ? "OpenBikeSensorFlash" : "OpenBikeSensorFirmware";
   const result = await fetch(
     "https://api.github.com/repos/openbikesensor/" + project + "/releases?per_page=30",
-    { credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(12000) },
+    {
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(12000),
+    },
   );
   if (!result.ok) throw Error("releasesFailed");
   const list = [];
   for (const r of await result.json()) {
-    const asset = r.assets.find((a) => a.name === (flash ? "flash.bin" : "firmware.bin"));
-    if (
-      !r.draft &&
-      asset?.browser_download_url.startsWith(
-        "https://github.com/openbikesensor/" + project + "/releases/download/",
-      )
-    )
-      list.push({ tag: r.tag_name, url: asset.browser_download_url, pre: r.prerelease });
+    if (r.draft) continue;
+    const find = (name) => r.assets.find((a) => a.name === name);
+    let asset = find(flash ? "flash.bin" : "firmware.bin");
+    if (!flash && device.hardware === "Pro") {
+      // Older releases sometimes shipped a Classic image only.
+      const pro = find("Zfirmware-obspro.bin") || find("firmware-obspro.bin");
+      const unified = r.tag_name === "v0.24.1072" || newer(r.tag_name, "v0.24.1072");
+      if (!unified || (pro && (!asset?.digest || asset.digest !== pro.digest))) asset = pro;
+    }
+    const base = "https://github.com/openbikesensor/" + project + "/releases/download/";
+    if (asset && asset.browser_download_url === base + r.tag_name + "/" + asset.name)
+      list.push({
+        tag: r.tag_name,
+        url: asset.browser_download_url,
+        pre: r.prerelease,
+      });
   }
   const part = flash ? "flash" : "firmware";
   for (const type of ["stable", "beta"]) {
@@ -166,6 +178,7 @@ async function updates(signal) {
         title(flash ? "flashApp" : key),
         t("installed") + " " + (version || t("missing")),
       );
+    if (!flash && device.hardware === "Pro") installed.append(hint("proFirmware"));
     if (!flash && !info.flash) return card(installed, hint("repair"));
     async function install(r) {
       if (installing || !confirm(t("interrupt") + " " + r.tag)) return;

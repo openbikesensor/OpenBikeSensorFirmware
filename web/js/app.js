@@ -2,7 +2,10 @@ let device = {},
   current = new AbortController(),
   dirty = false,
   lastHash = "";
-const menus = { settings: sections, more: ["device", "sd", "gps", "bluetooth", "about"] };
+const menus = {
+  settings: sections,
+  more: ["device", "selftest", "sd", "gps", "serial", "bluetooth", "about"],
+};
 const nav = document.querySelector("nav");
 function rideAcross(signal) {
   $("header").after($("#cyclist").content.cloneNode(true));
@@ -102,6 +105,8 @@ const menuPaths = {
     "M3 7h3m4 0h11M3 17h11m4 0h3M8 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M16 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
   more: "M4 12h1m6 0h1m6 0h1",
 
+  selftest: "M5 4h14v17H5zM9 3h6v3H9zM8 13l3 3 5-6",
+  serial: "M3 4h18v16H3zM6 9l3 3-3 3m6 0h5",
   device: "M6 6h12v12H6zM9 9h6v6H9zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3",
   sd: "M4 21V9l6-6h10v18zM12 6v3m4-3v3M8 16h8v5H8z",
   gps: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 2v4m0 12v4M2 12h4m12 0h4M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
@@ -139,6 +144,9 @@ function menu(key) {
 function deviceActions() {
   const original = link("original", "/");
   original.prepend(menuIcon("original"));
+  return row(original);
+}
+function rebootButton() {
   const reboot = button("reboot", async () => {
     if (confirm(t("reboot") + "?")) {
       await api("reboot", {});
@@ -146,7 +154,7 @@ function deviceActions() {
     }
   });
   reboot.prepend(menuIcon("reboot"));
-  return row(original, reboot);
+  return reboot;
 }
 function parentLink(page, arg, source) {
   const back = $(".parent-link");
@@ -196,6 +204,12 @@ async function navigate(force = false) {
           role: "img",
         }),
       );
+    if (k === "settings" && t("settingsShort") !== t(k)) {
+      a.replaceChildren(
+        el("span", { className: "mobile" }, t("settingsShort")),
+        el("span", { className: "desktop" }, t(k)),
+      );
+    }
     a.prepend(icon);
     nav.append(a);
   }
@@ -225,6 +239,8 @@ async function navigate(force = false) {
     else if (page === "tracks" || page === "sd")
       await fileBrowser(page === "tracks", decodeURIComponent(arg || "/"), signal);
     else if (page === "track") await track(decodeURIComponent(arg), signal);
+    else if (page === "selftest") selfTest(signal);
+    else if (page === "serial") view.append(captureControls(signal));
     else if (page === "gps") await gpsView(signal);
     else if (page === "device") await diagnostics(signal);
     else if (page === "about") about();

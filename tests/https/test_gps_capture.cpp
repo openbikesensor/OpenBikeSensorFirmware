@@ -37,6 +37,16 @@ int main() {
   nowMs += 5000;
   assert(!capture.active());
   assert(capture.start());
+  assert(!capture.start(0) && !capture.start(301));
+  assert(capture.start(300));
+  for (int i = 0; i < 59; ++i) {
+    nowMs += 5000;
+    assert(capture.active());
+    capture.drain(sink);
+  }
+  nowMs += 5000;
+  assert(!capture.active());
+  assert(capture.start());
   ESP.freeBytes = 10000;
   assert(!capture.active());
   assert(!capture.start());

@@ -80,8 +80,11 @@ async function diagnostics(signal) {
       "SD (MiB)",
       "SD used (MiB)",
     ]),
-    sensors: { ...sensorFacts(info), ...pick(info, ["Left errors", "Right errors"]) },
-    gps: pick(gps, gpsKeys),
+    sensors: {
+      ...sensorFacts(info),
+      ...pick(info, ["Left errors", "Right errors"]),
+    },
+    gps: pick(gps, [...gpsKeys, "UART readback"]),
   };
   const text = [
     "OpenBikeSensor diagnostics",
@@ -91,7 +94,11 @@ async function diagnostics(signal) {
         .join("\n"),
     ),
   ].join("\n\n");
-  const box = el("textarea", { readOnly: true, value: text, ariaLabel: t("report") });
+  const box = el("textarea", {
+    readOnly: true,
+    value: text,
+    ariaLabel: t("report"),
+  });
   const preview = details(
     "report",
     box,
@@ -125,20 +132,62 @@ async function diagnostics(signal) {
     details("connection", facts(pick(info, ["IP", "Fingerprint"]))),
   );
 }
+function selfTest(signal) {
+  const values = card();
+  const checks = ["checkLeft", "checkRight", "checkDisplay"].map((key) => check(key));
+  const tests = card(title("handsOn"), hint("checkGuide"), ...checks);
+  const retry = button("retry", () => navigate(true));
+  view.append(hint("checkIntro"), el("div", { className: "grid" }, values, tests), retry);
+  let initial,
+    released = false;
+  live(signal, async () => {
+    const data = await api("selftest");
+    if (signal.aborted) return;
+    initial ??= data;
+    if (!data.buttonDown && data.buttonChanged !== initial.buttonChanged) released = true;
+    const readings = sensorFacts(data);
+    const received = data.messages > initial.messages;
+    values.replaceChildren(
+      title("live"),
+      facts({
+        ...pick(readings, ["Left raw", "Right raw"]),
+        buttonTest: t(released ? "buttonSeen" : "tapButton"),
+        gpsTest: t(received ? "receiving" : "waitingData"),
+        Fix: data.fix,
+        sdTest: data.sd,
+        "Battery (V)": data.voltage,
+      }),
+      hint("sensorHelp"),
+      hint("checkNote"),
+    );
+  });
+}
+function requestStatistics(messages) {
+  return button("statistics", async () => {
+    await api("gps/statistics", {});
+    if (messages) messages.open = true;
+    notice(t("requested"));
+  });
+}
 function captureControls(signal) {
   const output = stack();
-  let stop = false,
-    running = false;
+  let stop = false;
   const cancel = button("stop", () => {
     stop = true;
   });
   cancel.hidden = true;
   const monitor = stack();
+  const duration = el("select", {}, ...[15, 30, 60, 120, 300].map((s) => new Option(s + " s", s)));
+  duration.value = prefs.get("captureSeconds") || "60";
+  if (!duration.value) duration.value = "60";
+  duration.onchange = () => prefs.set("captureSeconds", duration.value);
+  const stats = requestStatistics();
+  stats.hidden = true;
   const start = button("capture", () => record(false));
   const stream = button("stream", () => record(true));
   async function record(liveDecode) {
     if (!confirm(t("rawWarning"))) return;
-    start.disabled = stream.disabled = running = true;
+    start.disabled = stream.disabled = duration.disabled = true;
     monitor.replaceChildren();
     output.replaceChildren(hint("loading"));
     let decoder,
@@ -156,12 +205,14 @@ function captureControls(signal) {
         decoder.startObsStream();
         cancel.scrollIntoView({ block: "start" });
       }
-      await api("gps/capture/start", {});
+      const seconds = Number(duration.value);
+      await api("gps/capture/start", { seconds });
       started = true;
-      const end = Date.now() + 59000;
+      stats.hidden = false;
+      const end = Date.now() + seconds * 1000;
       while (!stop && !signal.aborted && !document.hidden && Date.now() < end) {
         await new Promise((resolve) => setTimeout(resolve, 500));
-        if (signal.aborted || stop || document.hidden) break;
+        if (signal.aborted || stop || document.hidden || Date.now() >= end) break;
         const blob = await request("/api/v1/gps/capture", null, "blob", signal);
         const data = await blob.arrayBuffer();
         if (data.byteLength < 8) throw Error("incomplete");
@@ -172,17 +223,25 @@ function captureControls(signal) {
         decoder?.appendObsStream(new Uint8Array(chunk), header.getUint32(0, true) !== offset);
         offset = header.getUint32(0, true) + chunk.byteLength;
         total += data.byteLength - 8;
-        output.replaceChildren(bytes(total) + " · " + t("dropped") + " " + lost);
+        const remaining = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+        output.replaceChildren(
+          remaining + " s · " + bytes(total) + " · " + t("dropped") + " " + lost,
+        );
       }
+    } catch (e) {
+      // The ESP may finish the timed capture during the last TLS handshake.
+      if (e.message !== "stopped" || !total) throw e;
     } finally {
+      stats.hidden = true;
       if (started) await api("gps/capture/stop", {}).catch(() => {});
-      start.disabled = stream.disabled = running = false;
+      start.disabled = stream.disabled = duration.disabled = false;
       if (!signal.aborted) decoder?.finishObsStream();
       if (!total) output.replaceChildren();
       cancel.hidden = true;
       if (total && !signal.aborted) {
         const log = new Blob(chunks);
-        output.append(
+        output.replaceChildren(
+          bytes(total) + " · " + t("dropped") + " " + lost,
           row(
             button("download", () => download(log, "OBS.ubx")),
             decoder
@@ -196,18 +255,35 @@ function captureControls(signal) {
       }
     }
   }
-  return {
-    node: details("serial", hint("rawWarning"), row(stream, start, cancel), output, monitor),
-    busy: () => running,
-  };
+  return stack(
+    card(
+      hint("rawWarning"),
+      el("label", {}, t("captureTime"), duration),
+      row(stream, start, cancel, stats),
+      output,
+    ),
+    monitor,
+    externalAnalyzer(),
+  );
+}
+function externalAnalyzer() {
+  return el(
+    "a",
+    {
+      className: "button",
+      href: analyzers.gps,
+      target: "_blank",
+      rel: "noopener",
+    },
+    t("fullAnalyzer"),
+  );
 }
 async function gpsView(signal) {
   const summary = card(),
     position = stack(),
     map = stack(),
     log = el("ul", { className: "gps-log" }),
-    messages = details("messages", log),
-    capture = captureControls(signal);
+    messages = details("messages", log);
   let reset = false,
     fix,
     lastLog;
@@ -219,7 +295,7 @@ async function gpsView(signal) {
   });
   showMap.hidden = true;
   async function recover(kind) {
-    if (reset || capture.busy() || !confirm(t(kind + "Warning"))) return;
+    if (reset || !confirm(t(kind + "Warning"))) return;
     reset = true;
     try {
       await api("gps/" + kind, {});
@@ -231,6 +307,7 @@ async function gpsView(signal) {
   view.append(
     summary,
     card(title("position"), position, showMap, map),
+    row(link("serial", "#serial"), requestStatistics(messages)),
     messages,
     card(
       title("recovery"),
@@ -242,10 +319,9 @@ async function gpsView(signal) {
         ),
       ),
     ),
-    capture.node,
   );
   live(signal, async () => {
-    if (reset || capture.busy()) return;
+    if (reset) return;
     const data = await api(messages.open ? "gps" : "gps?log=0");
     if (signal.aborted) return;
     summary.replaceChildren(

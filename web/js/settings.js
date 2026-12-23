@@ -82,7 +82,11 @@ function bikeSettings(s, signal) {
         if (!f.reportValidity()) return;
         const name = prompt(t("name"))?.trim();
         if (!name) return;
-        presets.push({ name, left: +f.elements.left.value, right: +f.elements.right.value });
+        presets.push({
+          name,
+          left: +f.elements.left.value,
+          right: +f.elements.right.value,
+        });
         refresh();
         names.value = presets.length - 1;
         dirty = true;
@@ -227,10 +231,17 @@ function mapSettings() {
   provider.value = source === osm ? "osm" : source.cycling ? "cycle" : "custom";
   const custom = stack(
     hint("tileHelp"),
-    field("tileBase", prefs.get("tileBase") || "", "url", { placeholder: osm.base }),
-    field("tileCredit", prefs.get("tileCredit") || "", "text", { maxLength: 100 }),
+    field("tileBase", prefs.get("tileBase") || "", "url", {
+      placeholder: osm.base,
+    }),
+    field("tileCredit", prefs.get("tileCredit") || "", "text", {
+      maxLength: 100,
+    }),
   );
-  const key = field("cycleKey", "", "password", { autocomplete: "off", maxLength: 32 });
+  const key = field("cycleKey", "", "password", {
+    autocomplete: "off",
+    maxLength: 32,
+  });
   const cycle = stack(
     hint("keyHelp"),
     key,
@@ -462,7 +473,10 @@ function fileUpload(key, path, accept, after) {
     fieldNode,
     button(key === "restore" ? "restore" : "install", async () => {
       const file = fieldNode.lastChild.files[0];
-      if (!file || !confirm(t(key) + " · " + file.name + "?")) return;
+      if (!file) return;
+      const warning =
+        path === "/updatesd" && device.hardware === "Pro" ? t("proFirmware") + "\n" : "";
+      if (!confirm(warning + t(key) + " · " + file.name + "?")) return;
       progress.hidden = false;
       try {
         await upload(path, file, progress);
@@ -513,6 +527,7 @@ function backupSettings() {
         notice(t("restored"));
       }),
     ),
+    rebootButton(),
     reset,
   );
 }

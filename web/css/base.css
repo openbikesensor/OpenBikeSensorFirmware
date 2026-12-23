@@ -187,6 +187,11 @@ button:disabled {
   justify-content: flex-start;
   gap: 0.75rem;
 }
+.folder {
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
 .tile::after {
   margin-left: auto;
   content: "›";
@@ -211,11 +216,14 @@ textarea {
   min-width: 0;
 }
 input[type="checkbox"] {
+  flex: none;
   width: 1.3rem;
   min-height: 1.3rem;
   accent-color: #00618a;
 }
 label:has([type="checkbox"]) {
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
   min-height: 44px;
   cursor: pointer;
 }
@@ -229,8 +237,6 @@ textarea {
 }
 .file label {
   flex: 1;
-  flex-wrap: nowrap;
-  overflow-wrap: anywhere;
 }
 .file label div {
   overflow-wrap: anywhere;

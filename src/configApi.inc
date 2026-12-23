@@ -57,6 +57,19 @@ void sensors(Request *, Response *res) {
   reply(res, d);
 }
 
+// Observe the server loop without consuming button events or writing to the card.
+void selfTest(Request *, Response *res) {
+  JsonDocument d;
+  sensorValues(d);
+  d["buttonChanged"] = button.lastChangeMillis();
+  d["buttonDown"] = button.getState() == HIGH;
+  d["messages"] = gps.getValidMessageCount();
+  d["fix"] = gps.getCurrentGpsRecord().hasValidFix();
+  d["sd"] = ensureSdIsAvailable().isEmpty();
+  if (voltageMeter) d["voltage"] = voltageMeter->read();
+  reply(res, d);
+}
+
 void scan(Request *, Response *res) {
   // A station interface is required even when connected via the OBS hotspot.
   const bool apOnly = WiFi.getMode() == WIFI_MODE_AP;
@@ -115,7 +128,8 @@ void receiver(Request *req, Response *res) {
   auto fix = gps.getCurrentGpsRecord();
   d["Receiver"] = gps.receiverModel();
   d["Version"] = gps.receiverVersion();
-  d["Baud"] = gps.getBaudRate();
+  d["Baud"] = gps.configuredBaudRate();
+  d["UART readback"] = gps.getBaudRate();
   d["Alive"] = gps.moduleIsAlive();
   d["Fix"] = fix.hasValidFix();
   d["Satellites"] = gps.getValidSatellites();

@@ -155,10 +155,14 @@ test("daily check and unified update", async ({ page }) => {
     return route.fulfill({ status: 202, json: { ok: true } });
   });
   await page.route("**/api/v1/update/status", (route) =>
-    route.fulfill({ json: { flash: "v1.0.0", failed: true, result: "Download abgebrochen" } }),
+    route.fulfill({
+      json: { flash: "v1.0.0", failed: true, result: "Download abgebrochen" },
+    }),
   );
   await page.getByRole("button", { name: "Install", exact: true }).last().click();
-  await expect(page.getByText("Download abgebrochen")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText("Download abgebrochen")).toBeVisible({
+    timeout: 10000,
+  });
 });
 test("portal check and sequential file actions", async ({ page }) => {
   await page.goto("/ui/#portal");
@@ -179,11 +183,11 @@ test("portal check and sequential file actions", async ({ page }) => {
 test("GPS capture and offline decode", async ({ page }) => {
   await page.goto("/ui/#gps");
   page.on("dialog", (d) => d.accept());
-  await page.getByText("GPS serial capture").click();
-  await page.getByText("Record up to 60 seconds").click();
+  await page.locator("#view").getByText("GPS serial", { exact: true }).click();
+  await page.getByText("Record data").click();
   await expect(page.getByText(/Dropped bytes/)).toBeVisible();
   await page.getByText("Stop", { exact: true }).click();
-  await page.getByText("Analyze").click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await expect(page.frameLocator("iframe").locator("#stats")).toBeVisible();
 });
 test("missing SD and receiver, validation and offline updates", async ({ page }) => {
@@ -220,6 +224,8 @@ test("German settings and file views fit a narrow phone", async ({ page }) => {
     "tracks",
     "device",
     "gps",
+    "serial",
+    "selftest",
     "update",
   ]) {
     await page.goto("/ui/#" + key);
@@ -481,7 +487,12 @@ test("analyzed distance survives a return to the overview with estimates off", a
     require("node:fs").readFileSync("dev/fixtures/ride.csv"),
   ]);
   await page.route("**/api/v1/tracks?*", (r) =>
-    r.fulfill({ json: { files: [{ name: "ride.obsdata.csv", size: body.length }], more: false } }),
+    r.fulfill({
+      json: {
+        files: [{ name: "ride.obsdata.csv", size: body.length }],
+        more: false,
+      },
+    }),
   );
   let downloads = 0;
   await page.route("**/sd?*", (r) => {
@@ -566,11 +577,13 @@ test("desktop actions replace More and mobile retains it", async ({ page }) => {
   await page.goto("/ui/#gps");
   const more = page.locator('nav a[href="#more"]');
   await expect(more).toBeHidden();
-  await expect(page.locator("nav").getByText("Restart OBS")).toBeVisible();
+  await expect(page.locator("nav").getByText("Restart OpenBikeSensor")).toHaveCount(0);
   await expect(page.locator('nav a[href="#bluetooth"]')).toBeVisible();
   await page.setViewportSize({ width: 375, height: 720 });
   await more.click();
-  await expect(page.locator("#view").getByText("Restart OBS")).toBeVisible();
+  await expect(page.locator("#view").getByText("Self-test")).toBeVisible();
+  await page.goto("/ui/#backup");
+  await expect(page.getByText("Restart OpenBikeSensor")).toBeVisible();
 });
 test("first page is readable while bulk actions wait", async ({ page }) => {
   let resume;
@@ -603,8 +616,15 @@ test("live GPS frames cross batches and stop cleanly", async ({ page }) => {
   });
   page.on("dialog", (d) => d.accept());
   await page.goto("/ui/#gps");
-  await page.getByText("GPS serial capture").click();
-  await page.getByText("Live analyzer · 60 s").click();
+  await page.locator("#view").getByText("GPS serial", { exact: true }).click();
+  await page.getByLabel("Recording duration").selectOption("120");
+  const start = page.waitForRequest("**/api/v1/gps/capture/start");
+  await page.getByText("Live analyzer").click();
+  expect((await start).postData()).toBe("seconds=120");
+  const poll = page.waitForRequest("**/api/v1/gps/statistics");
+  await page.getByText("Request statistics").click();
+  expect((await poll).method()).toBe("POST");
+  await expect(page.frameLocator("iframe").locator("header")).toBeHidden();
   await expect(page.frameLocator("iframe").locator("#log")).toContainText("GLL");
   await page.getByText("Stop", { exact: true }).click();
   await expect(page.getByText("Download", { exact: true })).toBeVisible();
@@ -618,9 +638,11 @@ test("restore errors and partial resets have distinct outcomes", async ({ page }
   );
   page.on("dialog", (d) => d.accept());
   await page.goto("/ui/#backup");
-  await page
-    .locator("input[type=file]")
-    .setInputFiles({ name: "broken.json", mimeType: "application/json", buffer: Buffer.from("{") });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "broken.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{"),
+  });
   await page.locator("button").filter({ hasText: "Restore configuration from JSON" }).click();
   await expect(page.locator("#notice")).toContainText("Invalid configuration backup");
   await page.locator("[name=sdcard]").check();
@@ -657,7 +679,7 @@ test("every menu entry has an icon without changing mobile navigation", async ({
     for (const section of ["settings", "more"]) {
       await page.goto("/ui/#" + section);
       const tiles = page.locator("#view .tile");
-      await expect(tiles).toHaveCount(section === "more" ? 5 : 9);
+      await expect(tiles).toHaveCount(section === "more" ? 7 : 9);
       const entries = page.locator(
         "nav a, nav button, #view .tile, #view .row a, #view .row button",
       );
@@ -668,7 +690,7 @@ test("every menu entry has an icon without changing mobile navigation", async ({
           ),
         ),
       ).toBe(true);
-      await expect(page.locator("nav > a:visible")).toHaveCount(width === 320 ? 4 : 8);
+      await expect(page.locator("nav > a:visible")).toHaveCount(width === 320 ? 4 : 10);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );
@@ -688,7 +710,9 @@ test("portal jobs retry only result reads while the device reconnects", async ({
   });
   await page.goto("/ui/#portal");
   await page.getByText("Check connection").click();
-  await expect(page.locator("#notice")).toContainText("1.2.3", { timeout: 10000 });
+  await expect(page.locator("#notice")).toContainText("1.2.3", {
+    timeout: 10000,
+  });
   expect(writes).toBe(1);
   expect(reads).toBe(2);
 });
@@ -722,4 +746,96 @@ test("incomplete SD pages cannot be cached or uploaded", async ({ page }) => {
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText(/Upload all tracks/)).toBeVisible();
   expect(reads).toBe(3);
+});
+
+test("Pro release picker distinguishes unified, split and Classic-only firmware", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/status", (r) =>
+    r.fulfill({ json: { hardware: "Pro", firmware: "v0.24-dev", flash: "v0.4.135" } }),
+  );
+  await page.route("**/api/v1/update/status", (r) =>
+    r.fulfill({ json: { firmware: "v0.24-dev", flash: "v0.4.135" } }),
+  );
+  const root = "https://github.com/openbikesensor/OpenBikeSensorFirmware/releases/download/";
+  const release = (tag_name, names) => ({
+    tag_name,
+    assets: names.map((name) => ({ name, browser_download_url: root + tag_name + "/" + name })),
+  });
+  await page.route("https://api.github.com/**", (r) =>
+    r.fulfill({
+      json: [
+        release("v0.24.1072", ["firmware.bin"]),
+        release("v0.23.1014", ["firmware.bin", "Zfirmware-obspro.bin"]),
+        release("v0.22.960", ["firmware.bin"]),
+        release("v0.21.922", ["firmware-obspro.bin", "firmware.bin"]),
+      ],
+    }),
+  );
+  await page.goto("/ui/#update");
+  const select = page.getByRole("combobox", { name: "Firmware", exact: true });
+  await expect(select.locator("option")).toHaveText(["v0.24.1072", "v0.23.1014", "v0.21.922"]);
+  await select.selectOption({ label: "v0.23.1014" });
+  await expect(page.getByRole("link", { name: "Download", exact: true })).toHaveAttribute(
+    "href",
+    root + "v0.23.1014/Zfirmware-obspro.bin",
+  );
+  await expect(page.getByText(/Currently installed v0.24-dev/)).toBeVisible();
+});
+test("self-test observes button release and new GPS data without writing", async ({ page }) => {
+  let samples = 0;
+  await page.route("**/api/v1/selftest", (r) => {
+    expect(r.request().method()).toBe("GET");
+    samples++;
+    return r.fulfill({
+      json: {
+        buttonChanged: samples,
+        buttonDown: false,
+        messages: samples,
+        sd: true,
+        fix: false,
+        "Left raw": 99,
+        "Right raw": 100,
+      },
+    });
+  });
+  await page.goto("/ui/#selftest");
+  await expect(page.getByText("Release detected")).toBeVisible();
+  await expect(page.getByText("Received", { exact: true })).toBeVisible();
+  await page.getByLabel("Left sensor responds on the left").check();
+  await expect(page.getByLabel("Left sensor responds on the left")).toBeChecked();
+});
+test("narrow German navigation and reset checkboxes stay aligned", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 670 });
+  await page.addInitScript(() => localStorage.setItem("obs.language", "de"));
+  await page.goto("/ui/#backup");
+  await expect(page.locator("nav a[href='#settings'] .mobile")).toHaveText("Setup");
+  await expect(page.locator("nav a[href='#settings'] .mobile")).toBeVisible();
+  await expect(page.locator("input[name=sdcard]")).toBeVisible();
+  expect(
+    await page
+      .locator("label:has(input[type=checkbox])")
+      .evaluateAll((nodes) => nodes.every((n) => getComputedStyle(n).flexWrap === "nowrap")),
+  ).toBe(true);
+});
+
+test("SD folder rows are compact and GPS files explain their purpose", async ({ page }) => {
+  await page.route("**/api/v1/files?*", (r) =>
+    r.fulfill({
+      json: {
+        files: [
+          { name: "uploaded", dir: true, size: 0 },
+          { name: "current_14d.alp", dir: false, size: 108000 },
+          { name: "aid_ini.ubx", dir: false, size: 52 },
+        ],
+        more: false,
+      },
+    }),
+  );
+  await page.goto("/ui/#sd");
+  const folder = page.locator(".folder");
+  await expect(folder).toBeVisible();
+  expect((await folder.boundingBox()).height).toBeLessThan(54);
+  await expect(page.getByText(/NEO-6 assistance/)).toBeVisible();
+  await expect(page.getByText(/last position and time/)).toBeVisible();
 });

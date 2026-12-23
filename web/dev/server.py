@@ -141,13 +141,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(version="0.9.0"))
         if key == "wifi/scan":
             return self.send(dict(networks=[dict(ssid="Demo", rssi=-46), dict(ssid="Workshop", rssi=-68)]))
+        if key == "selftest":
+            return self.send({"Left raw": 81, "Right raw": 101, "buttonChanged": 10, "buttonDown": False,
+                              "messages": int(time.monotonic()), "fix": scenario != "no-fix",
+                              "sd": scenario != "no-sd", "voltage": 4.1})
         if key == "sensors":
             return self.send({"Left (cm)": 82, "Right (cm)": 101, "Left raw": 81, "Right raw": 101})
         if key == "device":
             return self.send({"Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
-            return self.send(dict(Receiver="M8", Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
+            return self.send(dict(Receiver="M8", Baud=115200, Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
                                   Satellites=8, **home, log=" // Startup // Demo log"))
         if key == "gps/capture":
             return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")

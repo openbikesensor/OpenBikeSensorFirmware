@@ -657,6 +657,7 @@ static const Route routes[] = {
   {"/api/v1/status", HTTP_GET, api::status},
   {"/api/v1/update/status", HTTP_GET, api::update},
   {"/api/v1/sensors", HTTP_GET, api::sensors},
+  {"/api/v1/selftest", HTTP_GET, api::selfTest},
   {"/api/v1/wifi/scan", HTTP_POST, api::scan},
   {"/api/v1/device", HTTP_GET, api::diagnostics},
   {"/api/v1/settings", HTTP_GET, api::settings},
@@ -667,9 +668,15 @@ static const Route routes[] = {
   {"/api/v1/gps/cold", HTTP_POST, [](Request *, Response *r) {
     if (gps.coldStartGps()) api::ok(r); else api::fail(r, "receiver", 503);
   }},
-  {"/api/v1/gps/capture/start", HTTP_POST, [](Request *, Response *r) {
-    if (gpsCapture.start()) api::ok(r); else api::fail(r, "memory", 503);
+  {"/api/v1/gps/statistics", HTTP_POST, [](Request *, Response *r) {
+    gps.pollStatistics();
+    api::ok(r);
   }},
+  {"/api/v1/gps/capture/start", HTTP_POST, [](Request *q, Response *r) {
+    const String seconds = getParameter(q->fields, "seconds", "60");
+    if (!api::number(seconds, 1, 300)) return api::fail(r, "invalid");
+    if (gpsCapture.start(seconds.toInt())) api::ok(r); else api::fail(r, "memory", 503);
+  }, form},
   {"/api/v1/gps/capture", HTTP_GET, [](Request *, Response *r) {
     if (!gpsCapture.active()) return api::fail(r, "stopped", 409);
     r->setHeader("Content-Type", "application/octet-stream");
@@ -1376,7 +1383,8 @@ static void handleAbout(Request *req, Response *res) {
   page += keyValue("GPS noise level", gps.getLastNoiseLevel());
   page += keyValue("GPS Antenna Gain", gps.getLastAntennaGain());
   page += keyValue("GPS Jamming Level", gps.getLastJamInd());
-  page += keyValue("GPS baud rate", gps.getBaudRate());
+  page += keyValue("GPS baud rate", gps.configuredBaudRate());
+  page += keyValue("UART readback", gps.getBaudRate());
   page += keyValue("GPS ALP bytes", gps.getNumberOfAlpBytesSent());
   if (gps.is_neo6()) {
     page += keyValue("Backup at startup", gps.getStartupBackupSummary());
@@ -2025,6 +2033,14 @@ void updateProgress(size_t pos, size_t all) {
 static void queueFirmwareDownload(Request *req, Response *res, bool flashApp, bool json) {
   auto url = getParameter(req->fields, "downloadUrl");
   if (json && (!url.startsWith("https://") || !api::clean(url, 2048))) return api::fail(res, "invalid");
+  // A stale browser may still offer Classic firmware from before the unified release.
+  const char *releases = "https://github.com/openbikesensor/OpenBikeSensorFirmware/releases/download/";
+  if (!flashApp && isObsPro() && url.startsWith(releases) && url.endsWith("/firmware.bin")) {
+    unsigned major = 0, minor = 0, build = 0;
+    if (sscanf(url.c_str() + strlen(releases), "v%u.%u.%u", &major, &minor, &build) != 3 ||
+        (!major && (minor < 24 || (minor == 24 && build < 1072))))
+      return api::fail(res, "proFirmware");
+  }
   if (url.isEmpty()) {
     res->setStatusCode(400);
     sendPlainText(res, "Missing firmware download URL.");
