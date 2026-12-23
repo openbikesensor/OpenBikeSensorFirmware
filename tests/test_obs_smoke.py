@@ -14,7 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
 from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
-from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
+from obs_smoke import (CertificateCheck, bluetooth_disabled, diagnostics, tracks, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
@@ -108,6 +108,9 @@ class HttpsTests(unittest.TestCase):
         with patch.dict(data["device?details=1"]["httpsCertificate"], {"Certificate SHA-256": "00" * 32}):
             with self.assertRaisesRegex(ValueError, "USB fingerprint"):
                 exercise(pool, {}, 1, False)
+        with patch.dict(data["device"], {"Internal minimum": 1028}), patch("obs_smoke.report") as report:
+            exercise(pool, {}, 1, False)
+            report.assert_called_once_with("WARN", "Internal heap low-water mark since boot below 4 KiB (1028 bytes)")
         data["selftest"]["i2cClock"] = 400
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)
@@ -141,14 +144,15 @@ class HttpsTests(unittest.TestCase):
         analyzer = asset(b"<html></html>", "text/html", "immutable")
         status = Mock(status=200, headers={"Cache-Control": "no-store"}, data=b'{"firmware":"v1"}')
         pool = Mock()
+        ui = [Mock(status=401), *preview]
         common = [
-            Mock(status=401), *preview, *bundle, *analyzer, *analyzer,
+            *bundle, *analyzer, *analyzer,
             Mock(status=401), status, Mock(status=406), Mock(status=405, headers={"Allow": "GET, HEAD"}),
             Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
             *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
             *(Mock(status=code) for code in (413, 400, 415, 413)),
         ]
-        pool.request.side_effect = [Mock(status=401), *page, *script, *common]
+        pool.request.side_effect = [Mock(status=401), *page, *script, *ui, *common]
         auth = {"authorization": "test"}
         check_routes(pool, auth)
         calls = pool.request.call_args_list
@@ -164,11 +168,14 @@ class HttpsTests(unittest.TestCase):
         args = parse_args(["port", "--ui-root"])
         self.assertTrue(args.https_routes and args.ui_root)
         pool.reset_mock()
-        pool.request.side_effect = [Mock(status=401), *preview, *common]
+        legacy = Mock(status=200, data=b"/settings/general /updatesd")
+        pool.request.side_effect = [Mock(status=401), *preview, *ui, Mock(status=401), legacy, *common]
         check_routes(pool, auth, ui_root=True)
         self.assertEqual(pool.request.call_args_list[0].args, ("GET", "/"))
         self.assertEqual(pool.request.call_args_list[4].args, ("GET", "/ui/"))
-        pool.request.side_effect = [Mock(status=401), *page, Mock(status=401), *preview]
+        self.assertEqual(pool.request.call_args_list[8].args, ("GET", "/legacy/"))
+        self.assertNotIn("authorization", pool.request.call_args_list[8].kwargs["headers"])
+        pool.request.side_effect = [Mock(status=401), *page, *ui]
         with self.assertRaisesRegex(ValueError, "same SPA"):
             check_routes(pool, auth, ui_root=True)
         page[1].data = b"unexpected"
@@ -178,16 +185,16 @@ class HttpsTests(unittest.TestCase):
 
     def test_response_framing(self):
         page = Mock(status=200, data=b"test", headers={"Content-Length": "4"}, chunked=False)
-        about = MagicMock(status=200, chunked=True)
-        about.__enter__.return_value = about
-        about.read_chunked.return_value = [b"<html></ht", b"ml>"]
+        details = MagicMock(status=200, chunked=True)
+        details.__enter__.return_value = details
+        details.read_chunked.return_value = [b'{"HTTP":{"protocol":', b'"HTTPS"}}']
         pool = Mock()
         missing = Mock(status=404, data=b"<html>404</html>")
-        pool.request.side_effect = [page, about, missing, page, about, page]
+        pool.request.side_effect = [page, details, missing, page, details, page]
         check_response_framing(pool, {})
         self.assertFalse(pool.request.call_args_list[0].kwargs["decode_content"])
-        about.read_chunked.return_value = [b"<html>"]
-        with self.assertRaisesRegex(ValueError, "Incomplete chunked"):
+        details.read_chunked.return_value = [b'{"HTTP":']
+        with self.assertRaises(json.JSONDecodeError):
             check_response_framing(pool, {})
         page.headers["Content-Length"] = "5"
         with self.assertRaisesRegex(ValueError, "Incorrect Content-Length"):
@@ -212,7 +219,7 @@ class HttpsTests(unittest.TestCase):
                 connection = "close" if self.calls in (4, 6) else "keep-alive"
                 return Mock(status=200 if headers or self.accept_missing else 401,
                             headers={"Connection": connection},
-                            data=b"<b>Free internal bytes:</b> 44000<")
+                            data=b'{"Internal free":44000}')
 
         with patch("obs_smoke.urllib3.connection.HTTPSConnection", FakeConnection), \
                 patch("sys.stdout", new_callable=io.StringIO):
@@ -232,7 +239,7 @@ class HttpsTests(unittest.TestCase):
     @patch("obs_smoke.urllib3.util.connection.create_connection")
     def test_recovery_requires_complete_authenticated_responses(self, connect):
         pool = Mock(host="obs", port=443, conn_kw={"socket_options": []})
-        pool.request.return_value = Mock(status=200, data=b"<html></html>")
+        pool.request.return_value = Mock(status=200, data=b'{"Internal free":44000}')
         peer = MagicMock(socket_options=[])
         peer.getresponse.return_value.__enter__.return_value = Mock(status=200)
         headers = {"authorization": "test"}
@@ -256,21 +263,58 @@ class HttpsTests(unittest.TestCase):
                                         ("OBS Pro v2.1", "4.78V", True),
                                         ("OBS Pro v2.1", "4.12V", False)]:
             with self.subTest(hardware=hardware, voltage=voltage), patch("obs_smoke.report") as report:
-                check_voltage({"Hardware": hardware, "Battery voltage": voltage})
+                check_voltage({"variant": hardware, "Battery (V)": float(voltage[:-1])})
                 self.assertEqual(report.called, warn)
 
+    def test_paginated_tracks(self):
+        def page(start, count, more):
+            return json.dumps({"files": [{"name": f"{i}.obsdata.csv", "dir": False}
+                                         for i in range(start, start + count)], "more": more})
+
+        first = page(0, 64, True)
+        get = Mock(side_effect=[first, page(64, 1, False)])
+        self.assertEqual(len(tracks(get)), 65)
+        get.assert_called_with("/api/v1/tracks?path=%2F&offset=64")
+        for bad in [page(63, 1, False), page(64, 0, True), '{"files":[],"more":false,"error":"storage"}']:
+            with self.assertRaises(ValueError):
+                tracks(Mock(side_effect=[first, bad]))
+
+    def test_device_diagnostics(self):
+        cert = CertificateCheck("EC")
+        cert.observe_boot("ab" * 32)
+        gps = iter([1, 5])
+
+        def get(path):
+            if path == "/api/v1/device?details=1":
+                return json.dumps({"hardware": {"SD": "SDHC"}, "connection": {"MAC": "test"},
+                                   "httpsCertificate": {"Certificate SHA-256": "ab" * 32,
+                                                        "Public key": "EC 256 bits"}})
+            if path == "/api/v1/gps?log=0":
+                return json.dumps({"Messages": next(gps), "Checksum failures": 0})
+            if path == "/api/v1/settings":
+                return b'{"bluetooth":false}'
+            self.assertEqual(path, "/api/v1/device")
+            return b'{"Internal free":45000,"Battery (V)":4.1,"variant":"OBS Classic"}'
+
+        failures = []
+        self.assertEqual(diagnostics(get, failures, cert), "test")
+        self.assertFalse(failures)
+        self.assertTrue(bluetooth_disabled(get))
+        with self.assertRaises(ValueError):
+            bluetooth_disabled(lambda path: b'{"bluetooth":"false"}')
+
     def test_heap_delta(self):
-        rows = [{"Listener free internal bytes": "90000", "TLS session free internal bytes": free,
-                 "Largest internal block": "22000", "Minimum internal bytes since boot": "19000"}
+        rows = [{"listenerHeap": "90000", "tlsHeap": free,
+                 "Largest block": "22000", "Internal minimum": "19000"}
                 for free in ("50000", "48000")]
         with patch("sys.stdout", new_callable=io.StringIO) as output:
             tls_memory(rows)
         self.assertIn("estimated median cost 41000", output.getvalue())
-        rows[1]["Minimum internal bytes since boot"] = "1420"
+        rows[1]["Internal minimum"] = "1420"
         with patch("obs_smoke.report") as report, patch("sys.stdout", new_callable=io.StringIO):
             tls_memory(rows)
         report.assert_called_once_with("WARN", "Internal heap low-water mark since boot below 4 KiB (1420 bytes)")
-        rows[0]["TLS session free internal bytes"] = "0"
+        rows[0]["tlsHeap"] = "0"
         with self.assertRaisesRegex(ValueError, "Missing TLS"):
             tls_memory(rows)
 
@@ -282,12 +326,12 @@ class HttpsTests(unittest.TestCase):
         recovered = []
 
         def get(path):
-            self.assertEqual(path, "/about")
+            self.assertEqual(path, "/api/v1/device")
             if get_ident() == main:
                 recovered.append(True)
             elif overlap.wait() == 0:
                 raise TimeoutError("queued handshake")
-            return b"<b>Free internal bytes:</b> 44000<"
+            return b'{"Internal free":44000}'
 
         failures = []
         with patch("sys.stdout", new_callable=io.StringIO):
@@ -302,16 +346,16 @@ class CertificateTests(unittest.TestCase):
         args = parse_args(["port", "--expect-cert", "rsa"])
         cert = CertificateCheck(args.expect_cert)
         cert.observe_boot("ab" * 32)
-        cert.check_about({"Certificate SHA-256": "ab" * 32, "Public key": "RSA 2048 bits"})
+        cert.check_details({"Certificate SHA-256": "ab" * 32, "Public key": "RSA 2048 bits"})
         cert.observe_boot("AB" * 32)
 
     def test_unexpected_replacement(self):
         cert = CertificateCheck("RSA")
         cert.observe_boot("ab" * 32)
         with self.assertRaisesRegex(ValueError, "Expected RSA"):
-            cert.check_about({"Certificate SHA-256": "ab" * 32, "Public key": "EC 256 bits"})
+            cert.check_details({"Certificate SHA-256": "ab" * 32, "Public key": "EC 256 bits"})
         with self.assertRaisesRegex(ValueError, "differs from USB"):
-            cert.check_about({"Certificate SHA-256": "cd" * 32, "Public key": "RSA 2048 bits"})
+            cert.check_details({"Certificate SHA-256": "cd" * 32, "Public key": "RSA 2048 bits"})
         with self.assertRaisesRegex(ValueError, "changed between"):
             cert.observe_boot("cd" * 32)
 
@@ -382,8 +426,9 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_csv_confirmation(self):
         def get(path):
-            if path == "/sd":
-                return b'directory-listing<a href="/sd?path=/test.obsdata.csv"></ul>'
+            if path == "/api/v1/tracks?path=%2F&offset=0":
+                return b'{"files":[{"name":"test.obsdata.csv","dir":false}],"more":false}'
+            self.assertEqual(path, "/sd?path=%2Ftest.obsdata.csv")
             return (b"TrackId=test&\nMillis;Measurements;Confirmed\n0;1;0\n1000;1;0\n2000;1;" + confirmed)
 
         confirmed = b"0\n"

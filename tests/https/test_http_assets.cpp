@@ -11,6 +11,9 @@ int main() {
   const Asset *preview = findAsset("/ui/", 4);
   assert(preview && preview->size > 2 && !memcmp(preview->data, "\x1f\x8b", 2));
   assert(!strcmp(preview->cacheControl, "private, no-cache"));
+  assert(findAsset("/", 1) == preview);
+  assert(findAsset("/?a=1", 1) == preview);
+  assert(!findAsset("/legacy/", 8));
   assert(!findAsset("/ui/extra", 9));
   assert(!findAsset("/ui-demo", strlen("/ui-demo")));
   assert(!findAsset("/ui-demo/extra", strlen("/ui-demo/extra")));

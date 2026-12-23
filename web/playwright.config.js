@@ -1,5 +1,5 @@
 const { defineConfig } = require("@playwright/test");
-const baseURL = "https://127.0.0.1:8183" + (process.env.OBS_UI_ROOT === "1" ? "/" : "/ui/");
+const baseURL = "https://127.0.0.1:8183" + (process.env.OBS_UI_ROOT === "0" ? "/ui/" : "/");
 module.exports = defineConfig({
   testDir: "tests",
   workers: 1,

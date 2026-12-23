@@ -1148,7 +1148,8 @@ test("root and preview deep links load the same UI with private details on deman
     await expect(page.getByText("Firmware-Build", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     await page.goto(entry + "#more");
-    await expect(page.locator('#view a[href="/"]')).toHaveCount(entry === "/" ? 0 : 1);
+    await expect(page.locator('#view a[href="/legacy/"]')).toBeVisible();
+    await expect(page.locator('#view a[href="/"]')).toHaveCount(0);
     await page.goto(entry + "#track/%2Fride.obsdata.csv");
     await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
   }

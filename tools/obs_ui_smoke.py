@@ -10,7 +10,7 @@ import time
 import serial
 
 from generate_http_assets import assets
-from obs_smoke import CertificateCheck, check, server
+from obs_smoke import CertificateCheck, check, server, warn_low_heap
 
 
 def exercise(pool, headers, rounds, scan):
@@ -120,6 +120,7 @@ def exercise(pool, headers, rounds, scan):
         if not i or (i+1) % 10 == 0 or i+1 == rounds:
             print(f"Round {i+1}: internal free {d['Internal free']:,}, "
                   f"minimum {minimum:,}, worst contiguous block {largest:,} bytes", flush=True)
+    warn_low_heap(minimum)
     if rounds >= 20:
         first, last = median(free[:10]), median(free[-10:])
         print(f"Median free internal bytes over first and last 10 rounds: "

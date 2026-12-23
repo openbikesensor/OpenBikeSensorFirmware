@@ -52,7 +52,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/" or url.path.startswith("/ui/"):
-            # Rehearse the root switch locally while keeping /ui/ deep links.
             asset = assets().get("/ui/" if url.path == "/" else url.path)
             if asset:
                 return self.send(gzip.decompress(asset[0]), mime=asset[2])
@@ -200,5 +199,5 @@ if __name__ == "__main__":
                         "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext",
                         "subjectAltName=IP:127.0.0.1,DNS:localhost", "-out", cert, "-keyout", key], check=True)
         with ThreadingHTTPSServer(("127.0.0.1", args.port), Handler, certfile=cert, keyfile=key) as server:
-            print(f"Preview at https://127.0.0.1:{args.port}/ui/ with a temporary local certificate", flush=True)
+            print(f"UI at https://127.0.0.1:{args.port}/ with a temporary local certificate", flush=True)
             server.serve_forever()

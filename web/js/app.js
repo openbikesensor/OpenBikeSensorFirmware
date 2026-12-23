@@ -140,10 +140,10 @@ function menu(key) {
     return a;
   });
   view.append(el("div", { className: "grid" }, ...tiles));
-  if (key === "more" && location.pathname !== "/") view.append(deviceActions());
+  if (key === "more") view.append(deviceActions());
 }
 function deviceActions() {
-  const original = link("original", "/");
+  const original = link("original", "/legacy/");
   original.prepend(menuIcon("original"));
   return row(original);
 }
@@ -216,7 +216,7 @@ async function navigate(force = false) {
     a.prepend(icon);
     nav.append(a);
   }
-  if (location.pathname !== "/") nav.append(el("div", { className: "desktop" }, deviceActions()));
+  nav.append(el("div", { className: "desktop" }, deviceActions()));
   $("#version").textContent = device.firmware ? device.hardware + " · " + device.firmware : "";
   $("#name").textContent = device.name || "OpenBikeSensor";
   $("h1").textContent = t(page);

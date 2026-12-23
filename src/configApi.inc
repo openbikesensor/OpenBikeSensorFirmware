@@ -243,6 +243,10 @@ void diagnostics(Request *req, Response *res) {
     d["Left errors"] = sensorManager->getNoSignalReadings(LEFT_SENSOR_ID);
     d["Right errors"] = sensorManager->getNoSignalReadings(RIGHT_SENSOR_ID);
   }
+  if (req->isOnListener(secureServer)) {
+    d["listenerHeap"] = listenerFreeBytes;
+    d["tlsHeap"] = tlsFreeBytes;
+  }
   d["Internal free"] = heap_caps_get_free_size(internalHeap);
   d["Internal minimum"] = heap_caps_get_minimum_free_size(internalHeap);
   d["Server stack minimum"] = uxTaskGetStackHighWaterMark(nullptr);

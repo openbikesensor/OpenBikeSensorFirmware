@@ -7,6 +7,7 @@ import csv
 import gzip
 import hashlib
 import io
+import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
 import os
@@ -138,33 +139,42 @@ class CertificateCheck:
         check(self.fingerprint in (None, fingerprint), "HTTPS certificate changed between server boots")
         self.fingerprint = fingerprint
 
-    def check_about(self, row):
+    def check_details(self, row):
         check(row["Certificate SHA-256"].strip().lower() == self.fingerprint,
-              "About certificate differs from USB fingerprint")
+              "Device certificate differs from USB fingerprint")
         key = row["Public key"].strip()
         print("HTTPS certificate", key)
         if self.expected:
             check(key.startswith(self.expected + " "), f"Expected {self.expected} certificate, got {key}")
 
 
-def about_fields(body):
-    return dict(re.findall(r"<b>([^<]+):</b>\s*([^<]*)", body.decode(errors="replace")))
+DEVICE = "/api/v1/device"
+
+
+def device_sample(body):
+    row = json.loads(body)
+    check(isinstance(row, dict) and "Internal free" in row, "Incomplete device response")
+    return row
 
 
 def tls_memory(rows):
-    if all("Listener free internal bytes" not in row for row in rows):
+    if all("listenerHeap" not in row for row in rows):
         report("WARN", "Firmware lacks TLS heap samples")
         return
-    baseline = int(rows[0]["Listener free internal bytes"])
-    check(all(int(row["Listener free internal bytes"]) == baseline for row in rows),
+    baseline = int(rows[0]["listenerHeap"])
+    check(all(int(row["listenerHeap"]) == baseline for row in rows),
           "Listener heap baseline changed during sampling")
-    free = [int(row["TLS session free internal bytes"]) for row in rows]
+    free = [int(row["tlsHeap"]) for row in rows]
     check(baseline > 0 and min(free) > 0, "Missing TLS heap measurement")
-    largest = min(int(row["Largest internal block"]) for row in rows)
-    low = min(int(row["Minimum internal bytes since boot"]) for row in rows)
+    largest = min(int(row["Largest block"]) for row in rows)
+    low = min(int(row["Internal minimum"]) for row in rows)
     print(f"Internal heap (bytes): listener {baseline}, TLS session free {min(free)}–{max(free)}, "
           f"estimated median cost {baseline - median(free):g}, "
           f"largest contiguous block (worst sample) {largest}, minimum since boot {low}")
+    warn_low_heap(low)
+
+
+def warn_low_heap(low):
     if low < 4096:
         report("WARN", f"Internal heap low-water mark since boot below 4 KiB ({low} bytes)")
 
@@ -176,9 +186,8 @@ def concurrent_https(get, count, failures):
     def request():
         ready.wait()
         started = time.monotonic()
-        row = about_fields(get("/about"))
+        row = device_sample(get(DEVICE))
         elapsed = time.monotonic() - started
-        check("Free internal bytes" in row, "Incomplete About response")
         return elapsed, row
 
     rows = []
@@ -188,47 +197,51 @@ def concurrent_https(get, count, failures):
             with test(failures, f"Concurrent HTTPS {index}/{count}"):
                 elapsed, row = future.result()
                 details = ""
-                if "TLS session free internal bytes" in row:
-                    details = (f", TLS free {row['TLS session free internal bytes']}, "
-                               f"largest block {row['Largest internal block']}, "
-                               f"minimum {row['Minimum internal bytes since boot']} bytes")
+                if "tlsHeap" in row:
+                    details = (f", TLS free {row['tlsHeap']}, "
+                               f"largest block {row['Largest block']}, "
+                               f"minimum {row['Internal minimum']} bytes")
                 print(f"Concurrent HTTPS {index}/{count} completed in {elapsed:.3f}s{details}")
                 rows.append(row)
     # Always check recovery, even when a queued handshake failed.
     with test(failures, "HTTPS after burst"):
-        row = about_fields(get("/about"))
-        check("Free internal bytes" in row, "Incomplete About response")
-        print(f"HTTPS after burst OK, {row['Free internal bytes']} internal bytes free")
+        row = device_sample(get(DEVICE))
+        print(f"HTTPS after burst OK, {row['Internal free']} internal bytes free")
         tls_memory(rows + [row])
 
 
 def check_voltage(row):
-    voltage = float(row["Battery voltage"].rstrip("V"))
+    voltage = float(row["Battery (V)"])
     check(voltage > 0, "Invalid battery voltage")
     print(f"Battery {voltage:.2f} V")
     # A USB-powered Classic can report the supply voltage.
-    upper = 5.25 if row.get("Hardware", "").strip() == "OBS Classic" else 4.3
+    upper = 5.25 if row.get("variant") == "OBS Classic" else 4.3
     if not 3.0 <= voltage <= upper:
         report("WARN", f"Outside expected range (3.0–{upper} V), check USB power and calibration")
 
 
-def diagnostics(samples, failures, certificate):
-    rows = [about_fields(body) for body in samples]
-    first, last = rows[0], rows[-1]
+def diagnostics(get, failures, certificate):
+    details = json.loads(get(DEVICE + "?details=1"))
+    gps = "/api/v1/gps?log=0"
+    before = json.loads(get(gps))
+    rows = [device_sample(get(DEVICE)) for _ in range(10)]
+    after = json.loads(get(gps))
+    print("10 authenticated device samples OK")
+    last = rows[-1]
     with test(failures, "HTTPS certificate"):
-        certificate.check_about(last)
+        certificate.check_details(details["httpsCertificate"])
     with test(failures, "SD"):
-        card = last["SD card type"]
+        card = details["hardware"]["SD"]
         check(card in ("MMC", "SD", "SDHC"), "SD card missing or unknown")
         print("SD", card)
     with test(failures, "battery"):
         check_voltage(last)
     with test(failures, "GPS reception"):
-        start, end = int(first["GPS valid checksum"]), int(last["GPS valid checksum"])
+        start, end = before["Messages"], after["Messages"]
         print(f"Valid GPS messages {start} -> {end}")
         check(end > start, "GPS message counter stalled or reset")
     with test(failures, "GPS checksum"):
-        start, end = int(first["GPS failed checksum"]), int(last["GPS failed checksum"])
+        start, end = before["Checksum failures"], after["Checksum failures"]
         print(f"GPS checksum errors {start} -> {end}")
         if end > start:
             report("WARN", f"{end - start} new GPS checksum error(s) in server mode")
@@ -236,12 +249,12 @@ def diagnostics(samples, failures, certificate):
         tls_memory(rows)
     with test(failures, "heap"):
         # Compare like requests after the first connection has warmed up.
-        heap = [int(row["Free internal bytes"]) for row in rows[1:]]
+        heap = [int(row["Internal free"]) for row in rows[1:]]
         early, late = median(heap[:3]), median(heap[-3:])
         print(f"Free internal heap (median) {early} -> {late} bytes")
         if early - late > 4096:
             report("WARN", f"Median heap dropped by {early - late} bytes. Samples: {heap}")
-    return last.get("MAC")
+    return details["connection"].get("MAC")
 
 
 def serial_mac(port):
@@ -261,8 +274,9 @@ def serial_mac(port):
 
 
 def bluetooth_disabled(get):
-    field = re.search(rb"""<input\b[^>]*\bname=['"]bluetooth['"][^>]*>""", get("/settings/general"))
-    return field is not None and not re.search(rb"\bchecked\b", field[0])
+    enabled = json.loads(get("/api/v1/settings"))["bluetooth"]
+    check(isinstance(enabled, bool), "Invalid Bluetooth setting")
+    return not enabled
 
 
 async def check_measurements(packets):
@@ -431,7 +445,7 @@ def timed_challenge(pool):
     original = pool.ConnectionCls
     pool.ConnectionCls = TimedConnection
     try:
-        response = pool.request("GET", "/about")
+        response = pool.request("GET", DEVICE)
         phases["HTTP"] = time.monotonic()
         return response
     finally:
@@ -487,6 +501,10 @@ def check_routes(pool, headers, ui_root=False):
     preview = asset("/ui/", "text/html", "no-cache")
     if ui_root:
         check(page == preview, "Root and /ui/ must serve the same SPA")
+        request("GET", "/legacy/", 401, auth=False)
+        legacy = request("GET", "/legacy/", 200)
+        check(b"/settings/general" in legacy.data and b"/updatesd" in legacy.data,
+              "Incomplete legacy fallback")
     core = re.search(rb'src="(/ui/app\.[a-f0-9]+\.js)"', preview)
     check(core, "Missing UI script")
     bundle = asset(core[1].decode(), "text/javascript", "immutable")
@@ -502,7 +520,7 @@ def check_routes(pool, headers, ui_root=False):
     rejected = request("POST", entry, 405)
     check({m.strip() for m in rejected.headers["Allow"].split(",")} == {"GET", "HEAD"}, "Wrong Allow")
     request("GET", "/obs-smoke/missing", 404)
-    dynamic = request("HEAD", "/about", 405)
+    dynamic = request("HEAD", DEVICE, 405)
     check(dynamic.headers["Allow"] == "GET", "Wrong method list on dynamic route")
     # Older builds execute these actions on GET. Inspect methods without invoking them.
     for path in ("/reboot", "/cold", "/upload", "/settings/wifi/delete", "/privacy_delete"):
@@ -527,14 +545,14 @@ def check_response_framing(pool, headers):
     check(page.status == 200 and page.data, "Missing index page")
     check(not page.chunked and int(page.headers.get("Content-Length", -1)) == len(page.data),
           "Incorrect Content-Length on index")
-    with pool.request("GET", "/about", headers=headers, preload_content=False) as response:
-        check(response.status == 200 and response.chunked, "Expected chunked About response")
+    with pool.request("GET", DEVICE + "?details=1", headers=headers, preload_content=False) as response:
+        check(response.status == 200 and response.chunked, "Expected chunked device response")
         chunks = list(response.read_chunked())
-        check(b"".join(chunks).rstrip().endswith(b"</html>"), "Incomplete chunked About response")
+        check(json.loads(b"".join(chunks))["HTTP"]["protocol"] == "HTTPS", "Incomplete device details")
     missing = pool.request("GET", "/obs-smoke/missing", headers=headers)
     check(missing.status == 404 and missing.data.rstrip().endswith(b"</html>"),
           "Incomplete 404 response")
-    print(f"Response framing OK, index {len(page.data)} bytes, About {len(chunks)} chunks")
+    print(f"Response framing OK, index {len(page.data)} bytes, device {len(chunks)} chunks")
 
 
 def check_reuse(pool, headers, competitor):
@@ -550,19 +568,19 @@ def check_reuse(pool, headers, competitor):
 
     def request(expected="keep-alive", auth=True):
         started = time.monotonic()
-        response = pool.request("GET", "/about", headers=headers if auth else {})
+        response = pool.request("GET", DEVICE, headers=headers if auth else {})
         elapsed = time.monotonic() - started
         check(response.status == (200 if auth else 401), f"Unexpected HTTPS status {response.status}")
         check(response.headers.get("Connection", "").lower() == expected,
               f"Request expected Connection: {expected}, got {response.headers.get('Connection')}")
         if auth:
-            check("Free internal bytes" in about_fields(response.data), "Incomplete About response")
+            device_sample(response.data)
         return elapsed
 
     times = [request() for _ in range(3)]
     times.append(request("close"))
     check(len(connections) == 1, f"Four requests used {len(connections)} TLS handshakes")
-    print("Four About requests on one TLS session (s):", ", ".join(f"{t:.3f}" for t in times))
+    print("Four device requests on one TLS session (s):", ", ".join(f"{t:.3f}" for t in times))
 
     request()
     request("close", auth=False)
@@ -584,11 +602,12 @@ def check_recovery(pool, headers, client, failures):
     def recover(case):
         limit = 14 if case == "Trickled form" else 10
         started = time.monotonic()
-        response = pool.request("GET", "/about", headers={**headers, "Connection": "close"},
+        response = pool.request("GET", DEVICE, headers={**headers, "Connection": "close"},
                                 timeout=limit, retries=False)
         elapsed = time.monotonic() - started
-        check(response.status == 200 and response.data.rstrip().endswith(b"</html>"),
+        check(response.status == 200,
               f"Incomplete recovery response (HTTP {response.status})")
+        device_sample(response.data)
         check(elapsed < limit, f"Recovery took {elapsed:.2f}s")
         print(f"{case}, HTTPS recovered in {elapsed:.2f}s")
 
@@ -616,7 +635,7 @@ def check_recovery(pool, headers, client, failures):
                                   + b"x" * 1500)
                 peer.close()
             elif name in ("Interrupted download", "Stalled download"):
-                peer.request("GET", "/about", headers=headers, preload_content=False)
+                peer.request("GET", "/ui/", headers={**headers, "Accept-Encoding": "gzip"}, preload_content=False)
                 if name == "Interrupted download":
                     with peer.getresponse() as response:
                         check(response.status == 200 and response.read(1), "Download did not start")
@@ -702,9 +721,20 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
 
 
 def tracks(get):
-    page = get("/sd").decode(errors="replace")
-    check("directory-listing" in page and "</ul>" in page, "Incomplete SD listing")
-    return set(re.findall(r'<a href="/sd\?path=(/[^"/]+\.obsdata\.csv)">', page))
+    paths = set()
+    while True:
+        page = json.loads(get(f"/api/v1/tracks?path=%2F&offset={len(paths)}"))
+        check("error" not in page and isinstance(page.get("files"), list)
+              and isinstance(page.get("more"), bool), "Incomplete SD listing")
+        for entry in page["files"]:
+            name = entry["name"]
+            path = "/" + name
+            check("/" not in name and name.endswith(".obsdata.csv") and path not in paths
+                  and not entry["dir"], "Invalid or repeated track")
+            paths.add(path)
+        if not page["more"]:
+            return paths
+        check(len(page["files"]) == 64, "Incomplete track page")
 
 
 def recording_line(port):
@@ -810,13 +840,13 @@ def parse_args(argv):
     parser.add_argument("--https-reuse", action="store_true",
                         help="verify HTTPS reuse, authentication and recovery from stalled clients")
     parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
-                        help="simultaneous authenticated About requests (default 2, 0 to skip)")
+                        help="simultaneous authenticated device requests (default 2, 0 to skip)")
     parser.add_argument("--interface", help="Linux network interface for HTTPS, e.g. wlan0")
     parser.add_argument("--csv", action=argparse.BooleanOptionalAction, default=None,
                         help="record and download a new track via HTTPS (default on)")
     parser.add_argument("--expect", help="expected hardware name, e.g. 'OBS Classic'")
     parser.add_argument("--expect-cert", type=str.upper, choices=("RSA", "EC"),
-                        help="require the HTTPS public key type reported by authenticated About")
+                        help="require the HTTPS public key type reported by the device API")
     ble = parser.add_mutually_exclusive_group()
     ble.add_argument("--ble", nargs="?", const="auto", metavar="ADDRESS",
                      help="scan for OBS services (default on), optionally specifying the BLE address")
@@ -862,9 +892,7 @@ def main():
                 if get:
                     time.sleep(3)  # Drain the GPS startup backlog before sampling.
                     with test(failures, "HTTPS diagnostics"):
-                        samples = [get("/about") for _ in range(10)]
-                        print("10 authenticated HTTPS requests OK")
-                        mac = diagnostics(samples, failures, certificate)
+                        mac = diagnostics(get, failures, certificate)
                     if args.https_burst:
                         concurrent_https(get, args.https_burst, failures)
                     if args.csv:
@@ -878,7 +906,7 @@ def main():
                 else:
                     check(not args.https_routes, "--https-routes requires a PIN")
                     check(not args.https_reuse, "--https-reuse requires a PIN")
-                    check(not args.expect_cert, "--expect-cert requires a PIN for About")
+                    check(not args.expect_cert, "--expect-cert requires a PIN for diagnostics")
                     check(not args.csv, "CSV test requires a PIN")
                     print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
             if ble_target == "auto" and not mac:
@@ -919,8 +947,7 @@ def main():
                         report("INFO", "Skipping CSV confirmation because the BLE button check failed")
                     check_recording(get, before, ble_metadata, usb_button or event is not None)
                     with test(failures, "HTTPS reconnect after CSV download"):
-                        row = about_fields(get("/about"))
-                        check("Free internal bytes" in row, "Incomplete About response")
+                        row = device_sample(get(DEVICE))
                         print("HTTPS reconnect after CSV download OK")
                         tls_memory([row])
     if failures:

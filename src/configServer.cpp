@@ -154,7 +154,7 @@ static const char* const header =
   "</script></head><body>"
   ""
   "<form action='{action}' method='POST'>"
-  "<h1><a href='/'>OpenBikeSensor</a></h1>"
+  "<h1><a href='/legacy/'>OpenBikeSensor</a></h1>"
   "<h2>{subtitle}</h2>"
   "<p>Firmware version: {version}</p>"
   "<a href=\"javascript:history.back()\" class='previous'>&#8249;</a>";
@@ -240,7 +240,7 @@ static const char* const xhrUpload =
 // #########################################
 
 static const char* const navigationIndex =
-  "<a class=btn href='/ui/'>Preview new interface</a>"
+  "<a class=btn href='/'>Open new interface</a>"
   "<input type=button onclick=\"window.location.href='/upload'\" class=btn value='Upload Tracks'>"
   "<h3>Settings</h3>"
   "<input type=button onclick=\"window.location.href='/settings/general'\" class=btn value='General'>"
@@ -746,7 +746,7 @@ static const Route routes[] = {
   {"/api/v1/settings/display", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "display"); }, form},
   {"/api/v1/settings/bluetooth", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "bluetooth"); }, form},
   {"/api/v1/settings/security", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "security"); }, form},
-  {"/", HTTP_GET, handleIndex},
+  {"/legacy/", HTTP_GET, handleIndex},
   {"/about", HTTP_GET, handleAbout},
   {"/reboot", HTTP_GET, [](Request *, Response *r) {
     confirmAction(r, "/reboot", "Reboot the OBS?");
@@ -868,7 +868,7 @@ static void handleNotFound(Request * req, Response * res) {
   res->setHeader("Content-Type", "text/html");
   res->print(pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
-  res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
+  res->println("<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='Home' />");
   res->print(footer);
 }
 
@@ -1450,7 +1450,7 @@ static void confirmAction(Response *res, const char *path, const String &questio
   String content;
   if (index.length()) content = "<input type=hidden name=erase value='" + index + "'>";
   content += "<button class=btn type=submit name=confirm value=yes>Confirm</button>"
-             "<a class=btn href='/'>Cancel</a>";
+             "<a class=btn href='/legacy/'>Cancel</a>";
   String html = createPage(content);
   replaceDefault(html, question, path);
   sendHtml(res, html);
@@ -1631,7 +1631,7 @@ static void handleWifiSave(Request *req, Response *res) {
     theObsConfig->saveConfig();
     sendRedirect(res, "/settings/wifi");
   } else {
-    sendRedirect(res, "/");
+    sendRedirect(res, "/legacy/");
   }
 }
 
@@ -1790,7 +1790,7 @@ void uploadTracks(Response *res) {
       html += "</div><h3>API Key not set</h3/>";
       html += "See <a href='https://www.openbikesensor.org/benutzer-anleitung/konfiguration.html'>";
       html += "configuration</a>.</div>";
-      html += "<input type=button onclick=\"window.location.href='/'\" class='btn' value='OK' />";
+      html += "<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='OK' />";
       html += footer;
       res->print(html);
     }
@@ -1856,7 +1856,7 @@ void uploadTracks(Response *res) {
     html += "</div><h3>...all files done</h3/>";
     html += keyValue("OK", okCount);
     html += keyValue("Failed", failedCount);
-    html += "<input type=button onclick=\"window.location.href='/'\" class='btn' value='OK' />";
+    html += "<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='OK' />";
     html += footer;
     res->print(html);
   }
@@ -2009,7 +2009,7 @@ static void handlePrivacyAction(Request *req, Response *res) {
     theObsConfig->saveConfig();
     sendRedirect(res, "/settings/privacy");
   } else {
-    sendRedirect(res, "/");
+    sendRedirect(res, "/legacy/");
   }
 }
 
@@ -2276,7 +2276,7 @@ static void handleSd(Request *req, Response *res) {
       html += "<input type=button onclick=\"window.location.href='/sd?path="
               + ObsUtils::encodeForUrl(back) + "'\" class='btn' value='Up' />";
     } else {
-      html += "<input type=button onclick=\"window.location.href='/'\" "
+      html += "<input type=button onclick=\"window.location.href='/legacy/'\" "
               "class='btn' value='Home' />";
     }
 
@@ -3012,7 +3012,7 @@ template<bool jsonReply> static void handleDeleteAction(Request *req, Response *
     return api::reply(res, result);
   }
   if (req->header("Accept") == "application/json") return api::ok(res);
-  sendRedirect(res, "/");
+  sendRedirect(res, "/legacy/");
 }
 
 static void handleSettingSecurity(Request *, Response * res) {
