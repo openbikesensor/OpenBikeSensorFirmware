@@ -118,7 +118,7 @@ function analyzer(kind, data) {
                 const metres = tool.state.connected.some(Boolean)
                   ? tool.state.distance.at(-1)
                   : null;
-                distances.set(data.path, { size: new Blob([data.text]).size, metres });
+                distances.set(data.path, { size: data.size, metres });
               });
             } else child.loadObsCapture(data);
             resolve();

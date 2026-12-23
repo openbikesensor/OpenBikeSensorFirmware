@@ -1640,8 +1640,8 @@ function mapPanel(p, local = false) {
     } else {
         ctrl.append(button(tr('Fit', 'Einpassen'), () => { camera.mapZoom = 1; camera.mapPan = [0, 0]; scheduleDraw(); }));
     }
-    ctrl.append(button(tr('OSM tiles', 'OSM-Kacheln'), toggleTiles, state.tiles ? 'active' : ''));
-    ctrl.append(check(tr('Auto-load tiles for future tracks', 'Kacheln für weitere Tracks automatisch laden'), state.autoTiles, enabled => {
+    ctrl.append(button(tr('Map tiles', 'Kartenkacheln'), toggleTiles, state.tiles ? 'active' : ''));
+    if (!embedded()) ctrl.append(check(tr('Auto-load tiles for future tracks', 'Kacheln für weitere Tracks automatisch laden'), state.autoTiles, enabled => {
         if (enabled && !state.tiles) {
             toggleTiles();
             if (!state.tiles) { render(); return; }
@@ -1832,8 +1832,10 @@ function mapPanel(p, local = false) {
     }
     let lat = unmerc(center[0], center[1])[0], metersPerPx = Math.cos(lat * Math.PI / 180) / scale, bar = niceStep(60 * metersPerPx, 1), px = bar / metersPerPx; ctx.lineWidth = 2; rule(ctx, 12, h - 14, 12 + px, h - 14, themeColor('--ink')); text(ctx, bar >= 1000 ? fmt(bar / 1000, 1) + ' km' : fmt(bar, 0) + ' m', 12, h - 20, themeColor('--ink')); drawMapNorth(ctx,w,frame); if (state.tiles) {
         ctx.fillStyle = '#ffffffdc';
-        ctx.fillRect(w - 146, h - 17, 146, 17);
-        text(ctx, '© OpenStreetMap', w - 6, h - 5, '#333', 'right');
+        const label = state.source.credit;
+        const width = ctx.measureText(label).width + 12;
+        ctx.fillRect(w - width, h - 17, width, 17);
+        text(ctx, label, w - 6, h - 5, '#333', 'right');
     } }
     function update() {
         const fix = local ? detailPosition(d.rows, projected, state.connected, state.cursor) : null;
@@ -1923,7 +1925,7 @@ function mapPanel(p, local = false) {
     p.append(hint);
     if (local) p.append(el('small', tr('Arrow: GPS course over ground, not compass orientation. Green bar: virtual offsets at map scale. Dashed rays: clearance from each known handlebar end to the raw echo endpoint (otherwise from approximate GPS sensor origin). GPS error and beam width are unknown; HDOP is not an accuracy radius. No projection across gaps or without a reliable course. The extra echo layer is optional.', 'Pfeil: GPS-Kurs über Grund, keine Kompassausrichtung. Grüner Balken: virtuelle Offsets im Kartenmaßstab. Gestrichelte Linien: Freiraum vom bekannten Lenkerende bis zum Roh-Echo-Endpunkt (sonst vom GPS-Sensorursprung). GPS-Position und Lenkerlage sind nur näherungsweise bekannt. GPS-Fehler und Schallkegelbreite sind unbekannt; HDOP ist kein Genauigkeitsradius. Keine Projektion über Lücken oder ohne gültigen Kurs. Alle weiteren Echo-Punkte sind optional.')));
     if (state.tiles)
-        p.append(link('© OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'));
+        p.append(link(state.source.credit, state.source.link));
     if (state.roads.length)
         p.append(el('small', `${fmt(state.roads.length, 0)} ${tr('roads', 'Straßen')} · ${state.osmSource} · © OpenStreetMap contributors (ODbL)`));
     renderers.push({ draw });
@@ -1931,11 +1933,10 @@ function mapPanel(p, local = false) {
     update();
 }
 function gradient(x) { let stops = [[13, 8, 135], [126, 3, 168], [204, 71, 120], [248, 149, 64], [240, 249, 33]], v = Math.max(0, Math.min(1, F(x) ? x : 0)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(v)), f = v - i; return 'rgb(' + stops[i].map((n, j) => Math.round(n + (stops[i + 1][j] - n) * f)).join(',') + ')'; }
+function embedded() { return document.body.classList.contains('embedded'); }
 function rememberTiles(enabled) {
     state.autoTiles = enabled;
-    if (document.body.classList.contains('embedded')) {
-        parent.prefsForMaps(enabled);
-    } else savePref();
+    if (!embedded()) savePref();
 }
 function toggleTiles() {
     if (state.tiles) {
@@ -1979,7 +1980,7 @@ function drawTiles(ctx,w,h,frame) {
             img.referrerPolicy='strict-origin-when-cross-origin';
             img.onload=()=>{if(state.tiles)scheduleDraw();};
             img.onerror=()=>{img.failed=true;};
-            img.src=`https://tile.openstreetmap.org/${key}.png`;
+            img.src=`${state.source.base}/${key}.png`;
             tileCache.set(key,img);
             if(tileCache.size>100)tileCache.delete(tileCache.keys().next().value);
         }
@@ -2223,7 +2224,7 @@ async function requestRoadQuery(q,ctrl,budget,onWait, deps={}) {
 }
 async function fetchRoads(){if(!state.data||roadTask)return;
     const radius=state.corridorRadius||25, token=state.data,queries=buildCorridors(token.rows,radius);if(!queries.length){roadProgress(tr('No public GPS coordinates','Keine öffentlichen GPS-Koordinaten'));return;}
-    if(!confirm(tr(`Request roads within ${radius} m of the public track (${queries.length} bounded queries, cached when available)? The route area and IP may become visible to Overpass.`, `Straßen im ${radius}-m-Korridor um den öffentlichen Track laden (${queries.length} Teilabfragen, Cache wenn vorhanden)? Streckenverlauf und IP können Overpass bekannt werden.`)))return;
+    if(!(embedded() && parent.allowRoads()) && !confirm(tr(`Request roads within ${radius} m of the public track (${queries.length} bounded queries, cached when available)? The route area and IP may become visible to Overpass.`, `Straßen im ${radius}-m-Korridor um den öffentlichen Track laden (${queries.length} Teilabfragen, Cache wenn vorhanden)? Streckenverlauf und IP können Overpass bekannt werden.`)))return;
     const ctrl=new AbortController();roadTask=ctrl;const start=performance.now(), ways=new Map();let done=0,hits=0,phase='',waitUntil=0,waitCode=0;
     const budget={used:0,lastStatus:0};
     const feedback=()=>{
@@ -2844,7 +2845,10 @@ async function loadText(text, name, token = ++loadToken, sourceURL = null, resto
         state.roads = [];
         state.matches = null;
         state.osmSource = '';
-        if (document.body.classList.contains('embedded')) state.autoTiles = parent.prefsForMaps();
+        state.source = embedded() ? parent.tileSource() : {
+            base:'https://tile.openstreetmap.org',credit:'© OpenStreetMap contributors',link:'https://www.openstreetmap.org/copyright'
+        };
+        if (embedded()) state.autoTiles = parent.autoTiles();
         state.tiles = state.autoTiles && /^https?:$/.test(location.protocol);
         tileCache.clear();
         state.mapZoom = 1;

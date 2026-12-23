@@ -89,7 +89,7 @@
   "radius": "Radius (m)",
   "current": "OBS-Position verwenden",
   "tiles": "Auf Karte wählen",
-  "tileWarning": "Beim Laden von Karten erhält OpenStreetMap deine IP und den Kartenausschnitt. Erlaubnis für OBS-Karten in diesem Browser merken? Unter Privatzonen kannst du sie widerrufen.",
+  "tileWarning": "Beim Laden von Karten erhält der folgende Anbieter deine IP und den Kartenausschnitt. Erlaubnis in diesem Browser merken? Unter Einstellungen › Karten kannst du sie widerrufen.",
   "tileError": "Karte nicht verfügbar. Koordinaten direkt eingeben.",
   "bleMode": "Bluetooth ist im Aufnahmemodus verfügbar. Der Servermodus gibt den Speicher frei.",
   "reset": "Auswahl zurücksetzen",
@@ -241,5 +241,17 @@
   "latest": "Zuletzt",
   "turnBike": "Fahrrad wenden",
   "pauseRide": "Fahrt anhalten",
-  "resumeRide": "Weiterfahren"
+  "resumeRide": "Weiterfahren",
+  "maps": "Karten",
+  "tilesLayer": "Kartenkacheln",
+  "autoTiles": "Kartenkacheln in der Trackanalyse automatisch laden",
+  "browserMaps": "Karteneinstellungen gelten für diesen Browser auf diesem OBS.",
+  "roads": "Straßendaten",
+  "rememberRoads": "Beim Klick auf Straßen abrufen nicht erneut fragen",
+  "roadWarning": "Beim Abruf erhält Overpass deine IP und den Streckenverlauf außerhalb der Privatzonen. Straßendaten werden nur auf Anfrage geladen.",
+  "tileSource": "Kartenanbieter",
+  "tileHelp": "Leer lassen für OpenStreetMap. Für eigene Karten die HTTPS-Basisadresse für 256-Pixel-XYZ-Kacheln angeben. Der Browser ergänzt /{z}/{x}/{y}.png. Beachte die Nutzungsbedingungen des Anbieters.",
+  "tileBase": "Basisadresse für Kartenkacheln",
+  "tileCredit": "Quellenangabe des Anbieters",
+  "invalidTiles": "Externe HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment und eine Quellenangabe eingeben."
 }

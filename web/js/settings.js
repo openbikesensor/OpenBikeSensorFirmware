@@ -2,6 +2,7 @@ const sections = [
   "portal",
   "wifi",
   "bike",
+  "maps",
   "privacy",
   "bluetooth",
   "display",
@@ -147,19 +148,103 @@ function displaySettings(s) {
   };
   return f;
 }
-// Shared with the same-origin track analyzer. Consent alone never starts a download.
-function prefsForMaps(enabled) {
-  if (enabled !== undefined) prefs.set("autoTiles", enabled ? "yes" : "no");
-  return prefs.get("tiles") === "yes" && prefs.get("autoTiles") === "yes";
+// Browser preferences only. Changing providers always resets tile consent.
+const osm = {
+  base: "https://tile.openstreetmap.org",
+  credit: "© OpenStreetMap contributors",
+  link: "https://www.openstreetmap.org/copyright",
+};
+function tileSource() {
+  const base = prefs.get("tileBase");
+  return base ? { base, credit: prefs.get("tileCredit"), link: base } : osm;
+}
+function forgetTiles() {
+  prefs.set("tiles", "no");
+  prefs.set("autoTiles", "no");
 }
 function allowTiles() {
   if (prefs.get("tiles") === "yes") return true;
-  if (!confirm(t("tileWarning"))) return false;
+  if (!confirm(t("tileWarning") + " " + new URL(tileSource().base).host)) return false;
   prefs.set("tiles", "yes");
   return true;
 }
+function autoTiles() {
+  return prefs.get("tiles") === "yes" && prefs.get("autoTiles") === "yes";
+}
+function allowRoads() {
+  return prefs.get("roads") === "yes";
+}
+function mapSettings() {
+  const source = tileSource();
+  const tiles = check("autoTiles", autoTiles());
+  const roads = check("rememberRoads", allowRoads());
+  tiles.onchange = () => {
+    const input = tiles.firstChild;
+    if (input.checked && !allowTiles()) input.checked = false;
+    prefs.set("autoTiles", input.checked ? "yes" : "no");
+  };
+  roads.onchange = () => {
+    const input = roads.firstChild;
+    if (input.checked && !confirm(t("roadWarning"))) input.checked = false;
+    prefs.set("roads", input.checked ? "yes" : "no");
+  };
+  const form = el(
+    "form",
+    {},
+    title("tileSource"),
+    hint("tileHelp"),
+    field("tileBase", prefs.get("tileBase") || "", "url", { placeholder: osm.base }),
+    field("tileCredit", prefs.get("tileCredit") || "", "text", { maxLength: 100 }),
+    el("button", { type: "submit" }, t("save")),
+  );
+  form.oninput = () => {
+    dirty = true;
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    let base = form.elements.tileBase.value.trim();
+    const credit = form.elements.tileCredit.value.trim();
+    if (base) {
+      const url = new URL(base);
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        url.origin === location.origin ||
+        !credit
+      )
+        return notice(t("invalidTiles"), true);
+      base = url.href.replace(/\/+$/, "");
+    }
+    if (base !== (prefs.get("tileBase") || "")) forgetTiles();
+    prefs.set("tileBase", base);
+    prefs.set("tileCredit", base ? credit : "");
+    dirty = false;
+    view.replaceChildren();
+    mapSettings();
+    notice(t("saved"));
+  };
+  view.append(
+    card(
+      hint("browserMaps"),
+      title("tilesLayer"),
+      new URL(source.base).host,
+      tiles,
+      button("forgetTiles", () => {
+        forgetTiles();
+        tiles.firstChild.checked = false;
+        notice(t("tilesForgotten"));
+      }),
+    ),
+    card(title("roads"), roads, hint("roadWarning")),
+    form,
+  );
+}
 function zoneMap(f, readonly = false) {
   const canvas = el("canvas", { width: 512, height: 384 });
+  const source = tileSource();
   const ctx = canvas.getContext("2d");
   const coords = f.elements;
   // Start with a world view if neither the user nor the receiver supplied a center.
@@ -205,7 +290,7 @@ function zoneMap(f, readonly = false) {
         img.onerror = () => {
           if (canvas.isConnected && frame === center) notice(t("tileError"));
         };
-        img.src = "https://tile.openstreetmap.org/" + zoom + "/" + i + "/" + j + ".png";
+        img.src = source.base + "/" + zoom + "/" + i + "/" + j + ".png";
       }
   }
   if (!readonly)
@@ -236,7 +321,7 @@ function zoneMap(f, readonly = false) {
       button("−", () => zoomBy(-1)),
       button("+", () => zoomBy(1)),
       button("refresh", draw),
-      external("© OpenStreetMap", "https://www.openstreetmap.org/copyright"),
+      external(source.credit, source.link),
     ),
   );
 }
@@ -256,14 +341,7 @@ function privacySettings(s) {
   f.prepare = (data) => {
     data.bits = +data.mode | (data.override ? 8 : 0);
   };
-  view.append(
-    f,
-    button("forgetTiles", () => {
-      prefs.set("tiles", "no");
-      prefs.set("autoTiles", "no");
-      notice(t("tilesForgotten"));
-    }),
-  );
+  view.append(f);
   [...s.zones, {}].forEach((z, i) => {
     const area = indexed(
       "zone",
@@ -340,6 +418,7 @@ function backupSettings() {
   );
 }
 async function settings(section, signal) {
+  if (section === "maps") return mapSettings();
   if (section === "backup") return backupSettings();
   const s = await api("settings");
   if (signal.aborted) return;

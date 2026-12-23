@@ -1,10 +1,31 @@
 // The cache is tab-local. A refresh or file mutation discards both listings and estimates.
-let newTrackCount;
+const trackFolders = new Map([
+  ["/", "new"],
+  ["/uploaded", "uploaded"],
+  ["/trash", "trash"],
+]);
+const counts = new Map();
 function showTrackCount() {
+  const count = counts.get("/");
   const badge = $("#track-count");
-  badge.hidden = !newTrackCount;
-  badge.textContent = newTrackCount > 99 ? "99+" : String(newTrackCount || "");
-  badge.title = badge.ariaLabel = t("pendingTracks") + " " + (newTrackCount || 0);
+  badge.hidden = !count;
+  badge.textContent = count > 99 ? ":)" : String(count || 0);
+  badge.title = badge.ariaLabel = t("pendingTracks") + " " + (count || 0);
+  for (const chip of view.querySelectorAll(".folder-count")) {
+    const n = counts.get(chip.dataset.path);
+    chip.hidden = n == null;
+    chip.textContent = n > 99 ? ":)" : String(n ?? "");
+    chip.title = chip.ariaLabel = String(n ?? "");
+  }
+}
+function movedTrack(file, action) {
+  if (!isTrack(file.name) || file.name.startsWith(".")) return;
+  const from = file.path.slice(0, file.path.lastIndexOf("/")) || "/";
+  const to = { restore: "/", trash: "/trash", upload: "/uploaded" }[action];
+  if (from === to) return;
+  if (counts.has(from)) counts.set(from, Math.max(0, counts.get(from) - 1));
+  if (counts.has(to)) counts.set(to, counts.get(to) + 1);
+  showTrackCount();
 }
 const directories = new Map();
 const distances = new Map();
@@ -162,13 +183,8 @@ async function runFiles(action, files, signal, refresh) {
           path: file.path,
           action,
         });
-        if (newTrackCount != null && isTrack(file.name) && !file.name.startsWith(".")) {
-          if (action === "restore") newTrackCount++;
-          else if (file.path === "/" + file.name && r.moved !== false)
-            newTrackCount = Math.max(0, newTrackCount - 1);
-          showTrackCount();
-        }
         line.append(t(r.moved === false ? "moveFailed" : "success"));
+        if (r.moved !== false) movedTrack(file, action);
         if (r.location) {
           const a = external("openPortal", r.location);
           if (a) line.append(a);
@@ -176,7 +192,7 @@ async function runFiles(action, files, signal, refresh) {
       } catch (e) {
         line.append(t(e.message));
         if (e.message === "unknown") {
-          newTrackCount = null;
+          counts.clear();
           showTrackCount();
           break;
         }
@@ -232,8 +248,9 @@ async function track(path, signal) {
       location.hash = "tracks";
     }),
   );
-  const text = await request(sdPath(path));
-  if (!signal.aborted) await analyzer("track", { text, name: file.name, path });
+  const blob = await request(sdPath(path), null, "blob", signal);
+  const text = await blob.text();
+  if (!signal.aborted) await analyzer("track", { text, size: blob.size, name: file.name, path });
 }
 async function fileBrowser(tracks, path, signal) {
   const content = stack();
@@ -241,9 +258,49 @@ async function fileBrowser(tracks, path, signal) {
   let hidden = false;
   const selected = new Set();
   const route = (dir) => "#" + (tracks ? "tracks" : "sd") + "/" + encodeURIComponent(dir);
-  const key = route(path);
+  async function listing(dir, background = false) {
+    const key = route(dir);
+    const cached = directories.get(key);
+    if (cached && Date.now() - cached.time < 60000) return cached.files;
+    const files = [];
+    for (let offset = 0; ; offset += 64) {
+      signal.throwIfAborted();
+      if (background && (document.hidden || selected.size || pending || content.inert)) return;
+      const page = await api(
+        (tracks ? "tracks" : "files") + "?" + new URLSearchParams({ path: dir, offset }),
+      );
+      signal.throwIfAborted();
+      if (background && content.inert) return;
+      for (const f of page.files)
+        files.push({ ...f, path: (dir === "/" ? "" : dir) + "/" + f.name });
+      if (!page.more) break;
+    }
+    if (directories.size >= 12) directories.delete(directories.keys().next().value);
+    directories.set(key, { time: Date.now(), files });
+    if (trackFolders.has(dir)) {
+      counts.set(
+        dir,
+        files.filter((f) => !f.dir && !f.name.startsWith(".") && isTrack(f.name)).length,
+      );
+      showTrackCount();
+    }
+    return files;
+  }
   const lengths = check("lengths", tracks && prefs.get("lengths") !== "no");
-  let timer;
+  let timer, countTimer;
+  // Fill missing chips only after first paint. Reuse these listings when switching tabs.
+  async function fillCounts() {
+    if (signal.aborted || document.hidden || pending || selected.size || content.inert) return;
+    for (const dir of trackFolders.keys()) {
+      if (counts.has(dir)) continue;
+      try {
+        if (!(await listing(dir, true))) return;
+      } catch {
+        return;
+      }
+    }
+  }
+  signal.addEventListener("abort", () => clearTimeout(countTimer));
   signal.addEventListener("abort", () => clearTimeout(timer));
   async function estimate() {
     if (signal.aborted || !lengths.firstChild.checked) return;
@@ -279,29 +336,9 @@ async function fileBrowser(tracks, path, signal) {
   };
   async function load() {
     clearTimeout(timer);
-    const cached = directories.get(key);
-    const reuse = cached && Date.now() - cached.time < 60000;
-    const files = reuse ? cached.files : [];
-    for (let offset = 0; !reuse; offset += 64) {
-      signal.throwIfAborted();
-      const page = await api(
-        (tracks ? "tracks" : "files") + "?" + new URLSearchParams({ path, offset }),
-      );
-      if (signal.aborted) return;
-      for (const f of page.files)
-        files.push({ ...f, path: (path === "/" ? "" : path) + "/" + f.name });
-      if (!page.more) break;
-    }
-    if (!reuse) {
-      if (directories.size >= 12) directories.delete(directories.keys().next().value);
-      directories.set(key, { time: Date.now(), files });
-    }
-    if (path === "/") {
-      newTrackCount = files.filter(
-        (f) => !f.dir && !f.name.startsWith(".") && isTrack(f.name),
-      ).length;
-      showTrackCount();
-    }
+    clearTimeout(countTimer);
+    const files = await listing(path);
+    if (signal.aborted) return;
     selected.clear();
     files.sort(
       (a, b) =>
@@ -317,6 +354,8 @@ async function fileBrowser(tracks, path, signal) {
       const controls = row(
         button("refresh", async () => {
           clearFiles();
+          counts.clear();
+          showTrackCount();
           await load();
         }),
       );
@@ -330,14 +369,16 @@ async function fileBrowser(tracks, path, signal) {
           );
           controls.append(uploadAll);
         }
-        const tabs = row();
-        for (const [dir, key] of [
-          ["/", "new"],
-          ["/uploaded", "uploaded"],
-          ["/trash", "trash"],
-        ])
-          tabs.append(link(key, route(dir), dir === path ? "button active" : "button"));
+        const tabs = el("div", { className: "folders" });
+        for (const [dir, key] of trackFolders) {
+          const tab = link(key, route(dir), dir === path ? "button active" : "button");
+          const chip = el("span", { className: "folder-count", hidden: true, role: "img" });
+          chip.dataset.path = dir;
+          tab.replaceChildren(el("span", {}, t(key)), chip);
+          tabs.append(tab);
+        }
         content.replaceChildren(controls, tabs);
+        showTrackCount();
       } else {
         let dir = "";
         controls.append(link("SD", route("/")));
@@ -426,6 +467,7 @@ async function fileBrowser(tracks, path, signal) {
       schedule();
     }
     render();
+    if (tracks) countTimer = setTimeout(fillCounts, 900);
   }
   await load();
 }

@@ -89,7 +89,7 @@
   "radius": "Radius (m)",
   "current": "Use OBS position",
   "tiles": "Choose on map",
-  "tileWarning": "Loading tiles shares your IP and the viewed area with OpenStreetMap. Remember permission in this browser for OBS maps? You can revoke it under Privacy zones.",
+  "tileWarning": "Loading tiles shares your IP and the displayed area with the following provider. Remember permission in this browser? You can revoke it under Settings › Maps.",
   "tileError": "Tiles unavailable. Enter coordinates directly.",
   "bleMode": "Bluetooth is available in recording mode. Server mode releases its memory.",
   "reset": "Reset selected items",
@@ -241,5 +241,17 @@
   "latest": "Latest",
   "turnBike": "Turn the bike around",
   "pauseRide": "Pause ride",
-  "resumeRide": "Resume ride"
+  "resumeRide": "Resume ride",
+  "maps": "Maps",
+  "tilesLayer": "Map tiles",
+  "autoTiles": "Load map tiles automatically in track analysis",
+  "browserMaps": "Map preferences apply to this browser on this OBS.",
+  "roads": "Road data",
+  "rememberRoads": "Skip confirmation when I choose Fetch roads",
+  "roadWarning": "Fetch roads shares your IP and the route outside privacy zones with Overpass. Roads load only when requested.",
+  "tileSource": "Tile provider",
+  "tileHelp": "Leave blank for OpenStreetMap. For a custom provider enter an HTTPS base URL for 256 px XYZ tiles. The browser adds /{z}/{x}/{y}.png. Use a provider that permits this use.",
+  "tileBase": "Tile base URL",
+  "tileCredit": "Provider attribution",
+  "invalidTiles": "Use an external HTTPS address without credentials, query or fragment and provide attribution."
 }

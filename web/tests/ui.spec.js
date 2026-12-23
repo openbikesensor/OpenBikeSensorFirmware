@@ -217,7 +217,7 @@ test("a new privacy zone can start with the map or the OBS position", async ({ p
 test("directory cache, optional estimates and refresh", async ({ page }) => {
   let listings = 0;
   page.on("request", (r) => {
-    if (r.url().includes("/api/v1/tracks?")) listings++;
+    if (r.url().includes("/api/v1/tracks?path=%2Fuploaded")) listings++;
   });
   await page.goto("/ui/#tracks/%2Fuploaded");
   const label = page.locator(".file small").first();
@@ -264,7 +264,9 @@ test("GPS logs and revocable map consent", async ({ page }) => {
   await page.goto("/ui/#privacy");
   await page.getByText("Choose on map").first().click();
   expect(count).toBe(1);
+  await page.goto("/ui/#maps");
   await page.getByText("Forget map permission").click();
+  await page.goto("/ui/#privacy");
   await page.getByText("Choose on map").last().click();
   expect(count).toBe(2);
 });
@@ -366,24 +368,24 @@ test("automatic tiles require permission and can be forgotten", async ({ page })
   );
   const track = "/ui/#track/%2Fride.obsdata.csv";
   await page.goto(track);
-  const automatic = page
-    .frameLocator("iframe")
-    .getByText("Auto-load tiles for future tracks")
-    .first();
-  await expect(automatic).toBeVisible();
+  const frame = page.frameLocator("iframe");
+  await expect(frame.locator("#workspace")).toBeVisible();
   expect(tiles).toBe(0);
+  await page.goto("/ui/#maps");
+  const automatic = page.getByLabel("Load map tiles automatically in track analysis");
   page.once("dialog", (d) => d.dismiss());
   await automatic.click();
-  expect(tiles).toBe(0);
+  await expect(automatic).not.toBeChecked();
   page.once("dialog", (d) => d.accept());
-  await automatic.click();
-  await expect.poll(() => tiles).toBeGreaterThan(0);
-  await page.reload();
-  await expect(automatic.locator("input")).toBeChecked();
-  await page.goto("/ui/#privacy");
-  await page.getByText("Forget map permission").click();
+  await automatic.check();
   await page.goto(track);
-  await expect(automatic.locator("input")).not.toBeChecked();
+  await expect.poll(() => tiles).toBeGreaterThan(0);
+  await page.goto("/ui/#maps");
+  await page.getByText("Forget map permission").click();
+  await expect(automatic).not.toBeChecked();
+  await page.goto(track);
+  await expect(frame.locator("#workspace")).toBeVisible();
+  expect(await page.frames()[1].evaluate(() => window.OBSAnalyzer.state.tiles)).toBe(false);
 });
 test("About bike respects reduced motion and can turn around", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -394,4 +396,82 @@ test("About bike respects reduced motion and can turn around", async ({ page }) 
   await expect(page.locator(".frame")).toHaveCSS("transform", "matrix(-1, 0, 0, 1, 0, 0)");
   await page.locator(".parent-link").click();
   await expect(page.locator("#ride")).toHaveCount(0);
+});
+
+test("two digit and overflow badges stay on one line and folders get counts", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  let total = 66;
+  await page.route("**/api/v1/tracks?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const size = params.get("path") === "/" ? total : 3;
+    const offset = Number(params.get("offset"));
+    const files = Array.from({ length: Math.min(64, size - offset) }, (_, i) => ({
+      name: i + offset + ".obsdata.csv",
+      size: 500000,
+    }));
+    return route.fulfill({ json: { files, more: offset + 64 < size } });
+  });
+  await page.goto("/ui/");
+  const counter = page.locator("#track-count");
+  await expect(counter).toHaveText("66");
+  await expect(counter).toHaveCSS("height", "17px");
+  await expect(page.locator(".folder-count")).toHaveText(["66", "3", "3"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  total = 101;
+  await page.getByText("Refresh", { exact: true }).click();
+  await expect(counter).toHaveText(":)");
+  await expect(counter).toHaveAccessibleName(/101/);
+});
+test("analyzed distance survives a return to the overview with estimates off", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("obs.lengths", "no"));
+  const body = Buffer.concat([
+    Buffer.from([239, 187, 191]),
+    require("node:fs").readFileSync("dev/fixtures/ride.csv"),
+  ]);
+  await page.route("**/api/v1/tracks?*", (r) =>
+    r.fulfill({ json: { files: [{ name: "ride.obsdata.csv", size: body.length }], more: false } }),
+  );
+  let downloads = 0;
+  await page.route("**/sd?*", (r) => {
+    downloads++;
+    return r.fulfill({ body, contentType: "text/csv" });
+  });
+  await page.goto("/ui/");
+  await page.getByText("Analyze").first().click();
+  await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
+  await page.locator(".parent-link").click();
+  await expect(page.locator(".file small")).toContainText("9 m");
+  expect(downloads).toBe(1);
+});
+test("custom tiles and remembered road consent are independent", async ({ page }) => {
+  let tiles = 0,
+    roads = 0;
+  await page.route("https://custom.example/**", (r) => {
+    tiles++;
+    return r.abort();
+  });
+  await page.route("https://overpass-api.de/**", (r) => {
+    roads++;
+    return r.fulfill({ json: { elements: [] } });
+  });
+  await page.route("**/sd?*", (r) =>
+    r.fulfill({ path: "dev/fixtures/ride.csv", contentType: "text/csv" }),
+  );
+  await page.goto("/ui/#maps");
+  await page.getByLabel("Tile base URL").fill("https://custom.example/xyz");
+  await page.getByLabel("Provider attribution").fill("Example Maps");
+  await page.getByText("Save", { exact: true }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByLabel("Skip confirmation", { exact: false }).check();
+  await page.goto("/ui/#track/%2Fride.obsdata.csv");
+  const frame = page.frameLocator("iframe");
+  await expect(frame.locator("#workspace")).toBeVisible();
+  expect(tiles + roads).toBe(0);
+  await frame.getByText("Fetch roads", { exact: true }).click();
+  await expect.poll(() => roads).toBeGreaterThan(0);
+  expect(tiles).toBe(0);
+  page.once("dialog", (d) => d.accept());
+  await frame.getByText("Map tiles", { exact: true }).click();
+  await expect.poll(() => tiles).toBeGreaterThan(0);
+  await expect(frame.getByText("Example Maps", { exact: true })).toBeVisible();
 });

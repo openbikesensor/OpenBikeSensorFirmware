@@ -402,6 +402,38 @@ dd {
   position: relative;
   flex: none;
 }
+.folders {
+  display: flex;
+  gap: 0.35rem;
+}
+.folders .button {
+  flex: 1;
+  gap: 0.35rem;
+  padding: 0.4rem;
+}
+.folder-count,
+.counter {
+  white-space: nowrap;
+  width: max-content;
+  font-variant-numeric: tabular-nums;
+}
+.folder-count {
+  text-align: center;
+  min-width: 1.6rem;
+  padding: 0 0.25rem;
+  border-radius: 1rem;
+  color: white;
+  background: #005679;
+  font-size: 0.8rem;
+}
+@media (max-width: 440px) {
+  .folders .button {
+    flex-direction: column;
+    gap: 0.1rem;
+    font-size: 0.875rem;
+    padding: 0.3rem 0.1rem;
+  }
+}
 .counter {
   position: absolute;
   top: -6px;
