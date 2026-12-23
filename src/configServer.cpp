@@ -102,6 +102,7 @@ struct FirmwareDownload {
 };
 static FirmwareDownload pendingFirmwareDownload;
 static String firmwareDownloadStatus;
+static bool firmwareDownloadFailed;
 static String OBS_ID;
 static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
@@ -520,6 +521,7 @@ static void handleWifiSave(Request * req, Response * res);
 static void handleConfig(Request * req, Response * res);
 static void handleConfigSave(Request * req, Response * res);
 static void handleFirmwareUpdateSd(Request * req, Response * res);
+static void queueFirmwareDownload(Request *, Response *, bool flashApp, bool json = false);
 static void handleFirmwareUpdateSdAction(Request * req, Response * res);
 static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res);
 static void handleFirmwareDownloadStatus(Request *, Response * res);
@@ -667,7 +669,28 @@ static const Route routes[] = {
     gpsCapture.stop();
     api::ok(r);
   }},
-  {"/api/v1/reboot", HTTP_POST, handleReboot},
+  {"/api/v1/gps/factory", HTTP_POST, [](Request *, Response *r) {
+    if (gps.factoryReset()) api::ok(r); else api::fail(r, "receiver", 503);
+  }},
+  {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
+    r->setStatusCode(202);
+    api::ok(r);
+    r->finalize();
+    delay(1000);
+    ESP.restart();
+  }},
+  {"/api/v1/certificate/renew", HTTP_POST, [](Request *, Response *r) {
+    pendingAction = CertificateAction::Renew;
+    r->setStatusCode(202);
+    api::ok(r);
+  }},
+  {"/api/v1/update/firmware", HTTP_POST, [](Request *q, Response *r) {
+    queueFirmwareDownload(q, r, false, true);
+  }, form},
+  {"/api/v1/update/flash", HTTP_POST, [](Request *q, Response *r) {
+    queueFirmwareDownload(q, r, true, true);
+  }, form},
+  {"/api/v1/tracks/counts", HTTP_GET, api::trackCounts},
   {"/api/v1/portal/check", HTTP_POST, api::portal},
   {"/api/v1/tracks", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, true); }},
   {"/api/v1/files", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, false); }},
@@ -1390,7 +1413,7 @@ static void handleColdStartGPS(Request *, Response * res) {
   res->finalize();
 }
 
-/* No UI link on purpose, used by tools/gps_module_test.py. */
+/* Plain-text compatibility endpoint for USB/GPS tools. */
 static void handleFactoryResetGPS(Request *, Response * res) {
   const bool cleared = gps.factoryReset();
   res->setStatusCode(cleared ? 200 : 500);
@@ -1946,8 +1969,9 @@ void updateProgress(size_t pos, size_t all) {
   obsDisplay->drawProgressBar(4, pos, all);
 }
 
-static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
+static void queueFirmwareDownload(Request *req, Response *res, bool flashApp, bool json) {
   auto url = getParameter(req->fields, "downloadUrl");
+  if (json && (!url.startsWith("https://") || !api::clean(url, 2048))) return api::fail(res, "invalid");
   if (url.isEmpty()) {
     res->setStatusCode(400);
     sendPlainText(res, "Missing firmware download URL.");
@@ -1955,7 +1979,8 @@ static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
   }
   res->setStatusCode(202);
   firmwareDownloadStatus.clear();
-  if (req->header("Accept") == "application/json") api::ok(res);
+  firmwareDownloadFailed = false;
+  if (json || req->header("Accept") == "application/json") api::ok(res);
   else sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
 <p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
 <p><button id="check-status" type="button">Check update status</button></p>
@@ -1994,6 +2019,8 @@ static void handleFlashUpdateUrlAction(Request *req, Response *res) {
 
 static void handleFlashFileUpdateAction(Request *req, Response *res) {
   sensorManager->detachInterrupts();
+  firmwareDownloadStatus.clear();
+  firmwareDownloadFailed = false;
   FlashAppWriter writer;
   const int uploadError = req->upload([&writer](const uint8_t *data, size_t count) {
     if (!writer.write(data, count)) return false;
@@ -2653,6 +2680,7 @@ void processFirmwareDownload() {
     sensorManager->detachInterrupts();
     if (!firmware.downloadToFlash(download.url, updateProgress, download.unsafe)) {
       error = firmware.getLastMessage();
+      if (error.isEmpty()) error = "Flash App download failed";
     }
     sensorManager->attachInterrupts();
     obsDisplay->clearProgressBar(4);
@@ -2675,6 +2703,7 @@ void processFirmwareDownload() {
     firmwareDownloadStatus = "Flash App update successful.";
   } else {
     log_e("Firmware update failed: %s", error.c_str());
+    firmwareDownloadFailed = true;
     firmwareDownloadStatus = "Update failed. " + error;
   }
   createNativeHttpsServer();

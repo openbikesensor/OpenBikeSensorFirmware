@@ -154,22 +154,51 @@ const osm = {
   credit: "© OpenStreetMap contributors",
   link: "https://www.openstreetmap.org/copyright",
 };
+const cycleMap = {
+  base: "https://api.thunderforest.com/cycle",
+  credit: "Maps © Thunderforest",
+  link: "https://www.thunderforest.com/",
+  cycling: true,
+};
+function cycleKey() {
+  try {
+    return sessionStorage.getItem("obs.cycleKey") || "";
+  } catch {
+    return "";
+  }
+}
 function tileSource() {
+  if (prefs.get("cycling") === "yes") return cycleMap;
   const base = prefs.get("tileBase");
   return base ? { base, credit: prefs.get("tileCredit"), link: base } : osm;
+}
+// Never append the provider key to custom URLs or send it to the OBS.
+function tileUrl(source, path) {
+  const url = source.base + "/" + path + ".png";
+  if (!source.cycling) return url;
+  const key = cycleKey();
+  return key && source.base === cycleMap.base ? url + "?apikey=" + encodeURIComponent(key) : "";
 }
 function forgetTiles() {
   prefs.set("tiles", "no");
   prefs.set("autoTiles", "no");
 }
 function allowTiles() {
+  if (tileSource().cycling && !cycleKey()) {
+    notice(t("keyNeeded"), true);
+    return false;
+  }
   if (prefs.get("tiles") === "yes") return true;
   if (!confirm(t("tileWarning") + " " + new URL(tileSource().base).host)) return false;
   prefs.set("tiles", "yes");
   return true;
 }
 function autoTiles() {
-  return prefs.get("tiles") === "yes" && prefs.get("autoTiles") === "yes";
+  return (
+    prefs.get("tiles") === "yes" &&
+    prefs.get("autoTiles") === "yes" &&
+    (!tileSource().cycling || !!cycleKey())
+  );
 }
 function allowRoads() {
   return prefs.get("roads") === "yes";
@@ -188,24 +217,56 @@ function mapSettings() {
     if (input.checked && !confirm(t("roadWarning"))) input.checked = false;
     prefs.set("roads", input.checked ? "yes" : "no");
   };
+  const provider = el(
+    "select",
+    { ariaLabel: t("tileSource") },
+    new Option("OpenStreetMap", "osm"),
+    new Option("OpenCycleMap · Thunderforest", "cycle"),
+    new Option(t("customTiles"), "custom"),
+  );
+  provider.value = source === osm ? "osm" : source.cycling ? "cycle" : "custom";
+  const custom = stack(
+    hint("tileHelp"),
+    field("tileBase", prefs.get("tileBase") || "", "url", { placeholder: osm.base }),
+    field("tileCredit", prefs.get("tileCredit") || "", "text", { maxLength: 100 }),
+  );
+  const key = field("cycleKey", "", "password", { autocomplete: "off", maxLength: 32 });
+  const cycle = stack(
+    hint("keyHelp"),
+    key,
+    external("Thunderforest", "https://www.thunderforest.com/docs/apikeys/"),
+  );
   const form = el(
     "form",
     {},
     title("tileSource"),
-    hint("tileHelp"),
-    field("tileBase", prefs.get("tileBase") || "", "url", { placeholder: osm.base }),
-    field("tileCredit", prefs.get("tileCredit") || "", "text", { maxLength: 100 }),
+    provider,
+    cycle,
+    custom,
     el("button", { type: "submit" }, t("save")),
   );
+  function fields() {
+    cycle.hidden = provider.value !== "cycle";
+    custom.hidden = provider.value !== "custom";
+    for (const input of custom.querySelectorAll("input")) input.disabled = custom.hidden;
+    key.lastChild.disabled = cycle.hidden;
+  }
+  fields();
+  provider.onchange = fields;
   form.oninput = () => {
     dirty = true;
   };
   form.onsubmit = (e) => {
     e.preventDefault();
-    let base = form.elements.tileBase.value.trim();
+    let base = "";
     const credit = form.elements.tileCredit.value.trim();
-    if (base) {
-      const url = new URL(base);
+    if (provider.value === "custom") {
+      let url;
+      try {
+        url = new URL(form.elements.tileBase.value.trim());
+      } catch {
+        return notice(t("invalidTiles"), true);
+      }
       if (
         url.protocol !== "https:" ||
         url.username ||
@@ -218,7 +279,24 @@ function mapSettings() {
         return notice(t("invalidTiles"), true);
       base = url.href.replace(/\/+$/, "");
     }
-    if (base !== (prefs.get("tileBase") || "")) forgetTiles();
+    const cycling = provider.value === "cycle";
+    if (cycling) {
+      const token = key.lastChild.value.trim() || cycleKey();
+      if (!/^[a-zA-Z0-9]{32}$/.test(token)) return notice(t("keyNeeded"), true);
+      try {
+        sessionStorage.setItem("obs.cycleKey", token);
+      } catch {
+        return notice(t("keyNeeded"), true);
+      }
+    } else {
+      try {
+        sessionStorage.removeItem("obs.cycleKey");
+      } catch {
+        /* browser storage disabled */
+      }
+    }
+    if (base !== (prefs.get("tileBase") || "") || cycling !== !!source.cycling) forgetTiles();
+    prefs.set("cycling", cycling ? "yes" : "no");
     prefs.set("tileBase", base);
     prefs.set("tileCredit", base ? credit : "");
     dirty = false;
@@ -231,6 +309,7 @@ function mapSettings() {
       hint("browserMaps"),
       title("tilesLayer"),
       new URL(source.base).host,
+      source.cycling && !cycleKey() ? hint("keyNeeded") : null,
       tiles,
       button("forgetTiles", () => {
         forgetTiles();
@@ -240,6 +319,7 @@ function mapSettings() {
     ),
     card(title("roads"), roads, hint("roadWarning")),
     form,
+    external("CyclOSM ↗", "https://www.cyclosm.org/"),
   );
 }
 function zoneMap(f, readonly = false) {
@@ -290,7 +370,8 @@ function zoneMap(f, readonly = false) {
         img.onerror = () => {
           if (canvas.isConnected && frame === center) notice(t("tileError"));
         };
-        img.src = source.base + "/" + zoom + "/" + i + "/" + j + ".png";
+        const url = tileUrl(source, zoom + "/" + i + "/" + j);
+        if (url) img.src = url;
       }
   }
   if (!readonly)
@@ -322,6 +403,7 @@ function zoneMap(f, readonly = false) {
       button("+", () => zoomBy(1)),
       button("refresh", draw),
       external(source.credit, source.link),
+      source.cycling ? external(osm.credit, osm.link) : null,
     ),
   );
 }
@@ -508,7 +590,7 @@ async function settings(section, signal) {
             "renew",
             async () => {
               if (confirm(t("renewWarning"))) {
-                await request("/settings/security", { renewCert: "on" });
+                await api("certificate/renew", {});
                 notice(t("restartNeeded"));
               }
             },

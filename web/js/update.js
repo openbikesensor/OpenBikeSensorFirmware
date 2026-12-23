@@ -118,7 +118,7 @@ async function updates(signal) {
         continue;
       }
       const version = flash ? next.flash : next.firmware;
-      if (next.result?.startsWith("Update failed")) {
+      if (next.failed) {
         status.replaceChildren(next.result);
         return;
       }
@@ -164,7 +164,7 @@ async function updates(signal) {
       forms.inert = true;
       try {
         status.replaceChildren(t("preparing"));
-        await request(flash ? "/updateFlashUrl" : "/updateSdUrl", {
+        await api("update/" + key, {
           downloadUrl: r.url,
           unsafe: ignore ? "1" : "0",
         });

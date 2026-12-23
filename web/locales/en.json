@@ -250,8 +250,12 @@
   "rememberRoads": "Skip confirmation when I choose Fetch roads",
   "roadWarning": "Fetch roads shares your IP and the route outside privacy zones with Overpass. Roads load only when requested.",
   "tileSource": "Tile provider",
-  "tileHelp": "Leave blank for OpenStreetMap. For a custom provider enter an HTTPS base URL for 256 px XYZ tiles. The browser adds /{z}/{x}/{y}.png. Use a provider that permits this use.",
+  "tileHelp": "Enter an HTTPS base URL for 256 px XYZ tiles. The browser adds /{z}/{x}/{y}.png. Use a provider that permits this use.",
   "tileBase": "Tile base URL",
   "tileCredit": "Provider attribution",
-  "invalidTiles": "Use an external HTTPS address without credentials, query or fragment and provide attribution."
+  "invalidTiles": "Use an external HTTPS address without credentials, query or fragment and provide attribution.",
+  "customTiles": "Custom XYZ tiles",
+  "cycleKey": "Thunderforest API key",
+  "keyHelp": "Use your own key. It stays in this browser tab and goes only to Thunderforest. Leave blank to reuse the current key.",
+  "keyNeeded": "Enter your 32-character Thunderforest key under Settings › Maps for this tab."
 }

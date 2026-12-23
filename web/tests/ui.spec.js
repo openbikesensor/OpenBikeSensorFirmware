@@ -113,6 +113,16 @@ test("daily check and unified update", async ({ page }) => {
   page.on("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Install", exact: true }).first().click({ timeout: 5000 });
   await expect(page.getByText("Installed version verified v1.0.0")).toBeVisible({ timeout: 10000 });
+  // The result text can change language. A failed transfer must win even if versions match.
+  await page.route("**/api/v1/update/flash", (route) => {
+    expect(route.request().method()).toBe("POST");
+    return route.fulfill({ status: 202, json: { ok: true } });
+  });
+  await page.route("**/api/v1/update/status", (route) =>
+    route.fulfill({ json: { flash: "v1.0.0", failed: true, result: "Download abgebrochen" } }),
+  );
+  await page.getByRole("button", { name: "Install", exact: true }).last().click();
+  await expect(page.getByText("Download abgebrochen")).toBeVisible({ timeout: 10000 });
 });
 test("portal check and sequential file actions", async ({ page }) => {
   await page.goto("/ui/#portal");
@@ -401,8 +411,13 @@ test("About bike respects reduced motion and can turn around", async ({ page }) 
 test("two digit and overflow badges stay on one line and folders get counts", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 680 });
   let total = 66;
+  const listed = [];
+  await page.route("**/api/v1/tracks/counts?*", (r) =>
+    r.fulfill({ json: { "/uploaded": 3, "/trash": 3 } }),
+  );
   await page.route("**/api/v1/tracks?*", (route) => {
     const params = new URL(route.request().url()).searchParams;
+    listed.push(params.get("path"));
     const size = params.get("path") === "/" ? total : 3;
     const offset = Number(params.get("offset"));
     const files = Array.from({ length: Math.min(64, size - offset) }, (_, i) => ({
@@ -416,6 +431,7 @@ test("two digit and overflow badges stay on one line and folders get counts", as
   await expect(counter).toHaveText("66");
   await expect(counter).toHaveCSS("height", "17px");
   await expect(page.locator(".folder-count")).toHaveText(["66", "3", "3"]);
+  expect(listed).toEqual(["/", "/"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   total = 101;
   await page.getByText("Refresh", { exact: true }).click();
@@ -458,6 +474,7 @@ test("custom tiles and remembered road consent are independent", async ({ page }
     r.fulfill({ path: "dev/fixtures/ride.csv", contentType: "text/csv" }),
   );
   await page.goto("/ui/#maps");
+  await page.getByRole("combobox", { name: "Tile provider" }).selectOption("custom");
   await page.getByLabel("Tile base URL").fill("https://custom.example/xyz");
   await page.getByLabel("Provider attribution").fill("Example Maps");
   await page.getByText("Save", { exact: true }).click();
@@ -474,4 +491,38 @@ test("custom tiles and remembered road consent are independent", async ({ page }
   await frame.getByText("Map tiles", { exact: true }).click();
   await expect.poll(() => tiles).toBeGreaterThan(0);
   await expect(frame.getByText("Example Maps", { exact: true })).toBeVisible();
+});
+test("OpenCycleMap requires consent and keeps the key in this tab", async ({ page }) => {
+  const token = "a".repeat(32);
+  const tiles = [],
+    leaks = [];
+  page.on("request", (r) => {
+    if (
+      (r.url() + (r.postData() || "")).includes(token) &&
+      new URL(r.url()).hostname !== "api.thunderforest.com"
+    )
+      leaks.push(r.url());
+  });
+  await page.route("https://api.thunderforest.com/**", (r) => {
+    tiles.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto("/ui/#maps");
+  const provider = page.getByRole("combobox", { name: "Tile provider" });
+  await provider.selectOption("cycle");
+  await page.getByLabel("Thunderforest API key").fill(token);
+  await page.getByText("Save", { exact: true }).click();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(token);
+  await page.goto("/ui/#gps");
+  page.once("dialog", (d) => d.accept());
+  expect(tiles).toHaveLength(0);
+  await page.getByText("Show position on map").click();
+  await expect.poll(() => tiles.length).toBeGreaterThan(0);
+  expect(tiles[0]).toContain(".png?apikey=" + token);
+  await expect(page.getByRole("link", { name: /Thunderforest/ })).toBeVisible();
+  await page.goto("/ui/#maps");
+  await provider.selectOption("osm");
+  await page.getByText("Save", { exact: true }).click();
+  expect(await page.evaluate(() => sessionStorage.getItem("obs.cycleKey"))).toBeNull();
+  expect(leaks).toEqual([]);
 });

@@ -37,6 +37,7 @@ void update(Request *, Response *res) {
   d["flash"] = Firmware::getFlashAppVersion();
   d["firmware"] = OBSVersion;
   d["result"] = firmwareDownloadStatus;
+  d["failed"] = firmwareDownloadFailed;
   reply(res, d);
 }
 
@@ -304,6 +305,26 @@ bool pathValid(const String &path) {
   return true;
 }
 
+// Read directory entries only. Opening every CSV just to count it is expensive on SD.
+void trackCounts(Request *req, Response *res) {
+  const String current = req->query("exclude", "");
+  if (ensureSdIsAvailable().length()) return fail(res, "storage", 503);
+  JsonDocument counts;
+  for (const char *folder : {"/", "/uploaded", "/trash"}) {
+    if (current == folder) continue;
+    auto dir = SDFileSystem.open(folder);
+    unsigned count = 0;
+    while (dir && dir.isDirectory()) {
+      bool directory = false;
+      const String path = dir.getNextFileName(&directory);
+      if (path.isEmpty()) break;
+      if (!directory && path.endsWith(CSVFileWriter::EXTENSION) && path[path.lastIndexOf('/') + 1] != '.') ++count;
+    }
+    counts[folder] = count;
+  }
+  reply(res, counts);
+}
+
 void files(Request *req, Response *res, bool tracks) {
   String path = req->query("path", "/");
   String offset = req->query("offset", "0");
@@ -320,11 +341,17 @@ void files(Request *req, Response *res, bool tracks) {
   int skip = offset.toInt(), count = 0;
   res->setHeader("Content-Type", "application/json");
   res->print("{\"files\":[");
+  while (skip > 0) {
+    bool directory = false;
+    const String name = dir.getNextFileName(&directory);
+    if (name.isEmpty()) break;
+    if (!tracks || (!directory && name.endsWith(CSVFileWriter::EXTENSION))) --skip;
+  }
+  bool more = false;
   while (auto file = dir.openNextFile()) {
     String name = file.name();
     if (tracks && (file.isDirectory() || !name.endsWith(CSVFileWriter::EXTENSION))) continue;
-    if (skip) { --skip; continue; }
-    if (count == 64) break;
+    if (count == 64) { more = true; break; }
     JsonDocument entry;
     entry["name"] = name;
     entry["size"] = file.size();
@@ -332,7 +359,7 @@ void files(Request *req, Response *res, bool tracks) {
     if (count++) res->print(',');
     if (!serializeJson(entry, *res)) return;
   }
-  res->print(count == 64 ? "],\"more\":true}" : "],\"more\":false}");
+  res->print(more ? "],\"more\":true}" : "],\"more\":false}");
 }
 
 void fileAction(Request *req, Response *res, bool upload) {

@@ -25,9 +25,11 @@ class HttpsTests(unittest.TestCase):
         pool = Mock()
         data = {
             "status": {"hardware": "Pro", "flash": "v1"},
-            "update/status": {"flash": "v1"},
+            "update/status": {"flash": "v1", "failed": False},
+            "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample"},
-            "tracks": {"files": []},
+            "tracks": {"files": [{"name": ".hidden.obsdata.csv"}], "more": False},
+            "tracks/counts": {"/": 0, "/uploaded": 2, "/trash": 0},
             "files": {"files": []},
             "gps?log=0": {},
             "sensors": {"Left (cm)": 12, "Right (cm)": 34, "Left raw": 12, "Right raw": 34},
@@ -43,7 +45,7 @@ class HttpsTests(unittest.TestCase):
         pool.request.side_effect = request
         exercise(pool, {}, 2, False)
         self.assertEqual(sleep.call_count, 2)
-        self.assertEqual(pool.request.call_count, 13)
+        self.assertEqual(pool.request.call_count, 15)
         data["gps?log=0"]["log"] = "unexpected"
         with self.assertRaisesRegex(ValueError, "Unrequested GPS log"):
             exercise(pool, {}, 1, False)

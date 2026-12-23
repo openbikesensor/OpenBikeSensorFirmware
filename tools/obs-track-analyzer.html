@@ -1926,6 +1926,8 @@ function mapPanel(p, local = false) {
     if (local) p.append(el('small', tr('Arrow: GPS course over ground, not compass orientation. Green bar: virtual offsets at map scale. Dashed rays: clearance from each known handlebar end to the raw echo endpoint (otherwise from approximate GPS sensor origin). GPS error and beam width are unknown; HDOP is not an accuracy radius. No projection across gaps or without a reliable course. The extra echo layer is optional.', 'Pfeil: GPS-Kurs über Grund, keine Kompassausrichtung. Grüner Balken: virtuelle Offsets im Kartenmaßstab. Gestrichelte Linien: Freiraum vom bekannten Lenkerende bis zum Roh-Echo-Endpunkt (sonst vom GPS-Sensorursprung). GPS-Position und Lenkerlage sind nur näherungsweise bekannt. GPS-Fehler und Schallkegelbreite sind unbekannt; HDOP ist kein Genauigkeitsradius. Keine Projektion über Lücken oder ohne gültigen Kurs. Alle weiteren Echo-Punkte sind optional.')));
     if (state.tiles)
         p.append(link(state.source.credit, state.source.link));
+    if (state.tiles && state.source.cycling)
+        p.append(link('Data © OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'));
     if (state.roads.length)
         p.append(el('small', `${fmt(state.roads.length, 0)} ${tr('roads', 'Straßen')} · ${state.osmSource} · © OpenStreetMap contributors (ODbL)`));
     renderers.push({ draw });
@@ -1980,7 +1982,9 @@ function drawTiles(ctx,w,h,frame) {
             img.referrerPolicy='strict-origin-when-cross-origin';
             img.onload=()=>{if(state.tiles)scheduleDraw();};
             img.onerror=()=>{img.failed=true;};
-            img.src=`${state.source.base}/${key}.png`;
+            const url = embedded() ? parent.tileUrl(state.source, key) : `${state.source.base}/${key}.png`;
+            if (!url) return false;
+            img.src=url;
             tileCache.set(key,img);
             if(tileCache.size>100)tileCache.delete(tileCache.keys().next().value);
         }
@@ -2654,7 +2658,9 @@ function panelMode(id){return state.panelModes?.[id]||(['map','navigator'].inclu
 function chartRange(id,key=id){const mode=panelMode(id);if(mode==='all')return [0,state.data.duration];if(mode==='focus'&&state.focus)return [state.focus.start,state.focus.end];if(mode==='independent')return state.localRanges?.[key]||state.localRanges?.[id]||[state.lo,state.hi];return [state.lo,state.hi];}
 function setChartRange(id,key,a,b){if(id==='navigator'){setRange(a,b);return;}let d=state.data.duration,lo=Math.max(0,Math.min(a,b,d)),hi=Math.min(d,Math.max(a,b,0));if(hi-lo<1)return;state.panelModes[id]='independent';state.localRanges[key]=[lo,hi];state.localRanges[id]=[lo,hi];render();}
 function renderNavigator(){let p=$('navigator');p.replaceChildren();let ctrl=el('div',null,'controls');add(ctrl,el('strong',tr('Full recording','Gesamte Aufzeichnung'),'recording-title'),button(tr('All data','Alle Daten'),()=>setRange(0,state.data.duration)),button(tr('Clear event focus','Ereignisfokus lösen'),()=>{state.focus=null;state.selectedEvent=null;state.selectedInteresting=null;stopPlay();render();}),el('small',tr('Drag to filter · click to move cursor','Ziehen: Analysebereich · Klick: Cursor')));p.append(ctrl);recordingFacts(p);let c=canvas(p,'','Recording navigator'),drag=null;function draw(){let o=context(c);if(!o)return;let {ctx,w,h}=o,X=t=>10+t/(state.data.duration||1)*(w-20);ctx.fillStyle=themeColor('--line');ctx.fillRect(10,12,w-20,25);for(let r of state.data.rows)if(r.InsidePrivacyArea===1){ctx.fillStyle='#8885';ctx.fillRect(X(r.t),12,Math.max(1,(w-20)*1000/state.data.duration),25);}ctx.fillStyle='#00897b45';ctx.fillRect(X(state.lo),12,X(state.hi)-X(state.lo),25);for(let e of state.data.events)rule(ctx,X(e.t),8,X(e.t),41,'#f06292');for(let e of getInteresting())if(e.type!=='confirmed')rule(ctx,X(e.t),32,X(e.t),40,'#d99c36');if(state.focus)rule(ctx,X(state.focus.start),44,X(state.focus.end),44,'#f06292');if(drag){ctx.fillStyle='#00897b55';ctx.fillRect(Math.min(drag.a,drag.b),8,Math.abs(drag.b-drag.a),35);}rule(ctx,X(state.cursor),4,X(state.cursor),45,themeColor('--ink'));text(ctx,'0:00',10,58);text(ctx,duration(state.data.duration),w-10,58,themeColor('--muted'),'right');}const to=x=>Math.max(0,Math.min(state.data.duration,(x-10)/(c.clientWidth-20)*state.data.duration));c.onpointerdown=e=>{drag={a:e.offsetX,b:e.offsetX};c.setPointerCapture(e.pointerId);};c.onpointermove=e=>{if(drag){drag.b=e.offsetX;scheduleDraw();}};c.onpointercancel=()=>{drag=null;scheduleDraw();};c.onpointerup=e=>{if(!drag)return;let a=drag.a,b=e.offsetX;drag=null;if(Math.abs(a-b)>5)setRange(to(a),to(b));else setCursor(to(b));};c.ondblclick=()=>setRange(0,state.data.duration);renderers.push({draw});}
-function focusEvent(e){stopPlay();followDetailMap();state.sampleSelection=-1;state.selectedEvent=e;state.selectedInteresting=null;state.focus={t:e.t,start:Math.max(0,e.t-5000),end:Math.min(state.data.duration,e.t+5000)};state.cursor=e.t;state.panelModes.measure='focus';state.panelModes.profile='focus';state.view='measure';state.maxPanel='';render();}
+function focusEvent(e){stopPlay();followDetailMap();state.sampleSelection=-1;state.selectedEvent=e;state.selectedInteresting=null;state.focus={t:e.t,start:Math.max(0,e.t-5000),end:Math.min(state.data.duration,e.t+5000)};state.cursor=e.t;state.panelModes.measure='focus';state.panelModes.profile='focus';state.view='measure';state.maxPanel='';render();
+    if (embedded()) document.querySelector('[data-panel="localmap"]')?.scrollIntoView({block:'start'});
+}
 function getInteresting(){if(state.interesting)return state.interesting;let out=[],d=state.data;const addEvent=(type,en,de,t,value='',start=t,end=t,event=null)=>out.push({type,en,de,t,start,end,value,event});for(const e of d.events)if(!e.invalid)addEvent('confirmed','Confirmed pass','Bestätigte Überholung',e.t,fmt(e.left,1)+' cm',e.t,e.t,e);
     for(const [id,en,de,min] of [['Speed','Highest speed','Höchste Geschwindigkeit',false],['rawLeft','Smallest left raw clearance','Kleinster linker Rohabstand',true],['rawRight','Smallest right raw clearance','Kleinster rechter Rohabstand',true],['width','Narrowest paired width','Engste beidseitige Breite',true],['HDOP','Highest HDOP','Schlechtester HDOP',false],['BatteryLevel','Lowest battery','Niedrigste Batteriespannung',true],['eventDelta','Largest event discrepancy','Größte Ereignisabweichung',false]]){const s=series(id);let best=-1;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;let v=id==='eventDelta'?Math.abs(s.v[i]):s.v[i],b=best<0?0:id==='eventDelta'?Math.abs(s.v[best]):s.v[best];if(best<0||(min?v<b:v>b))best=i;}if(best>=0)addEvent(id,en,de,s.t[best],fmt(s.v[best],2)+' '+registry.get(id).unit);}
     for(const m of registry.values()){if(m.kind!=='diag')continue;const s=series(m.id);if(/heap.*free|write.*(?:time|ms)|sd.*write/i.test(m.id+' '+m.en)){let best=-1,min=/heap/i.test(m.id);for(let i=0;i<s.total;i++)if(F(s.v[i])&&(best<0||(min?s.v[i]<s.v[best]:s.v[i]>s.v[best])))best=i;if(best>=0)addEvent(m.id,m.en,m.de,s.t[best],fmt(s.v[best],2)+' '+m.unit);}if(m.type==='counter'&&/^(left|right)\./.test(m.id)){let last=NA;for(let i=0;i<s.total;i++){if(!F(s.v[i]))continue;if(F(last)&&s.v[i]>last)addEvent('sensor',m.en+' increase',m.de+' Anstieg',s.t[i],'+'+fmt(s.v[i]-last,0));last=s.v[i];}}}
@@ -3157,7 +3163,7 @@ if (window.parent !== window && location.pathname.startsWith('/ui/') && window.f
     controls.append(summary, $('navigator'), $('selection'));
     controls.ontoggle = () => { if (controls.open) window.dispatchEvent(new Event('resize')); };
     views.events[2] = ['events', 'inspector', 'localmap', 'measure'];
-    views.measure[2] = ['inspector', 'localmap', 'measure', 'events'];
+    views.measure[2] = ['localmap', 'inspector', 'measure', 'events'];
     document.querySelectorAll('header,footer,#drop').forEach(node => node.style.display='none');
 }
 translate();

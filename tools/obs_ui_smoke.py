@@ -41,11 +41,31 @@ def exercise(pool, headers, rounds, scan):
         print(f"Wi-Fi scan OK ({len(names)} networks)")
 
     status = api("status")
-    check(status["flash"] == api("update/status")["flash"], "Inconsistent Flash App version")
+    update = api("update/status")
+    check(isinstance(update["failed"], bool), "Missing update failure flag")
+    counts = api("tracks/counts?exclude=%2F")
+    check(set(counts) == {"/uploaded", "/trash"} and
+          all(type(n) is int and n >= 0 for n in counts.values()), "Invalid track counts")
+    check(status["flash"] == update["flash"], "Inconsistent Flash App version")
     check("log" in api("gps"), "Missing GPS messages")
-    for route in ("tracks", "files"):
-        page = api(route + "?path=%2F&offset=0")
-        check(len(page["files"]) <= 64, "Unbounded directory page")
+    check(len(api("files?path=%2F&offset=0")["files"]) <= 64, "Unbounded directory page")
+    names = set()
+    offset = 0
+    while True:
+        page = api(f"tracks?path=%2F&offset={offset}")
+        entries = page["files"]
+        check(len(entries) <= 64, "Unbounded track page")
+        for entry in entries:
+            name = entry["name"]
+            check(name not in names and name.endswith(".obsdata.csv"), "Invalid or repeated track")
+            names.add(name)
+        if not page["more"]:
+            break
+        check(len(entries) == 64, "Incomplete track page")
+        offset += len(entries)
+    visible = sum(not name.startswith(".") for name in names)
+    check(api("tracks/counts") == {**counts, "/": visible}, "Track counts disagree with listing")
+    print(f"Verified {visible} visible tracks across {offset // 64 + 1} pages")
 
     minimum = largest = None
     for i in range(rounds):

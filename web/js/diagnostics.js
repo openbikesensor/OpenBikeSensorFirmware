@@ -197,8 +197,7 @@ async function gpsView(signal) {
     if (reset || capture.busy() || !confirm(t(kind + "Warning"))) return;
     reset = true;
     try {
-      if (kind === "factory") await request("/gps/factory", {});
-      else await api("gps/" + kind, {});
+      await api("gps/" + kind, {});
       notice(t(kind === "factory" ? "powerCycle" : "restarted"));
     } finally {
       reset = false;

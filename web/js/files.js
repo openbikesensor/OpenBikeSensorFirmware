@@ -258,19 +258,17 @@ async function fileBrowser(tracks, path, signal) {
   let hidden = false;
   const selected = new Set();
   const route = (dir) => "#" + (tracks ? "tracks" : "sd") + "/" + encodeURIComponent(dir);
-  async function listing(dir, background = false) {
+  async function listing(dir) {
     const key = route(dir);
     const cached = directories.get(key);
     if (cached && Date.now() - cached.time < 60000) return cached.files;
     const files = [];
     for (let offset = 0; ; offset += 64) {
       signal.throwIfAborted();
-      if (background && (document.hidden || selected.size || pending || content.inert)) return;
       const page = await api(
         (tracks ? "tracks" : "files") + "?" + new URLSearchParams({ path: dir, offset }),
       );
       signal.throwIfAborted();
-      if (background && content.inert) return;
       for (const f of page.files)
         files.push({ ...f, path: (dir === "/" ? "" : dir) + "/" + f.name });
       if (!page.more) break;
@@ -288,16 +286,18 @@ async function fileBrowser(tracks, path, signal) {
   }
   const lengths = check("lengths", tracks && prefs.get("lengths") !== "no");
   let timer, countTimer;
-  // Fill missing chips only after first paint. Reuse these listings when switching tabs.
+  // The visible folder already has an exact count. Avoid downloading other listings.
   async function fillCounts() {
     if (signal.aborted || document.hidden || pending || selected.size || content.inert) return;
-    for (const dir of trackFolders.keys()) {
-      if (counts.has(dir)) continue;
-      try {
-        if (!(await listing(dir, true))) return;
-      } catch {
-        return;
-      }
+    if (Array.from(trackFolders.keys()).every((dir) => counts.has(dir))) return;
+    try {
+      const totals = await api("tracks/counts?" + new URLSearchParams({ exclude: path }));
+      if (signal.aborted || content.inert) return;
+      for (const dir of trackFolders.keys())
+        if (Number.isInteger(totals[dir])) counts.set(dir, totals[dir]);
+      showTrackCount();
+    } catch {
+      /* Missing chips must not block track operations. */
     }
   }
   signal.addEventListener("abort", () => clearTimeout(countTimer));

@@ -28,7 +28,7 @@ files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/old.o
 settings = dict(name="OBS Nord", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
                 ssid="Demo", rssi=-46, zones=[dict(lat=48.75, lon=9.2, radius=500)], presets="[]")
-versions = dict(firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
+versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,6 +96,10 @@ class Handler(BaseHTTPRequestHandler):
                 settings[section] = "bluetooth" in data
             elif section == "portal":
                 settings.update(url=data["url"], tokenSet="clear" not in data and bool(data.get("token") or settings["tokenSet"]))
+        if key == "tracks/counts":
+            return self.send({folder: sum(p.rsplit("/", 1)[0] == folder.rstrip("/") and
+                              p.endswith(".obsdata.csv") and not p.split("/")[-1].startswith(".") for p in files)
+                              for folder in ("/", "/uploaded", "/trash") if folder != data.get("exclude")})
         if key in ("tracks", "files"):
             if scenario == "no-sd":
                 return self.send({"error": "storage"}, 503)
@@ -140,11 +144,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")
         if key == "update/status":
             return self.send(versions)
-        if key in ("/updateFlashUrl", "/updateSdUrl"):
+        if key in ("update/flash", "update/firmware"):
+            versions["failed"] = scenario == "interrupted"
             if scenario == "interrupted":
                 versions["result"] = "Update failed. network"
             else:
-                versions["flash" if key == "/updateFlashUrl" else "firmware"] = data["downloadUrl"].split("/")[-2]
+                versions[key.split("/")[1]] = data["downloadUrl"].split("/")[-2]
         if key == "/settings/backup.json":
             return self.send(settings)
         if self.command == "POST":

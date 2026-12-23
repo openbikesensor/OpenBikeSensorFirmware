@@ -250,8 +250,12 @@
   "rememberRoads": "Beim Klick auf Straßen abrufen nicht erneut fragen",
   "roadWarning": "Beim Abruf erhält Overpass deine IP und den Streckenverlauf außerhalb der Privatzonen. Straßendaten werden nur auf Anfrage geladen.",
   "tileSource": "Kartenanbieter",
-  "tileHelp": "Leer lassen für OpenStreetMap. Für eigene Karten die HTTPS-Basisadresse für 256-Pixel-XYZ-Kacheln angeben. Der Browser ergänzt /{z}/{x}/{y}.png. Beachte die Nutzungsbedingungen des Anbieters.",
+  "tileHelp": "HTTPS-Basisadresse für 256-Pixel-XYZ-Kacheln angeben. Der Browser ergänzt /{z}/{x}/{y}.png. Beachte die Nutzungsbedingungen des Anbieters.",
   "tileBase": "Basisadresse für Kartenkacheln",
   "tileCredit": "Quellenangabe des Anbieters",
-  "invalidTiles": "Externe HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment und eine Quellenangabe eingeben."
+  "invalidTiles": "Externe HTTPS-Adresse ohne Zugangsdaten, Abfrage oder Fragment und eine Quellenangabe eingeben.",
+  "customTiles": "Eigene XYZ-Kacheln",
+  "cycleKey": "Thunderforest-API-Schlüssel",
+  "keyHelp": "Nutze deinen eigenen Schlüssel. Er bleibt in diesem Tab und wird nur an Thunderforest gesendet. Leer lassen, um den vorhandenen Schlüssel weiterzuverwenden.",
+  "keyNeeded": "Gib für diesen Tab unter Einstellungen › Karten deinen 32-stelligen Thunderforest-Schlüssel ein."
 }
