@@ -271,29 +271,65 @@ void save(Request *req, Response *res, const char *section) {
   ok(res);
 }
 
-void portal(Request *, Response *res) {
-  ObsClient client;
+// A second TLS handshake can exhaust the ESP32 heap while HTTPS is active.
+// Acknowledge one operation, then run it with both listeners stopped.
+static String portalId, uploadPath;
+static bool portalPending;
+static JsonDocument portalResult;
+
+void queuePortal(Response *res, const String &path = {}) {
+  if (WiFi.status() != WL_CONNECTED) return fail(res, "offlinePortal", 503);
+  JsonDocument ack;
+  const String id(esp_random(), HEX);
+  ack["job"] = id;
+  res->setStatusCode(202);
+  reply(res, ack);
+  if (res->finalize() != ESP_OK) return;
+  portalId = id;
+  uploadPath = path;
+  portalPending = true;
+}
+
+void portalStatus(Request *req, Response *res) {
+  if (portalId.isEmpty() || req->query("job", "") != portalId) return fail(res, "unknown", 404);
+  if (portalResult["error"].is<String>()) res->setStatusCode(503);
+  reply(res, portalResult);
+}
+
+void runPortal() {
+  portalResult.clear();
   String url = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_URL);
   while (url.endsWith("/")) url.remove(url.length() - 1);
-  if (WiFi.status() != WL_CONNECTED) return fail(res, "offlinePortal", 503);
+  if (uploadPath.length()) {
+    Uploader uploader(url, theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN));
+    if (!uploader.upload(uploadPath)) {
+      portalResult["error"] = uploader.getLastStatusMessage();
+      return;
+    }
+    portalResult["location"] = uploader.getLastLocation();
+    if (!uploadPath.startsWith("/uploaded/")) {
+      SDFileSystem.mkdir("/uploaded");
+      portalResult["moved"] = moveToUploaded(uploadPath);
+    }
+    return;
+  }
   TimeUtils::setClockByNtpAndWait();
-  if (!client.open(url + "/api/info", String("OBS/") + OBSVersion, 10000) || !client.headers())
-    return fail(res, client.error, 503);
+  ObsClient client;
+  if (!client.open(url + "/api/info", String("OBS/") + OBSVersion, 10000) || !client.headers()) {
+    portalResult["error"] = client.error;
+    return;
+  }
   if (client.status != 200) {
-    JsonDocument problem;
-    problem["error"] = "portalHttp";
-    problem["status"] = client.status;
-    res->setStatusCode(502);
-    return reply(res, problem);
+    portalResult["error"] = "portalHttp";
+    portalResult["status"] = client.status;
+    return;
   }
   char body[512];
   JsonDocument d;
   int n = esp_http_client_read_response(client.handle, body, sizeof(body));
   if (n <= 0 || deserializeJson(d, body, n) || !d["version"].is<const char *>())
-    return fail(res, "portalResponse", 409);
-  JsonDocument result;
-  result["version"] = d["version"];
-  reply(res, result);
+    portalResult["error"] = "portalResponse";
+  else portalResult["version"] = d["version"];
 }
 
 bool pathValid(const String &path) {
@@ -377,16 +413,7 @@ void fileAction(Request *req, Response *res, bool upload) {
   if (upload) {
     auto token = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN);
     if (!path.endsWith(CSVFileWriter::EXTENSION) || trash || !token.length()) return fail(res, "invalid");
-    Uploader uploader(theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_URL), token);
-    if (!uploader.upload(path)) return fail(res, uploader.getLastStatusMessage(), 503);
-    JsonDocument d;
-    d["location"] = uploader.getLastLocation();
-    if (!path.startsWith("/uploaded/")) {
-      SDFileSystem.mkdir("/uploaded");
-      d["moved"] = moveToUploaded(path);
-    }
-    reply(res, d);
-    return;
+    return queuePortal(res, path);
   }
   if (action == "delete" && trash) {
     if (!SDFileSystem.remove(path)) return fail(res, "storage", 409);

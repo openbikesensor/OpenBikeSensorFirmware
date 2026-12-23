@@ -13,13 +13,25 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
-from obs_ui_update import image_id
+from obs_ui_update import image_id, parse_args as update_args
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    @patch("sys.stderr", new_callable=io.StringIO)
+    def test_github_update_requires_explicit_compatible_install(self, stderr):
+        base = ["USB", "--expect", "OBS Classic", "--firmware", "preview.bin", "--github"]
+        valid = [*base, "v0.24.1072", "--install"]
+        self.assertEqual(update_args(valid).github, "v0.24.1072")
+        for argv in (valid[:-1], [*valid, "--flash", "flash.bin"], [*valid, "--interrupt"],
+                     [*base, "", "--install"], [*base, "v0.23.1", "--install"],
+                     [*base, "v0.24.1072/other", "--install"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as error:
+                update_args(argv)
+            self.assertEqual(error.exception.code, 2)
+
     def test_ui_update_preflight(self):
         image = bytearray(320)
         image[0] = 0xe9

@@ -227,6 +227,7 @@
   "portal_timeout": "Das Portal antwortet nicht rechtzeitig. Prüfe die Verbindung und versuche es erneut.",
   "portal_network": "Verbindung fehlgeschlagen. Prüfe, ob der OBS das Portal über WLAN erreicht.",
   "portal_url": "Gib die Basisadresse des Portals mit https:// ein.",
+  "portalDenied": "Upload gestoppt. Prüfe den API-Schlüssel unter Einstellungen → Portal und die Schreibrechte im Portal.",
   "portalHttp": "Das Portal hat die Anfrage abgelehnt. Prüfe die Basisadresse.",
   "live": "Live",
   "showMap": "Position auf Karte anzeigen",

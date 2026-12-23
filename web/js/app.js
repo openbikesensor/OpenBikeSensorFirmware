@@ -94,20 +94,59 @@ function about() {
     ),
   );
 }
+const menuPaths = {
+  tracks:
+    "M6 17 Q22 17 12 12 T18 7 M6 20a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M18 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6",
+  update: "M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5",
+  settings:
+    "M3 7h3m4 0h11M3 17h11m4 0h3M8 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M16 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
+  more: "M4 12h1m6 0h1m6 0h1",
+
+  device: "M6 6h12v12H6zM9 9h6v6H9zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3",
+  sd: "M4 21V9l6-6h10v18zM12 6v3m4-3v3M8 16h8v5H8z",
+  gps: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 2v4m0 12v4M2 12h4m12 0h4M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
+  bluetooth: "M6 6l12 12-6 4V2l6 4L6 18",
+  about: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 11v6m0-10v.4",
+  portal: "M7 18H6a4 4 0 0 1-1-8a7 7 0 0 1 14 1a3.5 3.5 0 0 1-1 7h-1M12 21V11m-4 4 4-4 4 4",
+  wifi: "M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 19v.5",
+  bike: "M5 13a4 4 0 1 0 0 8a4 4 0 1 0 0-8M19 13a4 4 0 1 0 0 8a4 4 0 1 0 0-8M5 17l4-9 3 9H5m7 0 5-9H9L8 5m-2 0h4m9 12L16 4h3",
+  maps: "M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15m6-12v15",
+  privacy: "M12 22S4 14 4 10a8 8 0 0 1 16 0c0 4-8 12-8 12zM12 7a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
+  display: "M2 4h20v13H2zM12 17v3m-5 0h10M6 13V9m4 4V7m4 6v-2m4 2V8",
+  backup: "M4 10a9 9 0 1 1 1 7M4 4v6h6M13 8v5l3 2",
+  security: "M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8 12l3 3 5-6",
+  original: "M13 5H3v16h16V11M10 14 21 3m-7 0h7v7",
+  reboot: "M12 2v10M6 5a9 9 0 1 0 12 0",
+};
+function menuIcon(key) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", menuPaths[key]);
+  svg.append(path);
+  return el("span", { className: "nav-icon" }, svg);
+}
 function menu(key) {
-  view.append(el("div", { className: "grid" }, ...menus[key].map((k) => link(k, "#" + k, "tile"))));
+  const tiles = menus[key].map((k) => {
+    const a = link(k, "#" + k, "tile");
+    a.prepend(menuIcon(k));
+    return a;
+  });
+  view.append(el("div", { className: "grid" }, ...tiles));
   if (key === "more") view.append(deviceActions());
 }
 function deviceActions() {
-  return row(
-    link("original", "/"),
-    button("reboot", async () => {
-      if (confirm(t("reboot") + "?")) {
-        await api("reboot", {});
-        notice(t("restartNeeded"));
-      }
-    }),
-  );
+  const original = link("original", "/");
+  original.prepend(menuIcon("original"));
+  const reboot = button("reboot", async () => {
+    if (confirm(t("reboot") + "?")) {
+      await api("reboot", {});
+      notice(t("restartNeeded"));
+    }
+  });
+  reboot.prepend(menuIcon("reboot"));
+  return row(original, reboot);
 }
 function parentLink(page, arg, source) {
   const back = $(".parent-link");
@@ -147,34 +186,17 @@ async function navigate(force = false) {
       (k === "settings" && sections.includes(page))
     )
       a.setAttribute("aria-current", "page");
-    const paths = {
-      tracks:
-        "M6 17 Q22 17 12 12 T18 7 M6 20a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M18 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6",
-      update: "M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5",
-      settings:
-        "M3 7h3m4 0h11M3 17h11m4 0h3M8 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M16 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
-      more: "M4 12h1m6 0h1m6 0h1",
-    };
-    if (paths[k]) {
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("viewBox", "0 0 24 24");
-      svg.setAttribute("aria-hidden", "true");
-      const path = document.createElementNS(svg.namespaceURI, "path");
-      path.setAttribute("d", paths[k]);
-      svg.append(path);
-      const icon = el("span", { className: "nav-icon" }, svg);
-      if (k === "update" || k === "tracks") {
-        icon.append(
-          el("span", {
-            id: k === "update" ? "badge" : "track-count",
-            className: "counter",
-            hidden: true,
-            role: "img",
-          }),
-        );
-      }
-      a.prepend(icon);
-    }
+    const icon = menuIcon(k);
+    if (k === "update" || k === "tracks")
+      icon.append(
+        el("span", {
+          id: k === "update" ? "badge" : "track-count",
+          className: "counter",
+          hidden: true,
+          role: "img",
+        }),
+      );
+    a.prepend(icon);
     nav.append(a);
   }
   nav.append(el("div", { className: "desktop" }, deviceActions()));
@@ -221,7 +243,7 @@ $("#language").onclick = () => {
   lang = lang === "de" ? "en" : "de";
   prefs.set("language", lang);
   dirty = false;
-  navigate();
+  navigate().catch(report);
 };
 window.onhashchange = () => navigate();
 window.onbeforeunload = (e) => {
@@ -230,4 +252,4 @@ window.onbeforeunload = (e) => {
     e.returnValue = true;
   }
 };
-navigate();
+navigate().catch(report);

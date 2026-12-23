@@ -691,7 +691,8 @@ static const Route routes[] = {
     queueFirmwareDownload(q, r, true, true);
   }, form},
   {"/api/v1/tracks/counts", HTTP_GET, api::trackCounts},
-  {"/api/v1/portal/check", HTTP_POST, api::portal},
+  {"/api/v1/portal/check", HTTP_POST, [](Request *, Response *r) { api::queuePortal(r); }},
+  {"/api/v1/portal/result", HTTP_GET, api::portalStatus},
   {"/api/v1/tracks", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, true); }},
   {"/api/v1/files", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, false); }},
   {"/api/v1/tracks/upload", HTTP_POST, [](Request *q, Response *r) { api::fileAction(q, r, true); }, form},
@@ -2597,7 +2598,7 @@ esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, R
 
 esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
-  if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
+  if (!nativeHttpsReady || pendingAction != CertificateAction::None || api::portalPending ||
       !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
   Response res(request);
   const char *uri = request->uri;
@@ -2682,11 +2683,12 @@ static void stopListeners() {
   showingFingerprint = false;
 }
 
-void processFirmwareDownload() {
+void processServerTransfer() {
   FirmwareDownload download;
   {
     std::lock_guard<std::mutex> lock(serverStateMutex);
-    if (pendingFirmwareDownload.url.isEmpty()) return;
+    if (pendingFirmwareDownload.url.isEmpty() && !api::portalPending) return;
+    api::portalPending = false;
     download = std::move(pendingFirmwareDownload);
     pendingFirmwareDownload = {};
     nativeHttpsReady = false;
@@ -2694,6 +2696,11 @@ void processFirmwareDownload() {
   // Stop from the Arduino loop, where no HTTP request owns this task.
   // Reclaim server memory and prevent new handshakes during the download.
   stopListeners();
+  if (download.url.isEmpty()) {
+    api::runPortal();
+    createNativeHttpsServer();
+    return;
+  }
   obsDisplay->showTextOnGrid(0, 3, "Downloading...");
   log_i("Firmware download started, free heap %u, largest internal block %u",
         unsigned(ESP.getFreeHeap()), unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));

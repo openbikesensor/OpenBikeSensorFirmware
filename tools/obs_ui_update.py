@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import re
 from pathlib import Path
 import ssl
 import subprocess
@@ -62,15 +63,24 @@ def interrupt_firmware(port, pool, headers, firmware, fingerprint):
     print("Interrupted firmware transfer recovered. Staging names and sizes unchanged.", flush=True)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port")
     parser.add_argument("--expect", required=True)
     parser.add_argument("--firmware", required=True, type=Path)
     parser.add_argument("--flash", type=Path, help="Also replace the Flash App first")
+    parser.add_argument("--github", metavar="TAG", help="Install an official unified release first, then restore --firmware")
     parser.add_argument("--interrupt", action="store_true", help="Abort one SD upload before installing")
     parser.add_argument("--install", action="store_true", required=True, help="Write the selected images")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.github is not None and (args.flash or args.interrupt or not re.fullmatch(r"v0\.24\.[0-9]+", args.github)):
+        parser.error("--github expects a unified v0.24.N release and cannot be combined with --flash or --interrupt")
+    return args
+
+
+def main():
+    args = parse_args()
+    cycles = 2 if args.github else 1
     images = []
     for part, path in (("flash", args.flash), ("firmware", args.firmware)):
         if path:
@@ -90,7 +100,8 @@ def main():
             digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
             check(digest == certificate.fingerprint, "Certificate changed")
             # Pass the PIN only through the private pipe. Never log the full serial output.
-            params = dict(origin="https://" + host, pem=pem, auth=headers["authorization"], images=images)
+            params = dict(origin="https://" + host, pem=pem, auth=headers["authorization"],
+                          images=images, github=args.github)
             with subprocess.Popen(["node", str(script)], stdin=subprocess.PIPE, text=True) as browser:
                 browser.stdin.write(json.dumps(params))
                 browser.stdin.close()
@@ -103,6 +114,7 @@ def main():
                         line = port.readline()
                         if b"openbikesensor.org - OBS/" in line:
                             boots += 1
+                            ready = False
                             port.write(b"I")  # Improv prefix requests server mode after installation.
                             print("Application boot detected", flush=True)
                         if b"Native HTTPS ready" in line:
@@ -120,8 +132,8 @@ def main():
                         check(not any(msg in line for msg in (b"Guru Meditation", b"Brownout detector", b"panic'ed")),
                               "Crash during update")
                     check(browser.returncode == 0, "UI update failed")
-                    check(flash_boots == 1, f"Unexpected Flash App boot count: {flash_boots}")
-                    check(boots == 1 and ready, "Expected one application boot into HTTPS server mode")
+                    check(flash_boots == cycles, f"Unexpected Flash App boot count: {flash_boots}")
+                    check(boots == cycles and ready, f"Expected {cycles} application boots into HTTPS server mode")
                 finally:
                     if browser.poll() is None:
                         browser.terminate()

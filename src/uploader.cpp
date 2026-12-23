@@ -22,6 +22,7 @@
  */
 
 #include "uploader.h"
+#include <ArduinoJson.h>
 
 #include "globals.h"
 #include "utils/multipart.h"
@@ -96,7 +97,26 @@ bool Uploader::uploadFile(File &file) {
   mLastStatusMessage = "HTTP " + String(client.status);
   mLastLocation = client.location;
   if (mLastLocation.startsWith("/")) mLastLocation = mPortalUrl + mLastLocation;
-  return client.status == 200 || client.status == 201;
+  if (client.status != 200 && client.status != 201) return false;
+  // Current portals return track.slug in JSON instead of a Location header.
+  // A missing link must never turn an accepted upload into a retry.
+  if (mLastLocation.isEmpty()) {
+    JsonDocument filter, result;
+    filter["track"]["slug"] = true;
+    String body;
+    char chunk[512];
+    while (body.length() < 4096) {
+      const int n = esp_http_client_read(client.handle, chunk, sizeof(chunk));
+      if (n <= 0 || !body.concat(chunk, n)) break;
+    }
+    if (!deserializeJson(result, body, DeserializationOption::Filter(filter))) {
+      String slug = result["track"]["slug"] | "";
+      if (slug.length() && slug.length() <= 128 &&
+          strspn(slug.c_str(), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == slug.length())
+        mLastLocation = mPortalUrl + "/tracks/" + slug;
+    }
+  }
+  return true;
 }
 
 String Uploader::getLastStatusMessage() const {

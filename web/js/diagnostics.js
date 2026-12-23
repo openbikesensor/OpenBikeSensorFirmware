@@ -34,7 +34,7 @@ function live(signal, read) {
     }
     if (!signal.aborted) setTimeout(tick, 2000);
   }
-  tick();
+  tick().catch(report);
 }
 function handlebar(s, signal) {
   const values = {};

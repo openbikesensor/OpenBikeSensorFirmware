@@ -72,6 +72,26 @@ function request(path, body = null, format = "auto", signal = current.signal) {
   return result;
 }
 const api = (path, body) => request("/api/v1/" + path, body);
+// A portal operation temporarily closes the device server to free TLS memory.
+// Never replay a POST. Only its read-only result may be retried.
+async function portalRequest(path, body) {
+  const signal = current.signal;
+  const response = await api(path, body);
+  if (!response.job) return response;
+  const deadline = Date.now() + 180000;
+  let delay = 1500;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    signal.throwIfAborted();
+    try {
+      return await api("portal/result?" + new URLSearchParams({ job: response.job }));
+    } catch (e) {
+      if (e.httpStatus || e.name === "AbortError") throw e;
+      delay = Math.min(delay * 2, 8000);
+    }
+  }
+  throw Error("unknown");
+}
 function upload(path, file, progress) {
   return serial(
     () =>

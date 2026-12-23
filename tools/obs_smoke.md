@@ -147,20 +147,26 @@ installed build before attempting another upload. This test never runs in CI.
 
 ### Native GitHub download check
 
-The file test above uses local images. To exercise the ESP-IDF HTTPS client,
-use a bench board with internet access, a working SD card, a verified backup
-and a local recovery image. In `/ui/#update`, select a compatible GitHub release.
-Leave certificate verification enabled. Check the Flash App first, then firmware.
-The browser fetches release metadata. The OBS follows the release redirect and
-downloads the binary with the SDK's built-in CA bundle.
+Run the two-install round trip on a bench OBS with internet access, a working
+SD card, a verified backup and a local preview image. Keep power connected.
 
-Expect HTTP 202 and a temporary HTTPS outage. Keep power connected. Return
-to server mode when the application boots. Compare the installed version with
-the selected tag and the SHA-256 of `/sdflash/app.bin` with the GitHub asset
-digest before installing another image. Releases without the SPA can return
-404 on `/api/v1/update/status`. The preview accepts this only when the Server
-header identifies the exact requested firmware tag. Use the original interface
-at `/updatesd` to restore the preview, then rerun the UI smoke test.
+```sh
+python3 tools/obs_ui_update.py /dev/ttyUSB0 --expect 'OBS Classic' \
+  --github v0.24.1072 --firmware .pio/build/obs/firmware.bin --install
+```
+
+Chromium selects the exact unified release in the SPA. The ESP downloads
+firmware.bin with certificate verification enabled. The test checks HTTP 202,
+the installed tag after reboot (including the legacy Server header fallback),
+then uses the original /updatesd form to restore the local image and compare
+its ELF identifier. USB must report two Flash App starts and two application
+boots. Only use a compatible v0.24.N tag offered by the release picker.
+If the test stops after the first install, restore the preview via /updatesd.
+
+This opt-in test excludes --flash and --interrupt. It runs outside CI.
+Check native Flash App downloads separately. For an independent check of
+downloaded bytes, compare /sdflash/app.bin with the release SHA-256 before
+restoring the preview manually.
 
 ### HTTPS routes and static assets
 

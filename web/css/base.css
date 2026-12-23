@@ -184,9 +184,11 @@ button:disabled {
   cursor: default;
 }
 .tile {
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 0.75rem;
 }
 .tile::after {
+  margin-left: auto;
   content: "›";
   font-size: 1.4rem;
 }
@@ -347,7 +349,7 @@ canvas {
     top: 1rem;
   }
 }
-nav svg {
+.nav-icon svg {
   width: 23px;
   height: 23px;
   fill: none;
@@ -356,7 +358,9 @@ nav svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-nav a:has(svg) {
+nav > a,
+button:has(.nav-icon),
+.button:has(.nav-icon) {
   display: flex;
   align-items: center;
   gap: 0.45rem;
@@ -365,7 +369,10 @@ nav a[href="#more"] svg {
   stroke-width: 4;
 }
 @media (max-width: 899px) {
-  nav a:has(svg) {
+  nav > a.desktop {
+    display: none;
+  }
+  nav > a {
     flex-direction: column;
     justify-content: center;
     gap: 0.1rem;

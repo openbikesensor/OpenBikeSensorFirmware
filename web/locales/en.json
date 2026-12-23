@@ -227,6 +227,7 @@
   "portal_timeout": "The portal did not respond in time. Check connectivity and try again.",
   "portal_network": "Connection failed. Check whether the OBS can reach the portal over Wi-Fi.",
   "portal_url": "Enter the portal base URL starting with https://.",
+  "portalDenied": "Upload stopped. Check the API key and upload permissions in Settings → Portal.",
   "portalHttp": "The portal rejected the request. Check the portal base URL.",
   "live": "Live",
   "showMap": "Show position on map",

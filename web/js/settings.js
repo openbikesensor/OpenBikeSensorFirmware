@@ -537,7 +537,7 @@ async function settings(section, signal) {
             if (dirty) throw Error("saveFirst");
             notice(t("checkingPortal"));
             try {
-              const result = await api("portal/check", {});
+              const result = await portalRequest("portal/check", {});
               notice(t("reachable") + " " + result.version + " · " + t("notVerified"));
             } catch (e) {
               const key = "portal_" + e.message;

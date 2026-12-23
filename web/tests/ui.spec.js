@@ -7,7 +7,11 @@ test.beforeEach(async ({ page }, testInfo) => {
   page.on("response", (response) => {
     if (response.status() === 409) throw Error("Overlapping requests: " + response.url());
   });
-  await page.route(/^https:/, (route) => route.abort());
+  await page.route(/^https:/, (route) =>
+    new URL(route.request().url()).origin === "https://127.0.0.1:8183"
+      ? route.continue()
+      : route.abort(),
+  );
   if (!testInfo.title.startsWith("daily"))
     await page.addInitScript(() => localStorage.setItem("obs.automatic", "off"));
 });
@@ -253,7 +257,7 @@ test("a new privacy zone can start with the map or the OBS position", async ({ p
   await form.locator("canvas").click();
   await expect(form.getByLabel("Latitude")).not.toHaveValue("");
   await form.getByText("Use OBS position").click();
-  await expect(form.getByLabel("Latitude")).toHaveValue("48.75");
+  await expect(form.getByLabel("Latitude")).toHaveValue("48.76298");
 });
 
 test("directory cache, optional estimates and refresh", async ({ page }) => {
@@ -646,4 +650,58 @@ test("invalid images explain the correct download and clear progress", async ({ 
     await expect(page.locator("#notice")).toContainText(file);
     await expect(manual.locator("progress")).toBeHidden();
   }
+});
+test("every menu entry has an icon without changing mobile navigation", async ({ page }) => {
+  for (const width of [320, 1024]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const section of ["settings", "more"]) {
+      await page.goto("/ui/#" + section);
+      const tiles = page.locator("#view .tile");
+      await expect(tiles).toHaveCount(section === "more" ? 5 : 9);
+      const entries = page.locator(
+        "nav a, nav button, #view .tile, #view .row a, #view .row button",
+      );
+      expect(
+        await entries.evaluateAll((nodes) =>
+          nodes.every((node) =>
+            node.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d")?.startsWith("M"),
+          ),
+        ),
+      ).toBe(true);
+      await expect(page.locator("nav > a:visible")).toHaveCount(width === 320 ? 4 : 8);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    }
+  }
+});
+test("portal jobs retry only result reads while the device reconnects", async ({ page }) => {
+  let writes = 0,
+    reads = 0;
+  await page.route("**/api/v1/portal/check", (r) => {
+    writes++;
+    return r.fulfill({ status: 202, json: { job: "abc" } });
+  });
+  await page.route("**/api/v1/portal/result?job=abc", (r) => {
+    if (++reads === 1) return r.abort();
+    return r.fulfill({ json: { version: "1.2.3" } });
+  });
+  await page.goto("/ui/#portal");
+  await page.getByText("Check connection").click();
+  await expect(page.locator("#notice")).toContainText("1.2.3", { timeout: 10000 });
+  expect(writes).toBe(1);
+  expect(reads).toBe(2);
+});
+
+test("denied portal uploads stop the batch and explain how to fix access", async ({ page }) => {
+  let writes = 0;
+  await page.route("**/api/v1/tracks/upload", (route) => {
+    writes++;
+    return route.fulfill({ status: 503, json: { error: "HTTP 401" } });
+  });
+  await page.goto("/ui/");
+  await page.getByText(/Upload all tracks/).click();
+  await expect(page.getByText(/Upload stopped.*API key.*401/)).toBeVisible();
+  await expect(page.getByText(/Upload all tracks/)).toBeEnabled();
+  expect(writes).toBe(1);
 });

@@ -5,9 +5,10 @@ module.exports = defineConfig({
   reporter: "line",
   webServer: {
     command: "python3 dev/server.py --port 8183 --strict --delay 10",
-    url: "http://127.0.0.1:8183/ui/",
+    ignoreHTTPSErrors: true,
+    url: "https://127.0.0.1:8183/ui/",
   },
-  use: { baseURL: "http://127.0.0.1:8183" },
+  use: { ignoreHTTPSErrors: true, baseURL: "https://127.0.0.1:8183" },
   projects: ["chromium", "firefox", "webkit"].map((browserName) => ({
     name: browserName,
     use: { browserName },

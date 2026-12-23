@@ -2,10 +2,12 @@
 import argparse
 import gzip
 import json
+import subprocess
 import sys
+import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPSServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,9 +27,12 @@ lock = threading.Lock()
 ride = (HERE / "fixtures/ride.csv").read_bytes()
 files = {"/2026-01-%02dT12.00.00-demo.obsdata.csv" % i: ride for i in range(1, 150 if scenario == "large" else 4)}
 files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/old.obsdata.csv": ride})
-settings = dict(name="OBS Nord", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
+# Synthetic location near OpenBikeSensor e. V., Liststraße 43, 70180 Stuttgart.
+# Coordinates © OpenStreetMap contributors (ODbL).
+home = dict(lat=48.76298, lon=9.17140)
+settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
-                ssid="Demo", rssi=-46, zones=[dict(lat=48.75, lon=9.2, radius=500)], presets="[]")
+                ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
 versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
 
 
@@ -143,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
             return self.send(dict(Receiver="M8", Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
-                                  Satellites=8, lat=48.75, lon=9.2, log=" // Startup // Demo log"))
+                                  Satellites=8, **home, log=" // Startup // Demo log"))
         if key == "gps/capture":
             return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")
         if key == "update/status":
@@ -162,4 +167,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    with tempfile.TemporaryDirectory() as tmp:
+        key, cert = Path(tmp) / "key.pem", Path(tmp) / "cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext",
+                        "subjectAltName=IP:127.0.0.1,DNS:localhost", "-out", cert, "-keyout", key], check=True)
+        with ThreadingHTTPSServer(("127.0.0.1", args.port), Handler, certfile=cert, keyfile=key) as server:
+            print(f"Preview at https://127.0.0.1:{args.port}/ui/ with a temporary local certificate", flush=True)
+            server.serve_forever()

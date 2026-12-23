@@ -179,10 +179,11 @@ async function runFiles(action, files, signal, refresh) {
       const line = stack(i + 1 + "/" + files.length + " · " + file.name);
       results.append(line);
       try {
-        const r = await api(action === "upload" ? "tracks/upload" : "files/action", {
-          path: file.path,
-          action,
-        });
+        const data = { path: file.path, action };
+        const r =
+          action === "upload"
+            ? await portalRequest("tracks/upload", data)
+            : await api("files/action", data);
         line.append(t(r.moved === false ? "moveFailed" : "success"));
         if (r.moved !== false) movedTrack(file, action);
         if (r.location) {
@@ -190,6 +191,10 @@ async function runFiles(action, files, signal, refresh) {
           if (a) line.append(a);
         }
       } catch (e) {
+        if (action === "upload" && ["HTTP 401", "HTTP 403"].includes(e.message)) {
+          line.append(t("portalDenied") + " (" + e.message + ")");
+          break;
+        }
         line.append(t(e.message));
         if (e.message === "unknown") {
           counts.clear();
