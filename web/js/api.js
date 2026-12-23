@@ -1,0 +1,123 @@
+// The queue owns the connection until the entire body has been consumed.
+let queue = Promise.resolve(),
+  pending = 0;
+const reads = new Map();
+function serial(run) {
+  pending++;
+  const result = queue.then(run).finally(() => pending--);
+  queue = result.catch(() => {});
+  return result;
+}
+function request(path, body = null, format = "auto", signal = current.signal) {
+  const key = path + "|" + format;
+  if (!body && reads.get(key)?.signal === signal) return reads.get(key).result;
+  const result = serial(async () => {
+    for (let attempt = 0; ; attempt++) {
+      if (!body) signal.throwIfAborted();
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      // Cancel queued reads immediately. Drain in-flight API responses before
+      // releasing the socket, even when navigation made the result obsolete.
+      if (path.startsWith("/sd?")) signal.addEventListener("abort", abort, { once: true });
+      const timeout = setTimeout(abort, body ? 180000 : path.startsWith("/sd?") ? 240000 : 20000);
+      try {
+        const options = {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+          redirect: "error",
+        };
+        if (body) {
+          options.method = "POST";
+          if (Object.keys(body).length) options.body = new URLSearchParams(body);
+        }
+        const response = await fetch(path, options);
+        const json = response.headers.get("content-type")?.includes("application/json");
+        if (!response.ok) {
+          const error = json
+            ? (await response.json()).error
+            : (await response.text()).slice(0, 120);
+          throw Error(error || "HTTP " + response.status);
+        }
+        const result = await (format === "blob"
+          ? response.blob()
+          : json
+            ? response.json()
+            : response.text());
+        if (!body) signal.throwIfAborted();
+        return result;
+      } catch (e) {
+        if (signal.aborted && !body) throw new DOMException("", "AbortError");
+        if (body && (e instanceof TypeError || controller.signal.aborted)) throw Error("unknown");
+        if (body || attempt || !(e instanceof TypeError))
+          throw controller.signal.aborted ? Error("timeout") : e;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", abort);
+      }
+    }
+  });
+  if (!body) {
+    reads.set(key, { signal, result });
+    result
+      .finally(() => {
+        if (reads.get(key)?.result === result) reads.delete(key);
+      })
+      .catch(() => {});
+  }
+  return result;
+}
+const api = (path, body) => request("/api/v1/" + path, body);
+function upload(path, file, progress) {
+  return serial(
+    () =>
+      new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest(),
+          data = new FormData();
+        data.append("upload", file);
+        xhr.open("POST", path);
+        xhr.timeout = 240000;
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) progress.value = e.loaded / e.total;
+        };
+        xhr.onload = () =>
+          xhr.status >= 200 && xhr.status < 300
+            ? resolve()
+            : reject(Error(xhr.responseText.slice(0, 120)));
+        xhr.onerror = xhr.ontimeout = () => reject(Error("unknown"));
+        xhr.send(data);
+      }),
+  );
+}
+function analyzer(kind, data) {
+  const frame = el("iframe", { title: t(kind), allowFullscreen: true });
+  const signal = current.signal;
+  return serial(
+    () =>
+      new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const timer = setTimeout(() => {
+          frame.remove();
+          reject(Error("timeout"));
+        }, 30000);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        signal.addEventListener("abort", done, { once: true });
+        frame.onload = () => {
+          clearTimeout(timer);
+          try {
+            const child = frame.contentWindow;
+            if (kind === "track") child.OBSAnalyzer.loadText(data.text, data.name);
+            else child.loadObsCapture(data);
+            resolve();
+          } catch {
+            reject(Error("incomplete"));
+          }
+        };
+        frame.src = analyzers[kind];
+        view.append(frame);
+      }),
+  );
+}

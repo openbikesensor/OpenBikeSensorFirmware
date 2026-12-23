@@ -1,0 +1,405 @@
+const sections = [
+  "portal",
+  "wifi",
+  "bike",
+  "privacy",
+  "bluetooth",
+  "display",
+  "backup",
+  "security",
+];
+function settingsForm(section, ...items) {
+  const form = el("form", {}, ...items);
+  const save = el("button", { type: "submit", className: "primary" }, t("save"));
+  form.append(
+    row(
+      save,
+      button("cancel", () => navigate(true)),
+    ),
+  );
+  form.oninput = () => {
+    dirty = true;
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      if (form.prepare) form.prepare(data);
+      await api("settings/" + section, data);
+      dirty = false;
+      await navigate(true);
+      notice(t("saved"));
+    } catch (error) {
+      report(error);
+    } finally {
+      save.disabled = false;
+    }
+  };
+  return form;
+}
+function indexed(section, index, existing, ...items) {
+  const f = settingsForm(
+    section,
+    el("input", { type: "hidden", name: "index", value: index }),
+    ...items,
+  );
+  if (existing)
+    f.lastChild.append(
+      button(
+        "remove",
+        async () => {
+          if (!confirm(t("remove") + "?")) return;
+          await api("settings/" + section, { index, remove: "on" });
+          await navigate(true);
+        },
+        "danger",
+      ),
+    );
+  return f;
+}
+function numeric(key, value, min = 0, max = 500, step = 1) {
+  return field(key, value, "number", { min, max, step, required: true });
+}
+function bikeSettings(s) {
+  const presets = Array.isArray(s.presets) ? s.presets : [];
+  const names = el("select", { ariaLabel: t("presets") });
+  function refresh() {
+    names.replaceChildren(
+      new Option(t("presets"), ""),
+      ...presets.map((p, i) => new Option(p.name, i)),
+    );
+  }
+  refresh();
+  const f = settingsForm(
+    "bike",
+    field("name", s.name, "text", { required: true, maxLength: 31 }),
+    names,
+    hint("offsetHelp"),
+    el("div", { style: "text-align:center;font-size:1.6rem" }, "↤ ━━━┳━━━ ↦"),
+    row(numeric("left", s.left), numeric("right", s.right)),
+    row(
+      button("addPreset", () => {
+        if (!f.reportValidity()) return;
+        const name = prompt(t("name"))?.trim();
+        if (!name) return;
+        presets.push({ name, left: +f.elements.left.value, right: +f.elements.right.value });
+        refresh();
+        names.value = presets.length - 1;
+        dirty = true;
+      }),
+      button("removePreset", () => {
+        if (names.value === "") return;
+        presets.splice(+names.value, 1);
+        refresh();
+        dirty = true;
+      }),
+    ),
+    check("swap", s.display & 32),
+    numeric("seconds", s.seconds, 1, 120),
+  );
+  names.onchange = () => {
+    const preset = presets[names.value];
+    if (!preset) return;
+    f.elements.left.value = preset.left;
+    f.elements.right.value = preset.right;
+    dirty = true;
+  };
+  f.prepare = (data) => {
+    data.presets = JSON.stringify(presets);
+  };
+  return f;
+}
+function displaySettings(s) {
+  const preview = el("div", { id: "oled" });
+  const flags = {
+    simple: 16,
+    invert: 64,
+    flip: 128,
+    showLeft: 4,
+    showRight: 8,
+    satellites: 1,
+    speed: 2,
+    stats: 256,
+    raw: 512,
+  };
+  const f = settingsForm(
+    "display",
+    preview,
+    hint("simulated"),
+    ...Object.entries(flags).map(([k, v]) => check(k, s.display & v)),
+  );
+  const on = (k) => f.elements[k].checked;
+  function draw() {
+    preview.style.transform = on("flip") ? "rotate(180deg)" : "";
+    preview.style.filter = on("invert") ? "invert(1)" : "";
+    preview.textContent = on("simple")
+      ? "   128 cm"
+      : [
+          [on("satellites") ? "GPS 12" : "", on("speed") ? "21 km/h" : ""].join("   "),
+          [on("showLeft") ? "← 128" : "", on("showRight") ? "91 →" : ""].join("    "),
+          on("stats") ? "✓  4 / 17" : "",
+          on("raw") ? "157 | 12 | 122" : "",
+        ].join("\n");
+  }
+  f.onchange = draw;
+  draw();
+  f.prepare = (data) => {
+    data.bits = Object.keys(flags).reduce((bits, k) => bits | (on(k) ? flags[k] : 0), 0);
+  };
+  return f;
+}
+function zoneMap(f) {
+  const canvas = el("canvas", { width: 512, height: 384 });
+  const ctx = canvas.getContext("2d");
+  const coords = f.elements;
+  // Start with a world view if neither the user nor the receiver supplied a center.
+  let zoom = coords.lat.value && coords.lon.value ? 15 : 1,
+    center;
+  function draw() {
+    const lat = +coords.lat.value,
+      lon = +coords.lon.value;
+    if (Math.abs(lat) > 85 || Math.abs(lon) > 180 || !coords.radius.checkValidity())
+      throw Error("invalid");
+    const scale = 256 * 2 ** zoom;
+    const rad = (lat * Math.PI) / 180;
+    const x = ((lon + 180) / 360) * scale - 256,
+      y = ((1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2) * scale - 192;
+    center = { x, y, scale };
+    const frame = center;
+    ctx.clearRect(0, 0, 512, 384);
+    for (let i = Math.floor(x / 256); i * 256 < x + 512; i++)
+      for (let j = Math.floor(y / 256); j * 256 < y + 384; j++) {
+        const img = new Image();
+        img.referrerPolicy = "strict-origin";
+        img.onload = () => {
+          if (frame !== center) return;
+          ctx.drawImage(img, i * 256 - x, j * 256 - y);
+          if (!coords.lat.value || !coords.lon.value) return;
+          ctx.beginPath();
+          ctx.arc(
+            256,
+            192,
+            (+coords.radius.value * scale) / (40075017 * Math.cos(rad)),
+            0,
+            2 * Math.PI,
+          );
+          ctx.strokeStyle = "#0064bd";
+          ctx.lineWidth = 4;
+          ctx.stroke();
+        };
+        img.onerror = () => notice(t("tileError"));
+        img.src = "https://tile.openstreetmap.org/" + zoom + "/" + i + "/" + j + ".png";
+      }
+  }
+  canvas.onclick = (e) => {
+    const { x, y, scale } = center;
+    coords.lon.value = (((x + (e.offsetX * 512) / canvas.clientWidth) / scale) * 360 - 180).toFixed(
+      6,
+    );
+    coords.lat.value = (
+      (Math.atan(
+        Math.sinh(Math.PI * (1 - (2 * (y + (e.offsetY * 384) / canvas.clientHeight)) / scale)),
+      ) *
+        180) /
+      Math.PI
+    ).toFixed(6);
+    dirty = true;
+    draw();
+  };
+  const zoomBy = (n) => {
+    zoom = Math.min(19, Math.max(1, zoom + n));
+    draw();
+  };
+  draw();
+  return stack(
+    canvas,
+    row(
+      button("−", () => zoomBy(-1)),
+      button("+", () => zoomBy(1)),
+      button("refresh", draw),
+      external("© OpenStreetMap", "https://www.openstreetmap.org/copyright"),
+    ),
+  );
+}
+function privacySettings(s) {
+  const mode = el("select", { name: "mode" });
+  for (const [k, v] of [
+    ["private", 1],
+    ["noPosition", 2],
+    ["always", 4],
+  ])
+    mode.add(new Option(t(k), v, false, (s.privacy & 7) === v));
+  const f = settingsForm(
+    "privacy",
+    el("label", {}, t("mode"), mode),
+    check("override", s.privacy & 8),
+  );
+  f.prepare = (data) => {
+    data.bits = +data.mode | (data.override ? 8 : 0);
+  };
+  view.append(f);
+  [...s.zones, {}].forEach((z, i) => {
+    const area = indexed(
+      "zone",
+      i,
+      i < s.zones.length,
+      title(i === s.zones.length ? "addZone" : "zone"),
+      numeric("lat", z.lat, -90, 90, "any"),
+      numeric("lon", z.lon, -180, 180, "any"),
+      numeric("radius", z.radius ?? 500, 1, 100000),
+    );
+    area.insertBefore(
+      row(
+        button("current", async () => {
+          const g = await api("gps");
+          if (!g.Fix) throw Error("noFix");
+          area.elements.lat.value = g.lat;
+          area.elements.lon.value = g.lon;
+          dirty = true;
+        }),
+        button("tiles", (open) => {
+          if (confirm(t("tileWarning"))) {
+            area.append(zoneMap(area));
+            open.hidden = true;
+          }
+        }),
+      ),
+      area.lastChild,
+    );
+    view.append(area);
+  });
+}
+function fileUpload(key, path, accept, after) {
+  const fieldNode = field(key, "", "file", { accept }),
+    progress = el("progress", { max: 1, hidden: true });
+  return stack(
+    fieldNode,
+    button(key === "restore" ? "restore" : "install", async () => {
+      const file = fieldNode.lastChild.files[0];
+      if (!file || !confirm(t(key) + " · " + file.name + "?")) return;
+      progress.hidden = false;
+      await upload(path, file, progress);
+      await after();
+    }),
+    progress,
+  );
+}
+function backupSettings() {
+  const reset = el(
+    "form",
+    {},
+    title("reset"),
+    ...["config", "flashConfig", "flashCert", "flash", "sdcard"].map((k) => check(k)),
+  );
+  reset.append(
+    button(
+      "reset",
+      async () => {
+        const data = Object.fromEntries(new FormData(reset));
+        if (!Object.keys(data).length || !confirm(Object.keys(data).map(t).join("\n") + "?"))
+          return;
+        await request("/delete", data);
+        notice(t("restartNeeded"));
+      },
+      "danger",
+    ),
+  );
+  view.append(
+    card(
+      hint("secretBackup"),
+      link("download", "/settings/backup.json"),
+      fileUpload("restore", "/settings/restore", ".json", () => navigate(true)),
+    ),
+    reset,
+  );
+}
+async function settings(section, signal) {
+  if (section === "backup") return backupSettings();
+  const s = await api("settings");
+  if (signal.aborted) return;
+  switch (section) {
+    case "portal": {
+      const form = settingsForm(
+        "portal",
+        field("url", s.url, "url", { required: true }),
+        field("token", "", "password", { autocomplete: "new-password" }),
+        hint(s.tokenSet ? "keep" : "setup"),
+        check("clear"),
+      );
+      view.append(
+        form,
+        row(
+          button("check", async () => {
+            if (dirty) throw Error("saveFirst");
+            const result = await api("portal/check", {});
+            notice(t("reachable") + " " + result.version + " · " + t("notVerified"));
+          }),
+          external("openPortal", s.url),
+          external(
+            "portals",
+            "https://forum.openbikesensor.org/t/uebersicht-verfuegbarer-portale/688",
+          ),
+        ),
+      );
+      break;
+    }
+    case "wifi":
+      view.append(hint("wifiWarning"), hint(s.ssid ? s.ssid + " · " + s.rssi + " dBm" : "—"));
+      [...s.wifi, {}].forEach((w, i) =>
+        view.append(
+          indexed(
+            "wifi",
+            i,
+            i < s.wifi.length,
+            title(w.ssid || "addNetwork"),
+            field("ssid", w.ssid, "text", { maxLength: 32, required: true }),
+            field("password", "", "password", { autocomplete: "new-password" }),
+            hint("keep"),
+            check("clear"),
+            check("trusted", w.trusted),
+          ),
+        ),
+      );
+      break;
+    case "bike":
+      view.append(bikeSettings(s));
+      break;
+    case "display":
+      view.append(displaySettings(s));
+      break;
+    case "bluetooth":
+      view.append(settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")));
+      break;
+    case "privacy":
+      privacySettings(s);
+      break;
+    case "security":
+      view.append(
+        settingsForm(
+          section,
+          field("pin", "", "password", {
+            required: true,
+            pattern: "[0-9]{3,8}",
+            inputMode: "numeric",
+            autocomplete: "new-password",
+          }),
+        ),
+        card(
+          link("certificate", "/cert"),
+          hint("fingerprint"),
+          (await api("device")).Fingerprint,
+          button(
+            "renew",
+            async () => {
+              if (confirm(t("renewWarning"))) {
+                await request("/settings/security", { renewCert: "on" });
+                notice(t("restartNeeded"));
+              }
+            },
+            "danger",
+          ),
+        ),
+      );
+  }
+}

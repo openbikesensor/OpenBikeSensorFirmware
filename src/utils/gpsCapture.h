@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+#include <Arduino.h>
+#include <memory>
+
+// Both producer and consumer run under configServerMutex in server mode.
+class GpsCapture {
+  static constexpr size_t capacity = 8192;
+  std::unique_ptr<uint8_t[]> bytes;
+  uint32_t started = 0, lastRead = 0, head = 0, tail = 0, lost = 0;
+public:
+  bool start() {
+    stop();
+    if (ESP.getFreeHeap() < capacity + 24576) return false;
+    bytes.reset(new (std::nothrow) uint8_t[capacity]);
+    started = lastRead = millis();
+    head = tail = lost = 0;
+    return bool(bytes);
+  }
+  void stop() { bytes.reset(); }
+  bool active() {
+    if (bytes && (millis() - started >= 60000 || millis() - lastRead >= 8000 ||
+                  ESP.getFreeHeap() < 12000)) stop();
+    return bool(bytes);
+  }
+  void push(uint8_t value) {
+    if (!bytes) return;
+    if (head - tail == capacity) { ++tail; ++lost; }
+    bytes[head++ % capacity] = value;
+  }
+  void drain(Print &out) {
+    // Little-endian starting byte index and cumulative dropped bytes.
+    lastRead = millis();
+    out.write(reinterpret_cast<uint8_t *>(&tail), sizeof(tail));
+    out.write(reinterpret_cast<uint8_t *>(&lost), sizeof(lost));
+    while (tail < head) {
+      size_t n = std::min<size_t>(capacity - tail % capacity, head - tail);
+      if (out.write(bytes.get() + tail % capacity, n) != n) break;
+      tail += n;
+    }
+  }
+};
+extern GpsCapture gpsCapture;

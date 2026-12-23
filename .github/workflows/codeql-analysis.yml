@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [ 'cpp', 'actions' ]
+        language: [ 'cpp', 'actions', 'javascript-typescript' ]
         # https://docs.github.com/en/free-pro-team@latest/github/finding-security-vulnerabilities-and-errors-in-your-code/configuring-code-scanning#changing-the-languages-that-are-analyzed
 
     steps:
@@ -56,6 +56,7 @@ jobs:
 
     - name: Build firmware
       run: |
+        python3 tools/generate_http_assets.py src/utils/httpAssets.inc
         platformio ci --build-dir="./bin" --keep-build-dir --project-conf=platformio.ini ./src/
 
     - name: Perform CodeQL Analysis

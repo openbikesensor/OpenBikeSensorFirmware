@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+const $ = (selector) => document.querySelector(selector);
+const view = $("#view");
+const prefs = {
+  get(key) {
+    try {
+      return localStorage.getItem("obs." + key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem("obs." + key, value);
+    } catch {
+      /* private mode */
+    }
+  },
+};
+let lang =
+  prefs.get("language") === "de" || (!prefs.get("language") && navigator.language.startsWith("de"))
+    ? "de"
+    : "en";
+const t = (key) => locales[lang][key] ?? locales.en[key] ?? key;
+function el(tag, props = {}, ...items) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...items.filter((i) => i != null));
+  return node;
+}
+const stack = (...items) => el("div", { className: "stack" }, ...items);
+const row = (...items) => el("div", { className: "row" }, ...items);
+const card = (...items) => el("section", {}, ...items);
+const title = (key) => el("h2", {}, t(key));
+const hint = (key) => el("small", {}, t(key));
+const link = (key, href, className = "button") => el("a", { href, className }, t(key));
+function external(key, url) {
+  if (!/^https:\/\//i.test(url)) return null;
+  return Object.assign(link(key, url), { target: "_blank", rel: "noopener noreferrer" });
+}
+function notice(text = "", error = false) {
+  const n = $("#notice");
+  n.textContent = text;
+  n.className = error ? "error" : "";
+  if (error) n.scrollIntoView({ block: "nearest" });
+}
+function report(e) {
+  if (e.name !== "AbortError") notice(t(e.message) || t("network"), true);
+}
+function button(key, handler, className = "") {
+  return el(
+    "button",
+    {
+      type: "button",
+      className,
+      async onclick() {
+        this.disabled = true;
+        try {
+          await handler(this);
+        } catch (e) {
+          report(e);
+        } finally {
+          this.disabled = false;
+        }
+      },
+    },
+    t(key),
+  );
+}
+function field(key, value = "", type = "text", props = {}) {
+  const input = el("input", { name: key, type, ...props });
+  if (type === "checkbox") input.checked = !!value;
+  else input.value = value ?? "";
+  return el(
+    "label",
+    {},
+    type === "checkbox" ? input : t(key),
+    type === "checkbox" ? t(key) : input,
+  );
+}
+const check = (key, value) => field(key, value, "checkbox");
+function details(key, ...items) {
+  return el("details", {}, el("summary", {}, t(key)), stack(...items));
+}
+function facts(obj) {
+  const dl = el("dl");
+  for (const [k, v] of Object.entries(obj))
+    dl.append(
+      el("dt", {}, t(k)),
+      el("dd", {}, typeof v === "boolean" ? t(v ? "yes" : "no") : String(v ?? "—")),
+    );
+  return dl;
+}
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}

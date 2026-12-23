@@ -65,7 +65,7 @@ size_t StringStream::readBytes(char *buffer, size_t length) {
   } else {
     count = length;
   }
-  strncpy(buffer, string.c_str(), count);
+  memcpy(buffer, string.c_str() + pos, count);
   pos += count;
   return count;
 }

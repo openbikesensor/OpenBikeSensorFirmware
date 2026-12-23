@@ -8,6 +8,10 @@ using namespace obshttp;
 int main() {
   const Asset *page = findAsset("/ui-demo/?a=1", strlen("/ui-demo/"));
   assert(page && page->size > 2 && !memcmp(page->data, "\x1f\x8b", 2));
+  const Asset *preview = findAsset("/ui/", 4);
+  assert(preview && preview->size > 2 && !memcmp(preview->data, "\x1f\x8b", 2));
+  assert(!strcmp(preview->cacheControl, "private, no-cache"));
+  assert(!findAsset("/ui/extra", 9));
   assert(!findAsset("/ui-demo", strlen("/ui-demo")));
   assert(!findAsset("/ui-demo/extra", strlen("/ui-demo/extra")));
 

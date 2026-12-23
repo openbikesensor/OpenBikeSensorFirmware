@@ -79,11 +79,8 @@ MultipartDataStream::MultipartDataStream(String name, String fileName, File *con
 }
 
 
-MultipartStream::MultipartStream(HTTPClient *client) {
-  this->httpClient = client;
+MultipartStream::MultipartStream() {
   boundary = "----" + String(esp_random(), 16) + String(esp_random(), 16);
-  httpClient->addHeader("Content-Type",
-    "multipart/form-data; boundary=" + boundary);
 }
 
 MultipartStream::~MultipartStream() {

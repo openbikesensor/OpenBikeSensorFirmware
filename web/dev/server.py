@@ -1,0 +1,150 @@
+"""Loopback-only UI fixture server. Never reads device data or contacts a portal."""
+import argparse
+import gzip
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "tools"))
+from generate_http_assets import assets
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int, default=8080)
+parser.add_argument("--delay", type=int, default=0, help="milliseconds per API call")
+parser.add_argument("--strict", action="store_true")
+parser.add_argument("--scenario", choices=["normal", "fresh", "no-sd", "no-fix", "no-gps", "large",
+                                           "portal-error", "no-flash", "interrupted", "auth"], default="normal")
+args = parser.parse_args()
+scenario = args.scenario
+lock = threading.Lock()
+ride = (HERE / "fixtures/ride.csv").read_bytes()
+files = {"/2026-01-%02dT12.00.00-demo.obsdata.csv" % i: ride for i in range(1, 150 if scenario == "large" else 4)}
+files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/old.obsdata.csv": ride})
+settings = dict(name="OBS Nord", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
+                seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
+                ssid="Demo", rssi=-46, zones=[dict(lat=48.75, lon=9.2, radius=500)], presets="[]")
+versions = dict(firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, value, status=200, mime="application/json"):
+        data = value if isinstance(value, bytes) else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The browser left the view.
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path.startswith("/ui"):
+            asset = assets().get(url.path)
+            if asset:
+                return self.send(gzip.decompress(asset[0]), mime=asset[2])
+        acquired = lock.acquire(blocking=not args.strict)
+        if not acquired:
+            return self.send({"error": "parallel request"}, 409)
+        try:
+            time.sleep(args.delay / 1000)
+            values = parse_qs(url.query, keep_blank_values=True)
+            if self.command == "POST":
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if "urlencoded" in self.headers.get("Content-Type", ""):
+                    values = parse_qs(body.decode(), keep_blank_values=True)
+            self.route(url.path.removeprefix("/api/v1/"), {k: v[0] for k, v in values.items()})
+        finally:
+            lock.release()
+
+    do_POST = do_GET
+
+    def route(self, key, data):
+        path = data.get("path", "/")
+        if scenario == "auth":
+            return self.send({"error": "PIN"}, 401)
+        if key == "status":
+            return self.send(dict(name=settings["name"], hardware="Classic", portal=settings["tokenSet"],
+                                  firmware=versions["firmware"], online=True))
+        if key == "settings":
+            return self.send(settings)
+        if key.startswith("settings/"):
+            section = key.split("/")[1]
+            if section in ("zone", "wifi"):
+                items = settings["zones" if section == "zone" else "wifi"]
+                i = int(data["index"])
+                if data.get("remove"):
+                    items.pop(i)
+                else:
+                    item = (dict(ssid=data["ssid"], trusted="trusted" in data) if section == "wifi" else
+                            {k: float(data[k]) for k in ("lat", "lon", "radius")})
+                    items[i:i+1] = [item]
+            elif section == "bike":
+                settings.update({k: data[k] for k in ("name", "left", "right", "seconds")})
+                settings["presets"] = json.loads(data["presets"])
+                settings["display"] = settings["display"] & ~32 | (32 if "swap" in data else 0)
+            elif section in ("privacy", "display"):
+                settings[section] = int(data["bits"])
+            elif section == "bluetooth":
+                settings[section] = "bluetooth" in data
+            elif section == "portal":
+                settings.update(url=data["url"], tokenSet="clear" not in data and bool(data.get("token") or settings["tokenSet"]))
+        if key in ("tracks", "files"):
+            if scenario == "no-sd":
+                return self.send({"error": "storage"}, 503)
+            rows = [dict(name=p.split("/")[-1], size=len(b), dir=False) for p, b in files.items()
+                    if p.rsplit("/", 1)[0] == path.rstrip("/") and (key == "files" or p.endswith(".csv"))]
+            if key == "files" and path == "/":
+                rows.extend(dict(name=d, size=0, dir=True) for d in ("uploaded", "trash"))
+            i = int(data.get("offset", 0))
+            return self.send(dict(files=rows[i:i+64], more=len(rows) > i+64))
+        if key == "/sd":
+            return self.send(files[path], mime="text/csv")
+        if key in ("tracks/upload", "files/action"):
+            if key == "tracks/upload" and scenario == "portal-error":
+                return self.send({"error": "network"}, 503)
+            action = data["action"]
+            if path not in files:
+                return self.send({"error": "missing"}, 404)
+            target = {"trash": "/trash/", "restore": "/", "upload": "/uploaded/"}.get(action, "") + path.split("/")[-1]
+            if target != path and target in files:
+                return self.send({"error": "collision"}, 409)
+            content = files.pop(path)
+            if action != "delete":
+                files[target] = content
+            return self.send(dict(location="https://example.org/tracks/1" if action == "upload" else ""))
+        if key == "portal/check":
+            if scenario == "portal-error":
+                return self.send({"error": "dns"}, 503)
+            return self.send(dict(version="0.9.0"))
+        if key == "device":
+            return self.send({"Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
+                              "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
+        if key == "gps":
+            return self.send(dict(Receiver="M8", Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
+                                  Satellites=8, lat=48.75, lon=9.2, log="Demo log"))
+        if key == "gps/capture":
+            return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")
+        if key == "update/status":
+            return self.send(versions)
+        if key in ("/updateFlashUrl", "/updateSdUrl"):
+            if scenario == "interrupted":
+                versions["result"] = "Update failed. network"
+            else:
+                versions["flash" if key == "/updateFlashUrl" else "firmware"] = data["downloadUrl"].split("/")[-2]
+        if key == "/settings/backup.json":
+            return self.send(settings)
+        if self.command == "POST":
+            return self.send(dict(ok=True))
+        self.send({"error": "missing"}, 404)
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

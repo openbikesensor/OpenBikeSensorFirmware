@@ -25,6 +25,24 @@
 
 
 #include <functional>
+#include <esp_ota_ops.h>
+#include <esp_app_format.h>
+
+// Writing the helper must never select it for boot. Only a verified staged
+// firmware update is allowed to switch partitions.
+class FlashAppWriter {
+public:
+  FlashAppWriter() = default;
+  FlashAppWriter(const FlashAppWriter &) = delete;
+  ~FlashAppWriter() { if (handle) esp_ota_abort(handle); }
+  bool write(const uint8_t *data, size_t count);
+  bool finish();
+  size_t written() const { return received; }
+private:
+  esp_ota_handle_t handle = 0;
+  size_t received = 0;
+  uint8_t header[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
+};
 
 class Firmware {
   public:

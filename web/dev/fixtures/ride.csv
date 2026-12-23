@@ -1,0 +1,5 @@
+OffsetLeft=32&OffsetRight=30&Factor=58&MaxEcho=20000
+Date;Time;Millis;Comment;Latitude;Longitude;Altitude;Course;Speed;HDOP;Satellites;BatteryLevel;Left;Right;Confirmed;Marked;Invalid;InsidePrivacyArea;Measurements;Tms1;Lus1;Rus1
+2026-01-01;12:00:00;1000;;48.7500;9.2;250;0;16;1;10;4;159;100;0;0;0;0;1;0;11078;7540
+2026-01-01;12:00:01;2000;;48.75004;9.2;250;0;16;1;10;4;82;100;1;0;0;0;1;0;6612;7540
+2026-01-01;12:00:02;3000;;48.75008;9.2;250;0;16;1;10;4;173;100;0;0;0;0;1;0;11890;7540

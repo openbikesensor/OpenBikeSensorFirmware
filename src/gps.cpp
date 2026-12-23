@@ -22,6 +22,7 @@
  */
 
 #include "gps.h"
+#include "utils/gpsCapture.h"
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"
 #include <cstring>
@@ -461,7 +462,7 @@ void Gps::configureLegacyNavigation() {
   }
 }
 
-void Gps::softResetGps() {
+bool Gps::softResetGps() {
   log_i("Soft-RESET GPS!");
   handle();
   const uint8_t UBX_CFG_RST[] = {0x00, 0x00, 0x02, 0x00}; // HOT START
@@ -470,11 +471,11 @@ void Gps::softResetGps() {
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForRestart(2000);
-  log_i("Soft-RESET GPS! Done");
+  firstFixMs = 0;
+  return waitForRestart(2000);
 }
 
-void Gps::coldStartGps() {
+bool Gps::coldStartGps() {
   log_i("Cold-Start GPS!");
   handle();
   const uint8_t UBX_CFG_RST[] = {0xFF, 0xFF, 0x00, 0x00}; 
@@ -483,8 +484,8 @@ void Gps::coldStartGps() {
   // Newer firmware (like M10 and likely also M8) will not ack this
   // message so we do not wait for the ACK
   sendUbx(UBX_MSG::CFG_RST, UBX_CFG_RST, 4);
-  waitForRestart(3000);
-  log_i("Cold Start GPS! Done");
+  firstFixMs = 0;
+  return waitForRestart(3000);
 }
 
 /* Reset the module to its factory defaults (all variants): clear the saved
@@ -1029,7 +1030,10 @@ void Gps::handle(uint32_t milliSeconds) {
   }
 }
 
+GpsCapture gpsCapture;
+
 bool Gps::handle() {
+  const bool capture = gpsCapture.active();
   auto handleStart = millis();
   auto messageStarted = mMessageStarted;
   auto lastCallDelayMs = handleStart - messageStarted;
@@ -1058,6 +1062,7 @@ bool Gps::handle() {
     mSerial.write(data);
 #endif
   while ((data = mSerial.read()) >= 0) {
+    if (capture) gpsCapture.push(data);
     bytesProcessed++;
 
 #ifdef GPS_TRANSPARENT_UART
@@ -1682,6 +1687,7 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.navStatus.msss, mGpsBuffer.navStatus.ttff,
             mGpsBuffer.navStatus.gpsFix);
       mGpsUptime = mGpsBuffer.navStatus.msss;
+      firstFixMs = mGpsBuffer.navStatus.ttff;
       if (mGpsBuffer.navStatus.ttff != 0) {
         addStatisticsMessage("TimeToFix: " + String(mGpsBuffer.navStatus.ttff) + "ms");
       } else if (!mAidIniSent and is_neo6()) {

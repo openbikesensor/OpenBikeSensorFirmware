@@ -87,6 +87,7 @@ bool ObsConfig::loadConfig() {
 }
 
 bool ObsConfig::saveConfig() const {
+  if (jsonData.overflowed()) return false;
   log_d("Saving config to SPIFFS %s space %luk used space %luk",
         CONFIG_FILENAME.c_str(), SPIFFS.totalBytes() / 1024, SPIFFS.usedBytes() / 1024);
   SPIFFS.remove(CONFIG_OLD_FILENAME);
@@ -95,8 +96,10 @@ bool ObsConfig::saveConfig() const {
   File file = SPIFFS.open(CONFIG_FILENAME, FILE_WRITE);
   auto size = serializeJson(jsonData, file);
   file.close();
-  if (size == 0) {
-    log_i("Failed to write configuration 0 bytes written.");
+  if (!size || size != measureJson(jsonData)) {
+    log_e("Incomplete configuration write");
+    SPIFFS.remove(CONFIG_FILENAME);
+    SPIFFS.rename(CONFIG_OLD_FILENAME, CONFIG_FILENAME);
     result = false;
   } else {
     result = true;

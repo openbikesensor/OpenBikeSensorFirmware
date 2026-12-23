@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>OpenBikeSensor</title>
+  <link rel="icon" href="data:image/x-icon;base64,@favicon.ico@">
+  <style>@css@</style>
+  <script defer src="@script@"></script>
+</head>
+<body>
+  <header>
+    <a href="#tracks"><img src="data:image/svg+xml;base64,@logo.svg@" width="52" height="52" alt="OpenBikeSensor"></a>
+    <div><strong id="name">OpenBikeSensor</strong><small id="version"></small></div>
+    <a href="#update" id="badge" hidden>↑</a>
+    <button id="language" type="button">DE</button>
+  </header>
+  <div id="layout">
+    <nav></nav>
+    <main>
+      <h1 tabindex="-1">OpenBikeSensor</h1>
+      <div id="notice" role="status"></div>
+      <div id="view"></div>
+    </main>
+  </div>
+</body>
+</html>

@@ -115,7 +115,11 @@ class Gps {
     uint32_t getNumberOfAlpBytesSent() const;
     uint32_t getUnexpectedCharReceivedCount() const;
 
-    void coldStartGps();
+    bool softResetGps();
+    bool coldStartGps();
+    String receiverModel() const { return moduleIdentified() ? hw() : String("—"); }
+    String receiverVersion() const { return mSwVersionShort; }
+    uint32_t firstFixMs = 0;
 
     bool factoryReset();
 
@@ -773,7 +777,7 @@ class Gps {
      */
     void prepareGpsData(uint32_t tow, uint32_t messageStartedMillisTicks);
 
-    void softResetGps();
+
 
     void handleUbxNavSvInfo();
     void handleUbxCfgValget();

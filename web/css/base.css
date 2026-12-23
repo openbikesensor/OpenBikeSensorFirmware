@@ -1,0 +1,378 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f1f1f6;
+  --paper: #fff;
+  --text: #101820;
+  --hint: #495867;
+  --line: #ccd5de;
+  --blue: #005679;
+  --ice: #c1ebfb;
+  --danger: #ac2429;
+  font:
+    100%/1.5 "Open Sans",
+    system-ui,
+    sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111820;
+    --paper: #1d2833;
+    --text: #f7f9fc;
+    --hint: #bcccd9;
+    --line: #455260;
+    --blue: #94dbff;
+    --ice: #184860;
+    --danger: #ff9494;
+  }
+  header img {
+    filter: invert(1);
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+p {
+  margin: 0;
+}
+header,
+nav,
+.row,
+.actions,
+label:has([type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+header {
+  padding: 0.6rem 4vw;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+}
+header div,
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+header strong,
+small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+header img,
+canvas {
+  display: block;
+}
+small,
+.hint {
+  color: var(--hint);
+}
+a {
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
+nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: var(--paper);
+  z-index: 3;
+  gap: 0;
+  box-shadow: 0 0 8px #0002;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+nav a {
+  flex: 1;
+  min-height: 48px;
+  text-align: center;
+  padding: 0.85rem 0.1rem;
+  font-size: clamp(0.81rem, 3.8vw, 1rem);
+  text-decoration: none;
+  font-weight: 650;
+}
+nav [aria-current],
+.active,
+#badge {
+  background: var(--ice);
+  color: var(--blue);
+}
+#layout {
+  max-width: 96rem;
+  margin: auto;
+}
+main {
+  padding: 1.2rem clamp(0.75rem, 3vw, 3rem) calc(7rem + env(safe-area-inset-bottom));
+  min-width: 0;
+}
+h1 {
+  font-size: clamp(1.6rem, 4vw, 2.1rem);
+  margin-bottom: 1rem;
+  letter-spacing: -0.03em;
+}
+h2 {
+  font-size: 1.15rem;
+}
+h1:focus {
+  outline: 0;
+}
+:focus-visible {
+  outline: 3px solid #d87b00;
+  outline-offset: 3px;
+}
+#view,
+form,
+.stack,
+section {
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
+  min-width: 0;
+}
+section,
+form,
+details,
+.tile,
+#notice:not(:empty) {
+  padding: 1rem;
+  border-radius: 0.65rem;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#notice:not(:empty) {
+  background: var(--ice);
+  margin-bottom: 1rem;
+}
+#notice.error,
+.danger {
+  color: var(--danger);
+}
+button,
+.button,
+.tile,
+#badge,
+summary {
+  cursor: pointer;
+  min-height: 44px;
+  font: inherit;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+button,
+.button,
+#badge {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.55rem 0.85rem;
+  color: var(--blue);
+  background: var(--paper);
+}
+.primary {
+  background: #005679;
+  color: white;
+  border-color: #005679;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.tile {
+  justify-content: space-between;
+}
+.tile::after {
+  content: "›";
+  font-size: 1.4rem;
+}
+label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+input,
+select,
+textarea {
+  font: inherit;
+  background: var(--paper);
+  color: inherit;
+  border: 1px solid var(--hint);
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+  width: 100%;
+  min-height: 44px;
+  min-width: 0;
+}
+input[type="checkbox"] {
+  width: 1.3rem;
+  min-height: 1.3rem;
+  accent-color: #00618a;
+}
+label:has([type="checkbox"]) {
+  min-height: 44px;
+  cursor: pointer;
+}
+textarea {
+  height: 17rem;
+  font: 0.9rem monospace;
+}
+.file {
+  border-top: 1px solid var(--line);
+  padding: 0.45rem 0;
+}
+.file label {
+  flex: 1;
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
+}
+.file label div {
+  overflow-wrap: anywhere;
+}
+.file button {
+  font-size: 0.9rem;
+}
+.actions {
+  position: sticky;
+  bottom: calc(3.6rem + env(safe-area-inset-bottom));
+  background: var(--paper);
+  padding: 0.6rem;
+  border-radius: 0.6rem;
+  box-shadow: 0 -2px 6px #0001;
+}
+dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin: 0;
+}
+dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+dt {
+  color: var(--hint);
+}
+summary {
+  display: list-item;
+  padding: 0.6rem 0;
+}
+iframe {
+  width: 100%;
+  height: 80dvh;
+  border: 0;
+  background: var(--paper);
+}
+canvas {
+  max-width: 100%;
+  margin: auto;
+}
+#oled {
+  background: #020409;
+  color: #30baff;
+  font: bold 1.15rem/1.4 monospace;
+  width: 16rem;
+  max-width: 100%;
+  min-height: 8rem;
+  margin: auto;
+  padding: 0.6rem;
+  white-space: pre-wrap;
+}
+.grid,
+.split {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+  min-width: 0;
+}
+.grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+[hidden] {
+  display: none !important;
+}
+.desktop,
+.split > aside {
+  display: none;
+}
+@media (min-width: 900px) {
+  #layout {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+  }
+  nav {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    display: grid;
+    box-shadow: none;
+    padding: 0.75rem;
+    max-height: 100vh;
+    overflow: auto;
+  }
+  nav a {
+    text-align: left;
+    padding: 0.6rem;
+    border-radius: 0.4rem;
+  }
+  .desktop {
+    display: block;
+  }
+  .mobile {
+    display: none;
+  }
+  .actions {
+    bottom: 0.5rem;
+  }
+  main {
+    padding-bottom: 2rem;
+  }
+  form {
+    max-width: 48rem;
+  }
+}
+@media (min-width: 1200px) {
+  .split {
+    grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+  }
+  .split > aside {
+    display: block;
+    position: sticky;
+    top: 1rem;
+  }
+}
+nav svg {
+  width: 23px;
+  height: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+nav a:has(svg) {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+nav a[href="#more"] svg {
+  stroke-width: 4;
+}
+@media (max-width: 899px) {
+  nav a:has(svg) {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.1rem;
+    padding: 0.45rem 0.1rem;
+  }
+  .actions {
+    bottom: calc(4.2rem + env(safe-area-inset-bottom));
+  }
+}

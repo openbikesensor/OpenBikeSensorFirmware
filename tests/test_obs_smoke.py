@@ -31,8 +31,13 @@ class HttpsTests(unittest.TestCase):
 
         page = asset(b'<script src="/ui-demo/app.abc.js"></script>', "text/html", "no-cache")
         script = asset(b"demo", "text/javascript", "immutable")
+        preview = asset(b'<script src="/ui/app.abc.js"></script>', "text/html", "no-cache")
+        bundle = asset(b'["/ui/track.abc.html","/ui/gps.def.html"]', "text/javascript", "immutable")
+        analyzer = asset(b"<html></html>", "text/html", "immutable")
+        status = Mock(status=200, headers={"Cache-Control": "no-store"}, data=b'{"firmware":"v1"}')
         pool = Mock()
-        pool.request.side_effect = [Mock(status=401), *page, *script, Mock(status=406),
+        pool.request.side_effect = [Mock(status=401), *page, *script, Mock(status=401),
+                                    *preview, *bundle, *analyzer, *analyzer, Mock(status=401), status, Mock(status=406),
                                     Mock(status=405, headers={"Allow": "GET, HEAD"}),
                                     Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
                                     *(Mock(status=code) for code in (413, 400, 415, 413))]
@@ -42,6 +47,8 @@ class HttpsTests(unittest.TestCase):
         self.assertNotIn("authorization", calls[0].kwargs["headers"])
         self.assertEqual(calls[3].kwargs["headers"]["If-None-Match"], page[0].headers["ETag"])
         self.assertEqual(calls[4].args, ("GET", "/ui-demo/app.abc.js"))
+        self.assertEqual(calls[14].args, ("GET", "/ui/track.abc.html"))
+        self.assertEqual(calls[17].args, ("GET", "/ui/gps.def.html"))
         self.assertEqual(calls[-1].kwargs["headers"]["Content-Length"], "8193")
         self.assertEqual(calls[-1].kwargs["body"], b"x")
         page[1].data = b"unexpected"

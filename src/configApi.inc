@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Included once by configServer.cpp. The authenticated dispatcher owns the lock.
+namespace api {
+using C = ObsConfig;
+
+void reply(Response *res, const JsonDocument &doc) {
+  if (doc.overflowed()) { res->error(503); return; }
+  res->setHeader("Content-Type", "application/json");
+  serializeJson(doc, *res);
+}
+
+void fail(Response *res, const String &code, int status = 400) {
+  JsonDocument doc;
+  doc["error"] = code;
+  res->setStatusCode(status);
+  reply(res, doc);
+}
+
+void ok(Response *res) {
+  res->setHeader("Content-Type", "application/json");
+  res->print("{\"ok\":true}");
+}
+
+void status(Request *, Response *res) {
+  JsonDocument d;
+  d["name"] = theObsConfig->getProperty<String>(C::PROPERTY_OBS_NAME);
+  d["firmware"] = OBSVersion;
+  d["hardware"] = isObsPro() ? "Pro" : "Classic";
+  d["portal"] = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN).length() > 0;
+  d["online"] = WiFi.status() == WL_CONNECTED;
+  reply(res, d);
+}
+
+void update(Request *, Response *res) {
+  JsonDocument d;
+  d["flash"] = Firmware::getFlashAppVersion();
+  d["firmware"] = OBSVersion;
+  d["result"] = firmwareDownloadStatus;
+  reply(res, d);
+}
+
+void diagnostics(Request *, Response *res) {
+  JsonDocument d;
+  d["Flash App"] = Firmware::getFlashAppVersion();
+  d["ESP-IDF"] = esp_get_idf_version();
+  d["Uptime (s)"] = millis() / 1000;
+  if (voltageMeter) d["Battery (V)"] = voltageMeter->read();
+  d["Free heap"] = ESP.getFreeHeap();
+  d["Minimum heap"] = ESP.getMinFreeHeap();
+  d["Largest block"] = heap_caps_get_largest_free_block(internalHeap);
+  d["SD (MiB)"] = SD.totalBytes() >> 20;
+  d["SD used (MiB)"] = SD.usedBytes() >> 20;
+  d["Left (cm)"] = sensorManager->getRawMedianDistance(LEFT_SENSOR_ID);
+  d["Right (cm)"] = sensorManager->getRawMedianDistance(RIGHT_SENSOR_ID);
+  d["Left errors"] = sensorManager->getNoSignalReadings(LEFT_SENSOR_ID);
+  d["Right errors"] = sensorManager->getNoSignalReadings(RIGHT_SENSOR_ID);
+  d["Internal free"] = heap_caps_get_free_size(internalHeap);
+  d["Internal minimum"] = heap_caps_get_minimum_free_size(internalHeap);
+  d["Server stack minimum"] = uxTaskGetStackHighWaterMark(nullptr);
+  d["IP"] = getIp();
+  d["Fingerprint"] = activeFingerprint;
+  reply(res, d);
+}
+
+void receiver(Request *, Response *res) {
+  JsonDocument d;
+  auto fix = gps.getCurrentGpsRecord();
+  d["Receiver"] = gps.receiverModel();
+  d["Version"] = gps.receiverVersion();
+  d["Baud"] = gps.getBaudRate();
+  d["Alive"] = gps.moduleIsAlive();
+  d["Fix"] = fix.hasValidFix();
+  d["Satellites"] = gps.getValidSatellites();
+  d["HDOP"] = gps.getHdopAsString();
+  d["Uptime (ms)"] = gps.getUptime();
+  if (gps.firstFixMs) d["First fix (ms)"] = gps.firstFixMs;
+  d["Messages"] = gps.getValidMessageCount();
+  d["Checksum failures"] = gps.getMessagesWithFailedCrcCount();
+  d["Unexpected characters"] = gps.getUnexpectedCharReceivedCount();
+  d["Noise"] = gps.getLastNoiseLevel();
+  d["Antenna gain"] = gps.getLastAntennaGain();
+  d["Jamming"] = gps.getLastJamInd();
+  if (fix.hasValidFix()) {
+    d["lat"] = fix.getLatitude();
+    d["lon"] = fix.getLongitude();
+  }
+  d["log"] = gps.getMessages().substring(0, 1536);
+  reply(res, d);
+}
+
+void settings(Request *, Response *res) {
+  auto &c = *theObsConfig;
+  JsonDocument d;
+  d["name"] = c.getProperty<String>(C::PROPERTY_OBS_NAME);
+  d["url"] = c.getProperty<String>(C::PROPERTY_PORTAL_URL);
+  d["tokenSet"] = c.getProperty<String>(C::PROPERTY_PORTAL_TOKEN).length() > 0;
+  auto offsets = c.getIntegersProperty(C::PROPERTY_OFFSET);
+  if (offsets.size() >= 2) {
+    d["left"] = offsets[1];
+    d["right"] = offsets[0];
+  }
+  d["seconds"] = c.getProperty<int>(C::PROPERTY_CONFIRMATION_TIME_SECONDS);
+  d["presets"] = c.getProperty<JsonArrayConst>("bikePresets");
+  d["display"] = c.getProperty<uint>(C::PROPERTY_DISPLAY_CONFIG);
+  d["privacy"] = c.getProperty<uint>(C::PROPERTY_PRIVACY_CONFIG);
+  d["bluetooth"] = c.getProperty<bool>(C::PROPERTY_BLUETOOTH);
+  d["ssid"] = WiFi.SSID();
+  d["rssi"] = WiFi.RSSI();
+  auto networks = d["wifi"].to<JsonArray>();
+  for (int i = 0; i < c.getNumberOfWifiConfigs(); ++i) {
+    auto entry = networks.add<JsonObject>();
+    auto w = c.getWifiConfig(i);
+    entry["ssid"] = w.ssid;
+    entry["trusted"] = w.trusted;
+  }
+  auto zones = d["zones"].to<JsonArray>();
+  for (int i = 0; i < c.getNumberOfPrivacyAreas(0); ++i) {
+    auto entry = zones.add<JsonObject>();
+    auto z = c.getPrivacyArea(0, i);
+    entry["lat"] = z.latitude;
+    entry["lon"] = z.longitude;
+    entry["radius"] = z.radius;
+  }
+  reply(res, d);
+}
+
+bool number(const String &value, double low, double high, bool integer = true) {
+  if (integer && strspn(value.c_str(), "0123456789") != value.length()) return false;
+  char *end;
+  double n = strtod(value.c_str(), &end);
+  return value.length() && !*end && n >= low && n <= high && (!integer || trunc(n) == n);
+}
+
+bool clean(const String &s, size_t max) {
+  return s.length() <= max && s.indexOf('\r') < 0 && s.indexOf('\n') < 0;
+}
+
+bool edit(C &c, Request *req, const String &section) {
+  auto get = [&](const char *name) { return getParameter(req->fields, name); };
+  auto checked = [&](const char *name) { return get(name) == "on"; };
+  if (section == "portal") {
+    String url = get("url"), token = get("token");
+    while (url.endsWith("/")) url.remove(url.length() - 1);
+    if (!clean(url, 255) || !clean(token, 255) || !url.startsWith("https://") ||
+        url.length() <= 8 || url.indexOf('@') >= 0 || url.indexOf(' ') >= 0) return false;
+    if (token.isEmpty() && !checked("clear") && url != c.getProperty<String>(C::PROPERTY_PORTAL_URL)
+        && c.getProperty<String>(C::PROPERTY_PORTAL_TOKEN).length()) return false;
+    c.setProperty(0, C::PROPERTY_PORTAL_URL, url);
+    if (checked("clear") || token.length()) c.setProperty(0, C::PROPERTY_PORTAL_TOKEN, checked("clear") ? String() : token);
+  } else if (section == "wifi") {
+    int count = c.getNumberOfWifiConfigs();
+    if (!number(get("index"), 0, count)) return false;
+    int i = get("index").toInt();
+    if (checked("remove")) return i < count && c.removeWifiConfig(i);
+    WifiConfig w;
+    w.ssid = get("ssid");
+    w.password = get("password");
+    w.trusted = checked("trusted");
+    if (w.ssid.isEmpty() || !clean(w.ssid, 32) || !clean(w.password, 64)) return false;
+    if (i < count && w.password.isEmpty() && !checked("clear")) {
+      auto old = c.getWifiConfig(i);
+      if (old.ssid != w.ssid) return false;
+      w.password = old.password;
+    }
+    if (checked("clear")) w.password.clear();
+    return i == count ? c.addWifiConfig(w) : c.setWifiConfig(i, w);
+  } else if (section == "bike") {
+    String name = get("name"), presets = get("presets");
+    JsonDocument bikes;
+    if (!clean(name, 31) || name.isEmpty() || strpbrk(name.c_str(), "\"/\\") ||
+        !number(get("left"), 0, 500) || !number(get("right"), 0, 500) ||
+        !number(get("seconds"), 1, 120) || presets.length() > 2048 ||
+        deserializeJson(bikes, presets) || !bikes.is<JsonArray>()) return false;
+    for (JsonObjectConst bike : bikes.as<JsonArrayConst>()) {
+      if (!bike["name"].is<const char *>() || !number(bike["left"].as<String>(), 0, 500) ||
+          !number(bike["right"].as<String>(), 0, 500)) return false;
+    }
+    c.setProperty(0, C::PROPERTY_OBS_NAME, name);
+    c.setBikePresets(bikes.as<JsonArrayConst>());
+    c.setOffsets(0, {int(get("right").toInt()), int(get("left").toInt())});
+    c.setProperty(0, C::PROPERTY_CONFIRMATION_TIME_SECONDS, int(get("seconds").toInt()));
+    c.setBitMaskProperty(0, C::PROPERTY_DISPLAY_CONFIG, DisplaySwapSensors, checked("swap"));
+  } else if (section == "display" || section == "privacy") {
+    bool display = section == "display";
+    auto &key = display ? C::PROPERTY_DISPLAY_CONFIG : C::PROPERTY_PRIVACY_CONFIG;
+    uint mask = display ? (1023u ^ DisplaySwapSensors) : 15u;
+    if (!number(get("bits"), 0, 1023)) return false;
+    uint bits = get("bits").toInt();
+    if (!display && (bits % 8 != 1 && bits % 8 != 2 && bits % 8 != 4)) return false;
+    c.setProperty(0, key, int((c.getProperty<uint>(key) & ~mask) | (bits & mask)));
+  } else if (section == "zone") {
+    int count = c.getNumberOfPrivacyAreas(0);
+    if (!number(get("index"), 0, count)) return false;
+    int i = get("index").toInt();
+    if (checked("remove")) return i < count && c.removePrivacyArea(0, i);
+    if (!number(get("lat"), -90, 90, false) || !number(get("lon"), -180, 180, false) ||
+        !number(get("radius"), 1, 100000)) return false;
+    auto z = Gps::newPrivacyArea(get("lat").toDouble(), get("lon").toDouble(), get("radius").toInt());
+    return c.setPrivacyArea(0, i, z);
+  } else if (section == "bluetooth") {
+    c.setProperty(0, C::PROPERTY_BLUETOOTH, checked("bluetooth"));
+  } else if (section == "security") {
+    auto pin = get("pin");
+    if (pin.length() < 3 || pin.length() > 8 || strspn(pin.c_str(), "0123456789") != pin.length()) return false;
+    c.setProperty(0, C::PROPERTY_HTTP_PIN, pin);
+  } else return false;
+  return true;
+}
+
+void save(Request *req, Response *res, const char *section) {
+  auto &c = *theObsConfig;
+  String previous = c.asJsonString();
+  if (previous.isEmpty()) return fail(res, "memory", 503);
+  if (!edit(c, req, section)) return fail(res, "invalid");
+  if (!c.saveConfig()) {
+    c.parseJson(previous);
+    return fail(res, "storage", 500);
+  }
+  c.fill(config);
+  ok(res);
+}
+
+void portal(Request *, Response *res) {
+  ObsClient client;
+  String url = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_URL);
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  TimeUtils::setClockByNtpAndWait();
+  if (!client.open(url + "/api/info", String("OBS/") + OBSVersion, 10000) || !client.headers())
+    return fail(res, client.error, 503);
+  char body[512];
+  JsonDocument d;
+  int n = esp_http_client_read_response(client.handle, body, sizeof(body));
+  if (client.status != 200 || n <= 0 || deserializeJson(d, body, n) || !d["version"].is<const char *>())
+    return fail(res, "portalResponse", 409);
+  JsonDocument result;
+  result["version"] = d["version"];
+  reply(res, result);
+}
+
+bool pathValid(const String &path) {
+  if (!path.startsWith("/") || path.length() > 512 || path.indexOf('\\') >= 0 ||
+      path.indexOf("//") >= 0 || !clean(path, 512)) return false;
+  for (unsigned i = 1; i < path.length();) {
+    int end = path.indexOf('/', i);
+    String part = path.substring(i, end < 0 ? path.length() : unsigned(end));
+    if (part.endsWith(".") || part.endsWith(" ") || part.indexOf(':') >= 0) return false;
+    i += part.length() + 1;
+  }
+  return true;
+}
+
+void files(Request *req, Response *res, bool tracks) {
+  String path = req->query("path", "/");
+  String offset = req->query("offset", "0");
+  if (!pathValid(path) || !number(offset, 0, 1000000)) return fail(res, "invalid");
+  auto dir = SDFileSystem.open(path);
+  if (!dir || !dir.isDirectory()) {
+    if ((path == "/uploaded" || path == "/trash") && !ensureSdIsAvailable().length()) {
+      res->setHeader("Content-Type", "application/json");
+      res->print("{\"files\":[],\"more\":false}");
+      return;
+    }
+    return fail(res, "storage", 503);
+  }
+  int skip = offset.toInt(), count = 0;
+  res->setHeader("Content-Type", "application/json");
+  res->print("{\"files\":[");
+  while (auto file = dir.openNextFile()) {
+    String name = file.name();
+    if (tracks && (file.isDirectory() || !name.endsWith(CSVFileWriter::EXTENSION))) continue;
+    if (skip) { --skip; continue; }
+    if (count == 64) break;
+    JsonDocument entry;
+    entry["name"] = name;
+    entry["size"] = file.size();
+    entry["dir"] = file.isDirectory();
+    if (count++) res->print(',');
+    if (!serializeJson(entry, *res)) return;
+  }
+  res->print(count == 64 ? "],\"more\":true}" : "],\"more\":false}");
+}
+
+void fileAction(Request *req, Response *res, bool upload) {
+  String path = getParameter(req->fields, "path");
+  String action = getParameter(req->fields, "action");
+  if (!pathValid(path) || path.endsWith("/")) return fail(res, "invalid");
+  auto f = SDFileSystem.open(path);
+  if (!f || f.isDirectory()) return fail(res, "missing", 404);
+  f.close();
+  String name = path.substring(path.lastIndexOf('/') + 1);
+  bool trash = path.startsWith("/trash/");
+  if (upload) {
+    auto token = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN);
+    if (!path.endsWith(CSVFileWriter::EXTENSION) || trash || !token.length()) return fail(res, "invalid");
+    Uploader uploader(theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_URL), token);
+    if (!uploader.upload(path)) return fail(res, uploader.getLastStatusMessage(), 503);
+    JsonDocument d;
+    d["location"] = uploader.getLastLocation();
+    if (!path.startsWith("/uploaded/")) {
+      SDFileSystem.mkdir("/uploaded");
+      d["moved"] = moveToUploaded(path);
+    }
+    reply(res, d);
+    return;
+  }
+  if (action == "delete" && trash) {
+    if (!SDFileSystem.remove(path)) return fail(res, "storage", 409);
+  } else {
+    String target;
+    if (action == "trash" && !trash) {
+      SDFileSystem.mkdir("/trash");
+      target = "/trash/" + name;
+    } else if (action == "restore" && (trash || path.startsWith("/uploaded/"))) target = "/" + name;
+    else return fail(res, "invalid");
+    if (SDFileSystem.exists(target)) return fail(res, "collision", 409);
+    if (!SDFileSystem.rename(path, target)) return fail(res, "storage", 409);
+  }
+  ok(res);
+}
+} // namespace api

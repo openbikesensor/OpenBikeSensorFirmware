@@ -101,14 +101,13 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
 
 ### HTTPS routes and static assets
 
-The optional page at `/ui-demo/` uses the normal PIN and leaves the settings
+The SPA preview at `/ui/` and demo at `/ui-demo/` use the normal PIN and leave the settings
 page at `/` unchanged. The HTML revalidates on each visit. The script URL
 includes a content hash and allows a private cache to reuse it for a year.
-Both files are stored as gzip bytes in flash. Regenerate the checked-in
-`src/utils/httpAssets.inc` with `python3 tools/generate_http_assets.py` after
-editing the demo in that script.
+The PlatformIO build generates the embedded gzip files. Run
+`python3 tools/generate_http_assets.py` to check the size budget locally.
 
-Run with a PIN to check the authenticated demo and its linked script.
+Run with a PIN to check the preview, both analyzers, the demo and their scripts.
 
 ```sh
 python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-routes

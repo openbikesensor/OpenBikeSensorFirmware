@@ -482,6 +482,19 @@ def check_routes(pool, headers):
     script = re.search(rb'src="(/ui-demo/app\.[a-f0-9]+\.js)"', page)
     check(script, "Missing demo script URL")
     check(asset(script[1].decode(), "text/javascript", "immutable"), "Empty demo script")
+    request("GET", "/ui/", 401, auth=False)
+    preview = asset("/ui/", "text/html", "no-cache")
+    core = re.search(rb'src="(/ui/app\.[a-f0-9]+\.js)"', preview)
+    check(core, "Missing UI script")
+    bundle = asset(core[1].decode(), "text/javascript", "immutable")
+    for analyzer in (b"track", b"gps"):
+        url = re.search(rb'/ui/' + analyzer + rb'\.[a-f0-9]+\.html', bundle)
+        check(url and asset(url[0].decode(), "text/html", "immutable"),
+              f"Missing {analyzer.decode()} analyzer")
+    request("GET", "/api/v1/status", 401, auth=False)
+    status = request("GET", "/api/v1/status", 200)
+    check("no-store" in status.headers["Cache-Control"] and b'"firmware"' in status.data,
+          "Missing or cacheable API status")
     request("GET", demo, 406, extra={"Accept-Encoding": "identity"})
     rejected = request("POST", demo, 405)
     check({m.strip() for m in rejected.headers["Allow"].split(",")} == {"GET", "HEAD"}, "Wrong Allow")
@@ -496,7 +509,7 @@ def check_routes(pool, headers):
     request("POST", "/updateSdUrl", 400, extra=form, body=b"unused=%ZZ")
     request("POST", "/updateSdUrl", 415, extra={"Content-Type": "application/json"}, body=b"{}")
     request("POST", "/updateSdUrl", 413, extra={**form, "Content-Length": "8193"}, body=b"x")
-    print("HTTPS demo assets, cache validation and route errors OK")
+    print("HTTPS preview, analyzers, demo, cache validation and route errors OK")
 
 
 def check_response_framing(pool, headers):
@@ -782,7 +795,7 @@ def parse_args(argv):
     parser.add_argument("--button", action="store_true",
                         help="wait up to 60 s for a pass via BLE or USB and check confirmation if recording")
     parser.add_argument("--https-routes", action="store_true",
-                        help="verify the static demo, cache validation and route errors")
+                        help="verify the preview, analyzers, demo, cache validation and route errors")
     parser.add_argument("--https-reuse", action="store_true",
                         help="verify HTTPS reuse, authentication and recovery from stalled clients")
     parser.add_argument("--https-burst", type=int, choices=range(7), default=2,
