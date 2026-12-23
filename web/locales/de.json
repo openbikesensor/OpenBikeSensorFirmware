@@ -224,6 +224,7 @@
   "Checksum failures": "Prüfsummenfehler",
   "Noise": "Rauschen",
   "Antenna gain": "Antennenverstärkung",
+  "Receive buffer overflows": "Empfangspuffer-Überläufe",
   "Unexpected characters": "Unerwartete Zeichen",
   "First fix (ms)": "Erste Ortung (ms)",
   "Uptime (ms)": "Laufzeit (ms)",

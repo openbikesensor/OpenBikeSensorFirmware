@@ -54,7 +54,10 @@ def exercise(pool, headers, rounds, scan, idle_seconds=0):
     check(set(counts) == {"/uploaded", "/trash"} and
           all(type(n) is int and n >= 0 for n in counts.values()), "Invalid track counts")
     check(status["flash"] == update["flash"], "Inconsistent Flash App version")
-    check("log" in api("gps"), "Missing GPS messages")
+    gps = api("gps")
+    check("log" in gps, "Missing GPS messages")
+    overflows = gps.get("Receive buffer overflows")
+    check(type(overflows) is int and overflows >= 0, "Invalid GPS receive buffer overflow count")
 
     test = api("selftest")
     spi = test["variant"] == "OBS Pro v2.1"

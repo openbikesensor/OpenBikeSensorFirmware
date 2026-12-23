@@ -13,6 +13,7 @@ const gpsKeys = [
   "HDOP",
   "Messages",
   "Checksum failures",
+  "Receive buffer overflows",
   "Unexpected characters",
   "Noise",
   "Antenna gain",

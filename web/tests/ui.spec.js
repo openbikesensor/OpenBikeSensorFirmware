@@ -1368,3 +1368,20 @@ test("German power dialog supports Escape and protects unsaved settings", async 
   await expect(page.locator("#notice")).toHaveText("Bitte zuerst speichern.");
   await expect(page.locator('input[name="left"]')).toHaveValue("45");
 });
+test("GPS receive buffer overflows update live and appear in the diagnostic report", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("./#gps");
+  const count = page.locator("dt", { hasText: "Receive buffer overflows" }).locator("xpath=following-sibling::dd[1]");
+  await expect(count).toHaveText("0");
+  await page.route("**/api/v1/gps?log=0", (r) =>
+    r.fulfill({ json: { Alive: true, "Receive buffer overflows": 1234 } }),
+  );
+  await expect(count).toHaveText("1,234");
+  await page.locator("#language").click();
+  const german = page.locator("dt", { hasText: "Empfangspuffer-Überläufe" }).locator("xpath=following-sibling::dd[1]");
+  await expect(german).toHaveText("1.234");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.evaluate(() => (location.hash = "device"));
+  await expect(page.locator("#view textarea")).toHaveValue(/Receive buffer overflows: 1234/);
+  await expect(german).toHaveText("1.234");
+});

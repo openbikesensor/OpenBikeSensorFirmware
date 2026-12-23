@@ -146,6 +146,7 @@ Open **More → Self-test** after assembly or if a reading looks wrong.
 <img src="serial.png" width="275" alt="GPS serial with live analyzer, recording duration and file or USB analyzer">
 
 - **More → GPS** shows receiver activity, satellites and the current position. Try an open sky view first. Expand **Recent GPS messages** or tap **Request statistics** for additional receiver information.
+- **Receive buffer overflows** counts occasions when the device lost incoming GPS data because the UART buffer filled up. The count starts at zero when the OpenBikeSensor boots. If it keeps rising, include the **Device details** report when asking for help.
 - **Restart GPS** keeps saved navigation data. **Cold start** discards it and may lengthen the wait for a fix. **Factory reset GPS** erases receiver settings and requires switching the Classic off and on. Avoid repeated resets while waiting for reception.
 - **More → GPS serial** lets you inspect messages with **Live analyzer** or collect them with **Record data**. Keep the page visible. Tap **Stop** before switching apps if you want to download the result. Only the latest 16 MiB are retained. The full analyzer also supports files and USB in compatible browsers.
 

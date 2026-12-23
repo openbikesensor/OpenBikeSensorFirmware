@@ -224,6 +224,7 @@
   "Checksum failures": "Checksum failures",
   "Noise": "Noise",
   "Antenna gain": "Antenna gain",
+  "Receive buffer overflows": "Receive buffer overflows",
   "Unexpected characters": "Unexpected characters",
   "First fix (ms)": "First fix (ms)",
   "Uptime (ms)": "Uptime (ms)",

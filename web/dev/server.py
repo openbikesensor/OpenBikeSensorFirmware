@@ -194,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                               "Fingerprint": fingerprint, "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
             return self.send(dict(Receiver="M8", Baud=115200, Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
-                                  Satellites=8, **home, log=" // Startup // Demo log"))
+                                  Satellites=8, **{"Receive buffer overflows": 0}, **home, log=" // Startup // Demo log"))
         if key == "gps/capture":
             return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")
         if key == "update/status":

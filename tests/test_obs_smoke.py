@@ -79,7 +79,7 @@ class HttpsTests(unittest.TestCase):
             "status": {"hardware": "Pro", "flash": "v1"},
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
-            "gps": {"log": "sample"},
+            "gps": {"log": "sample", "Receive buffer overflows": 0},
             "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI"},
             "device?details=1": {"partitions": {"running": "app"},
                                  "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 65000, "firstTlsMinimum": 38000},
@@ -91,7 +91,7 @@ class HttpsTests(unittest.TestCase):
             "tracks/counts": {"/": 0, "/uploaded": 2, "/trash": 0},
             "files": {"files": [{"name": "folder.obsdata.csv", "size": 0, "dir": True},
                                 {"name": ".hidden.obsdata.csv", "size": 1, "dir": False}], "more": False},
-            "gps?log=0": {},
+            "gps?log=0": {"Receive buffer overflows": 3},
             "sensors": {"Left (cm)": 12, "Right (cm)": 34, "Left raw": 12, "Right raw": 34},
             "settings": {"wifi": []},
             "device": {"Internal free": 21000, "Internal minimum": 19000, "Largest block": 17000},
@@ -119,6 +119,9 @@ class HttpsTests(unittest.TestCase):
         with patch.dict(data["device"], {"Internal minimum": 1028}), patch("obs_smoke.report") as report:
             exercise(pool, {}, 1, False)
             report.assert_called_once_with("WARN", "Internal heap low-water mark since boot below 4 KiB (1028 bytes)")
+        with patch.dict(data["gps"], {"Receive buffer overflows": -1}):
+            with self.assertRaisesRegex(ValueError, "GPS receive buffer overflow"):
+                exercise(pool, {}, 1, False)
         data["selftest"]["i2cClock"] = 400
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)

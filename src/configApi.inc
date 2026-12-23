@@ -272,6 +272,7 @@ void receiver(Request *req, Response *res) {
   if (gps.firstFixMs) d["First fix (ms)"] = gps.firstFixMs;
   d["Messages"] = gps.getValidMessageCount();
   d["Checksum failures"] = gps.getMessagesWithFailedCrcCount();
+  d["Receive buffer overflows"] = gps.getRxOverflowCount();
   d["Unexpected characters"] = gps.getUnexpectedCharReceivedCount();
   d["Noise"] = gps.getLastNoiseLevel();
   d["Antenna gain"] = gps.getLastAntennaGain();
