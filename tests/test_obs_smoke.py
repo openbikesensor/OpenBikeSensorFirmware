@@ -13,13 +13,23 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
-from obs_ui_update import image_id, parse_args as update_args
+from obs_ui_update import flash_marker, image_id, parse_args as update_args
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    def test_flash_markers_exclude_unrelated_serial_data(self):
+        self.assertEqual(flash_marker(b"\x1b[32mI (90) flash: Running partition: flashApp\x1b[0m"),
+                         "Running partition: flashApp")
+        self.assertEqual(flash_marker(b"Reset reason 0x3. unrelated"), "Reset reason 0x3")
+        self.assertEqual(flash_marker(b"Flash from SD card done. extra"), "Flash from SD card done")
+        self.assertEqual(flash_marker(b"rst:0xc (SW_CPU_RESET),boot:0x13"), "rst:0xc")
+        self.assertIsNone(flash_marker(b"Running partition: other"))
+        self.assertIsNone(flash_marker(b"PIN: 1234"))
+
+
     @patch("sys.stderr", new_callable=io.StringIO)
     def test_github_update_requires_explicit_compatible_install(self, stderr):
         base = ["USB", "--expect", "OBS Classic", "--firmware", "preview.bin", "--github"]

@@ -148,6 +148,14 @@ The USB monitor requests server mode when the application boots. Do not disconne
 or reset during installation. If the browser times out, check the board and
 installed build before attempting another upload. This test never runs in CI.
 
+Expect one Flash App start and one firmware boot per main firmware install.
+The monitor timestamps known USB messages relative to the browser launch.
+If the Flash App starts again, keep the last SD or partition marker, the ROM
+reset code (rst) and the Flash App reset reason from each boot. These codes
+come from different interfaces. A matching build alone cannot prove a clean
+update, especially when reinstalling the same image. Avoid sharing raw USB
+logs since they may contain credentials.
+
 ### Native GitHub download check
 
 Run the two-install round trip on a bench OBS with internet access, a working

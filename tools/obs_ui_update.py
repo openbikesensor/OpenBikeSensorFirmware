@@ -16,6 +16,23 @@ import urllib3
 from obs_smoke import CertificateCheck, check, server
 
 
+def flash_marker(line):
+    """Report only known boot stages. USB can also contain credentials."""
+    match = re.search(rb"Running partition: (?:flashApp|app)\b|(?:Reset reason |rst:)0x[0-9a-fA-F]+"
+                      rb"|Loaded app from partition at offset 0x[0-9a-fA-F]+", line)
+    if match:
+        return match.group().decode("ascii")
+    for marker in (b"Initializing SD card", b"SD card mounted", b"File check valid",
+                   b"Will flash from SD card", b"Flash from SD card done",
+                   b"Partition swap done", b"New partition table created",
+                   b"Rollback to previously worked partition", b"sdmmc_card_init failed",
+                   b"ota data partition invalid", b"is not bootable", b"invalid magic byte",
+                   b"UPDATE FAILED", b"Checksum mismatch"):
+        if marker in line:
+            return marker.decode("ascii")
+    return None
+
+
 def image_id(path, flash):
     data = path.read_bytes()
     check(320 <= len(data) <= (0x40000 if flash else 0x380000), "Unexpected image size")
@@ -105,7 +122,8 @@ def main():
             with subprocess.Popen(["node", str(script)], stdin=subprocess.PIPE, text=True) as browser:
                 browser.stdin.write(json.dumps(params))
                 browser.stdin.close()
-                deadline = time.monotonic() + 600
+                started = time.monotonic()
+                deadline = started + 600
                 boots = flash_boots = 0
                 ready = False
                 try:
@@ -116,19 +134,16 @@ def main():
                             boots += 1
                             ready = False
                             port.write(b"I")  # Improv prefix requests server mode after installation.
-                            print("Application boot detected", flush=True)
+                            print(f"{time.monotonic() - started:.1f}s Application boot detected", flush=True)
                         if b"Native HTTPS ready" in line:
                             ready = True
                         if b"Firmware validated." in line:
                             print("Firmware validated", flush=True)
                         if b"OpenBikeSensorFlash version" in line:
                             flash_boots += 1
-                            print(f"Flash App start {flash_boots}", flush=True)
-                        if b"Reset reason 0x" in line:
-                            reason = line.split(b"Reset reason ")[-1].split(b".")[0]
-                            print("Flash App reset reason", reason.decode(errors="replace"))
-                        if b"UPDATE FAILED" in line or b"Checksum mismatch" in line:
-                            print("Flash App reported an installation error", flush=True)
+                            print(f"{time.monotonic() - started:.1f}s Flash App start {flash_boots}", flush=True)
+                        if marker := flash_marker(line):
+                            print(f"{time.monotonic() - started:.1f}s {marker}", flush=True)
                         check(not any(msg in line for msg in (b"Guru Meditation", b"Brownout detector", b"panic'ed")),
                               "Crash during update")
                     check(browser.returncode == 0, "UI update failed")
