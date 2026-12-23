@@ -67,6 +67,7 @@ def exercise(pool, headers, rounds, scan):
     check(api("tracks/counts") == {**counts, "/": visible}, "Track counts disagree with listing")
     print(f"Verified {visible} visible tracks across {offset // 64 + 1} pages")
 
+    free = []
     minimum = largest = None
     for i in range(rounds):
         # Exceed the idle timeout, then make four back-to-back reads.
@@ -78,11 +79,16 @@ def exercise(pool, headers, rounds, scan):
         check("wifi" in api("settings"), "Incomplete settings")
         d = api("device")
         check(("Left errors" in d) == (status["hardware"] == "Classic"), "Wrong sensor counters")
+        free.append(d["Internal free"])
         minimum = min(minimum, d["Internal minimum"]) if i else d["Internal minimum"]
         largest = min(largest, d["Largest block"]) if i else d["Largest block"]
         if not i or (i+1) % 10 == 0 or i+1 == rounds:
             print(f"Round {i+1}: internal free {d['Internal free']:,}, "
                   f"minimum {minimum:,}, worst contiguous block {largest:,} bytes", flush=True)
+    if rounds >= 20:
+        first, last = median(free[:10]), median(free[-10:])
+        print(f"Median free internal bytes over first and last 10 rounds: "
+              f"{first:,.0f} → {last:,.0f} ({last-first:+,.0f})")
     for path, samples in elapsed.items():
         if path.startswith("/api/"):
             print(f"{path}: median {median(samples):.3f}s, max {max(samples):.3f}s")

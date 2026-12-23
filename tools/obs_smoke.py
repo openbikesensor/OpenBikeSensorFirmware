@@ -501,6 +501,11 @@ def check_routes(pool, headers):
     request("GET", "/obs-smoke/missing", 404)
     dynamic = request("HEAD", "/about", 405)
     check(dynamic.headers["Allow"] == "GET", "Wrong method list on dynamic route")
+    # Older builds execute these actions on GET. Inspect methods without invoking them.
+    for path in ("/reboot", "/cold", "/upload", "/settings/wifi/delete", "/privacy_delete"):
+        allowed = request("HEAD", path, 405).headers["Allow"]
+        check({m.strip() for m in allowed.split(",")} == {"GET", "POST"},
+              f"Missing legacy confirmation route for {path}")
     # IDF dispatches a nonempty POST on its first body byte. Withhold the
     # remainder so waiting for the declared length would fail this check.
     request("POST", "/settings/restore", 413,

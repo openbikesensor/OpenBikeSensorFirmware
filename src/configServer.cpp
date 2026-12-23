@@ -643,6 +643,15 @@ struct Route {
 
 #include "configApi.inc"
 
+// Keep legacy bookmarks safe to open. Only a submitted form may change state.
+static void confirmAction(Response *res, const char *path, const String &question,
+                          const String &index = "");
+static bool confirmed(Request *req, Response *res) {
+  if (getParameter(req->fields, "confirm") == "yes") return true;
+  res->error(400);
+  return false;
+}
+
 static const Route routes[] = {
   {"/api/v1/status", HTTP_GET, api::status},
   {"/api/v1/update/status", HTTP_GET, api::update},
@@ -709,15 +718,26 @@ static const Route routes[] = {
   {"/api/v1/settings/security", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "security"); }, form},
   {"/", HTTP_GET, handleIndex},
   {"/about", HTTP_GET, handleAbout},
-  {"/reboot", HTTP_GET, handleReboot},
-  {"/cold", HTTP_GET, handleColdStartGPS},
+  {"/reboot", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/reboot", "Reboot the OBS?");
+  }},
+  {"/reboot", HTTP_POST, handleReboot, form},
+  {"/cold", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/cold", "Cold-start the GPS receiver?");
+  }},
+  {"/cold", HTTP_POST, handleColdStartGPS, form},
   {"/gps/factory", HTTP_POST, handleFactoryResetGPS, {Body::None, 0}},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
   {"/settings/restore", HTTP_POST, handleBackupRestore<false>, {Body::Multipart, 16384}},
   {"/settings/wifi", HTTP_GET, handleWifi},
   {"/settings/wifi/action", HTTP_POST, handleWifiSave, form},
-  {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
+  {"/settings/wifi/delete", HTTP_GET, [](Request *q, Response *r) {
+    const String index = q->query("erase", "");
+    if (!api::number(index, 0, theObsConfig->getNumberOfWifiConfigs() - 1)) return api::fail(r, "invalid");
+    confirmAction(r, "/settings/wifi/delete", "Delete WiFi network #" + String(index.toInt() + 1) + "?", index);
+  }},
+  {"/settings/wifi/delete", HTTP_POST, handleWifiDeleteAction, form},
   {"/settings/general", HTTP_GET, handleConfig},
   {"/settings/general/action", HTTP_POST, handleConfigSave, form},
   {"/updateFlash", HTTP_GET, handleFlashUpdate},
@@ -731,9 +751,17 @@ static const Route routes[] = {
   {"/delete", HTTP_POST, handleDeleteAction<false>, form},
   {"/privacy_action", HTTP_POST, handlePrivacyAction, form},
   {"/gps", HTTP_GET, handleGps},
-  {"/upload", HTTP_GET, handleUpload},
+  {"/upload", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/upload", "Upload all new tracks to the configured portal?");
+  }},
+  {"/upload", HTTP_POST, handleUpload, form},
   {"/settings/privacy", HTTP_GET, handlePrivacy},
-  {"/privacy_delete", HTTP_GET, handlePrivacyDeleteAction},
+  {"/privacy_delete", HTTP_GET, [](Request *q, Response *r) {
+    const String index = q->query("erase", "");
+    if (!api::number(index, 0, theObsConfig->getNumberOfPrivacyAreas(0) - 1)) return api::fail(r, "invalid");
+    confirmAction(r, "/privacy_delete", "Delete privacy zone #" + String(index.toInt() + 1) + "?", index);
+  }},
+  {"/privacy_delete", HTTP_POST, handlePrivacyDeleteAction, form},
   {"/sd", HTTP_GET, handleSd},
   {"/deleteFiles", HTTP_POST, handleDeleteFiles, form},
   {"/cert", HTTP_GET, handleDownloadCert},
@@ -1399,7 +1427,18 @@ static void handleAbout(Request *req, Response *res) {
   res->print(footer);
 }
 
-static void handleReboot(Request *, Response * res) {
+static void confirmAction(Response *res, const char *path, const String &question, const String &index) {
+  String content;
+  if (index.length()) content = "<input type=hidden name=erase value='" + index + "'>";
+  content += "<button class=btn type=submit name=confirm value=yes>Confirm</button>"
+             "<a class=btn href='/'>Cancel</a>";
+  String html = createPage(content);
+  replaceDefault(html, question, path);
+  sendHtml(res, html);
+}
+
+static void handleReboot(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   String html = createPage(rebootIndex);
   replaceDefault(html, "Reboot");
   sendHtml(res, html);
@@ -1408,7 +1447,8 @@ static void handleReboot(Request *, Response * res) {
   ESP.restart();
 }
 
-static void handleColdStartGPS(Request *, Response * res) {
+static void handleColdStartGPS(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   String html = createPage(gpsColdIndex);
   replaceDefault(html, "Navigation");
   sendHtml(res, html);
@@ -1506,8 +1546,10 @@ static void handleWifi(Request *, Response * res) {
 }
 
 static void handleWifiDeleteAction(Request *req, Response *res) {
-  String erase = getParameter(req, "erase");
-  if (erase != "" && theObsConfig->removeWifiConfig(atoi(erase.c_str()))) {
+  if (!confirmed(req, res)) return;
+  const String erase = getParameter(req->fields, "erase");
+  if (!api::number(erase, 0, theObsConfig->getNumberOfWifiConfigs() - 1)) return api::fail(res, "invalid");
+  if (theObsConfig->removeWifiConfig(erase.toInt())) {
     theObsConfig->saveConfig();
   }
   sendRedirect(res, "/settings/wifi");
@@ -1811,7 +1853,8 @@ static bool moveToUploaded(const String &fileName) {
   return false;
 }
 
-static void handleUpload(Request *, Response * res) {
+static void handleUpload(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   uploadTracks(res);
 }
 
@@ -1865,11 +1908,11 @@ static void handlePrivacy(Request *, Response *res) {
 }
 
 static void handlePrivacyDeleteAction(Request *req, Response *res) {
-  String erase = getParameter(req, "erase");
-  if (erase != "") {
-    theObsConfig->removePrivacyArea(0, atoi(erase.c_str()));
-    theObsConfig->saveConfig();
-  }
+  if (!confirmed(req, res)) return;
+  const String erase = getParameter(req->fields, "erase");
+  if (!api::number(erase, 0, theObsConfig->getNumberOfPrivacyAreas(0) - 1)) return api::fail(res, "invalid");
+  theObsConfig->removePrivacyArea(0, erase.toInt());
+  theObsConfig->saveConfig();
   sendRedirect(res, "/settings/privacy");
 }
 
@@ -2576,7 +2619,7 @@ bool authenticate(httpd_req_t *request, const Request &req, Response &res, bool 
 }
 
 esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, Response &res) {
-  // Never run an existing GET handler for HEAD. Some GETs change device state.
+  // Dynamic handlers can be expensive. Only static assets support HEAD.
   bool get = false;
   bool post = false;
   for (const Route &route : routes) {

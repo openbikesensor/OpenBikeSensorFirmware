@@ -102,6 +102,7 @@ class HttpsTests(unittest.TestCase):
                                     *preview, *bundle, *analyzer, *analyzer, Mock(status=401), status, Mock(status=406),
                                     Mock(status=405, headers={"Allow": "GET, HEAD"}),
                                     Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
+                                    *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
                                     *(Mock(status=code) for code in (413, 400, 415, 413))]
         auth = {"authorization": "test"}
         check_routes(pool, auth)
@@ -111,6 +112,8 @@ class HttpsTests(unittest.TestCase):
         self.assertEqual(calls[4].args, ("GET", "/ui-demo/app.abc.js"))
         self.assertEqual(calls[14].args, ("GET", "/ui/track.abc.html"))
         self.assertEqual(calls[17].args, ("GET", "/ui/gps.def.html"))
+        actions = {"/reboot", "/cold", "/upload", "/settings/wifi/delete", "/privacy_delete"}
+        self.assertEqual([c.args[0] for c in calls if c.args[1] in actions], ["HEAD"] * 5)
         self.assertEqual(calls[-1].kwargs["headers"]["Content-Length"], "8193")
         self.assertEqual(calls[-1].kwargs["body"], b"x")
         page[1].data = b"unexpected"

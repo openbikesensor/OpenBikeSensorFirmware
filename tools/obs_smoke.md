@@ -116,7 +116,9 @@ The test compares every gzip asset to the local package. Each round waits
 500 ms to force a new connection, then reads GPS, sensors, settings and device
 details sequentially. The first request includes the TLS handshake. Compare
 internal free bytes, the low-water mark and the largest available block over
-time. The test checks the root track count against all pages and times each page. Use the existing HTTPS reuse test
+time. At 20 rounds or more, compare the median free heap in the first
+and last ten rounds. Use `--rounds 100` for sustained testing.
+The test checks the root track count against all pages and times each page. Use the existing HTTPS reuse test
 for handshake counts and recovery. Run browser flows against synthetic data
 with `cd web && npm test`, including simulated update verification.
 
@@ -186,8 +188,13 @@ The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
 responses and private caching. It exercises missing credentials, unknown
 paths, disallowed methods, unsupported encodings and invalid forms.
 The form checks supply no update URL, settings or firmware. HEAD is
-supported on static assets only. An existing dynamic GET may change device
-state and is never invoked by HEAD.
+supported on static assets only. The test checks the Allow header for the
+five legacy actions without invoking them. On the new firmware, GET shows a
+confirmation page. To automate an action, POST URL-encoded `confirm=yes` to
+`/reboot`, `/cold` or `/upload`. For `/settings/wifi/delete` and `/privacy_delete`,
+also send `erase` as a zero-based index in the body. Prefer the SPA for uploads
+so the OBS can close its HTTPS listener during the portal transfer.
+Older builds may execute an action immediately on GET.
 
 Form routes accept up to 8192 URL-encoded bytes. The file limits are 16 KiB
 for settings, 256 KiB for the Flash App and 3584 KiB for OBS firmware. Each
