@@ -118,7 +118,8 @@ details sequentially. The first request includes the TLS handshake. Compare
 internal free bytes, the low-water mark and the largest available block over
 time. At 20 rounds or more, compare the median free heap in the first
 and last ten rounds. Use `--rounds 100` for sustained testing.
-The test checks the root track count against all pages and times each page. Use the existing HTTPS reuse test
+The test times all root directory and track pages. It checks names, sizes,
+folder flags, pagination and visible track counts. Use the existing HTTPS reuse test
 for handshake counts and recovery. Run browser flows against synthetic data
 with `cd web && npm test`, including simulated update verification.
 

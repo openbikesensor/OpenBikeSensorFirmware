@@ -368,37 +368,42 @@ void files(Request *req, Response *res, bool tracks) {
   String path = req->query("path", "/");
   String offset = req->query("offset", "0");
   if (!pathValid(path) || !number(offset, 0, 1000000)) return fail(res, "invalid");
-  auto dir = SDFileSystem.open(path);
-  if (!dir || !dir.isDirectory()) {
-    if ((path == "/uploaded" || path == "/trash") && !ensureSdIsAvailable().length()) {
+  // SD is the only FatFs volume (internal storage uses SPIFFS). Use the
+  // existing mount. f_readdir supplies size and type without opening each file.
+  if (SD.cardType() == CARD_NONE) return fail(res, "storage", 503);
+  FF_DIR dir;
+  FRESULT result = f_opendir(&dir, ("0:" + path).c_str());
+  if (result != FR_OK) {
+    if ((result == FR_NO_PATH || result == FR_NO_FILE) && (path == "/uploaded" || path == "/trash")) {
       res->setHeader("Content-Type", "application/json");
       res->print("{\"files\":[],\"more\":false}");
       return;
     }
     return fail(res, "storage", 503);
   }
+
   int skip = offset.toInt(), count = 0;
+  bool more = false;
+  FILINFO file;
   res->setHeader("Content-Type", "application/json");
   res->print("{\"files\":[");
-  while (skip > 0) {
-    bool directory = false;
-    const String name = dir.getNextFileName(&directory);
-    if (name.isEmpty()) break;
-    if (!tracks || (!directory && name.endsWith(CSVFileWriter::EXTENSION))) --skip;
-  }
-  bool more = false;
-  while (auto file = dir.openNextFile()) {
-    String name = file.name();
-    if (tracks && (file.isDirectory() || !name.endsWith(CSVFileWriter::EXTENSION))) continue;
+  while ((result = f_readdir(&dir, &file)) == FR_OK && file.fname[0]) {
+    const bool directory = file.fattrib & AM_DIR;
+    if (tracks && (directory || !String(file.fname).endsWith(CSVFileWriter::EXTENSION))) continue;
+    if (skip) { --skip; continue; }
     if (count == 64) { more = true; break; }
     JsonDocument entry;
-    entry["name"] = name;
-    entry["size"] = file.size();
-    entry["dir"] = file.isDirectory();
+    entry["name"] = file.fname;
+    entry["size"] = directory ? 0 : file.fsize;
+    entry["dir"] = directory;
+    if (entry.overflowed()) { result = FR_NOT_ENOUGH_CORE; break; }
     if (count++) res->print(',');
-    if (!serializeJson(entry, *res)) return;
+    if (!serializeJson(entry, *res)) break;
   }
-  res->print(more ? "],\"more\":true}" : "],\"more\":false}");
+  f_closedir(&dir);
+  // Headers may already be on the wire. Never cache a partial page as complete.
+  if (result != FR_OK) res->print("],\"error\":\"storage\",\"more\":false}");
+  else res->print(more ? "],\"more\":true}" : "],\"more\":false}");
 }
 
 void fileAction(Request *req, Response *res, bool upload) {

@@ -57,9 +57,10 @@ class HttpsTests(unittest.TestCase):
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample"},
-            "tracks": {"files": [{"name": ".hidden.obsdata.csv"}], "more": False},
+            "tracks": {"files": [{"name": ".hidden.obsdata.csv", "size": 1, "dir": False}], "more": False},
             "tracks/counts": {"/": 0, "/uploaded": 2, "/trash": 0},
-            "files": {"files": []},
+            "files": {"files": [{"name": "folder.obsdata.csv", "size": 0, "dir": True},
+                                {"name": ".hidden.obsdata.csv", "size": 1, "dir": False}], "more": False},
             "gps?log=0": {},
             "sensors": {"Left (cm)": 12, "Right (cm)": 34, "Left raw": 12, "Right raw": 34},
             "settings": {"wifi": []},
@@ -75,6 +76,10 @@ class HttpsTests(unittest.TestCase):
         exercise(pool, {}, 2, False)
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(pool.request.call_count, 15)
+        data["tracks"]["files"][0]["size"] = 2
+        with self.assertRaisesRegex(ValueError, "listings disagree"):
+            exercise(pool, {}, 1, False)
+        data["tracks"]["files"][0]["size"] = 1
         data["gps?log=0"]["log"] = "unexpected"
         with self.assertRaisesRegex(ValueError, "Unrequested GPS log"):
             exercise(pool, {}, 1, False)

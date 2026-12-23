@@ -705,3 +705,21 @@ test("denied portal uploads stop the batch and explain how to fix access", async
   await expect(page.getByText(/Upload all tracks/)).toBeEnabled();
   expect(writes).toBe(1);
 });
+
+test("incomplete SD pages cannot be cached or uploaded", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/v1/tracks?*", (route) => {
+    reads++;
+    const files = [{ name: "test.obsdata.csv", dir: false, size: 800 }];
+    if (reads === 1) return route.fulfill({ json: { files, more: true } });
+    if (reads === 2) return route.fulfill({ json: { files, more: false, error: "storage" } });
+    return route.fulfill({ json: { files, more: false } });
+  });
+  await page.goto("/ui/");
+  await expect(page.locator("#notice")).toContainText("Storage unavailable");
+  await expect(page.getByText(/Upload all tracks/)).toHaveCount(0);
+  await expect(page.locator(".file")).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText(/Upload all tracks/)).toBeVisible();
+  expect(reads).toBe(3);
+});

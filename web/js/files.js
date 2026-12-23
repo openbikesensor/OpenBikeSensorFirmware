@@ -274,6 +274,10 @@ async function fileBrowser(tracks, path, signal) {
         (tracks ? "tracks" : "files") + "?" + new URLSearchParams({ path: dir, offset }),
       );
       signal.throwIfAborted();
+      if (page.error) {
+        content.replaceChildren();
+        throw Error(page.error);
+      }
       for (const f of page.files)
         files.push({ ...f, path: (dir === "/" ? "" : dir) + "/" + f.name });
       if (!page.more) break;

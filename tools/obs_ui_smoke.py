@@ -48,24 +48,34 @@ def exercise(pool, headers, rounds, scan):
           all(type(n) is int and n >= 0 for n in counts.values()), "Invalid track counts")
     check(status["flash"] == update["flash"], "Inconsistent Flash App version")
     check("log" in api("gps"), "Missing GPS messages")
-    check(len(api("files?path=%2F&offset=0")["files"]) <= 64, "Unbounded directory page")
-    names = set()
-    offset = 0
-    while True:
-        page = api(f"tracks?path=%2F&offset={offset}")
-        entries = page["files"]
-        check(len(entries) <= 64, "Unbounded track page")
-        for entry in entries:
-            name = entry["name"]
-            check(name not in names and name.endswith(".obsdata.csv"), "Invalid or repeated track")
-            names.add(name)
-        if not page["more"]:
-            break
-        check(len(entries) == 64, "Incomplete track page")
-        offset += len(entries)
-    visible = sum(not name.startswith(".") for name in names)
+
+    def listing(endpoint):
+        start = time.monotonic()
+        entries = {}
+        while True:
+            page = api(f"{endpoint}?path=%2F&offset={len(entries)}")
+            check("error" not in page, "Incomplete SD read")
+            check(len(page["files"]) <= 64, "Unbounded directory page")
+            for entry in page["files"]:
+                name = entry["name"]
+                check(name and name not in entries, "Invalid or repeated directory entry")
+                check(type(entry["size"]) is int and entry["size"] >= 0 and type(entry["dir"]) is bool,
+                      "Invalid directory metadata")
+                check(not entry["dir"] or entry["size"] == 0, "Unexpected folder size")
+                entries[name] = (entry["size"], entry["dir"])
+            if not page["more"]:
+                break
+            check(len(page["files"]) == 64, "Incomplete directory page")
+        print(f"{endpoint}: {len(entries)} entries in {time.monotonic()-start:.3f}s")
+        return entries
+
+    files = listing("files")
+    tracks = listing("tracks")
+    check(tracks == {name: info for name, info in files.items()
+                     if not info[1] and name.endswith(".obsdata.csv")}, "Track and SD listings disagree")
+    visible = sum(not name.startswith(".") for name in tracks)
     check(api("tracks/counts") == {**counts, "/": visible}, "Track counts disagree with listing")
-    print(f"Verified {visible} visible tracks across {offset // 64 + 1} pages")
+    print(f"Verified {visible} visible tracks")
 
     free = []
     minimum = largest = None

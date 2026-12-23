@@ -40,6 +40,7 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
+#include <ff.h>
 #include <esp_arduino_version.h>
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
