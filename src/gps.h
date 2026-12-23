@@ -27,6 +27,7 @@
 #include <Arduino.h>
 #include <HardwareSerial.h>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include "utils/alpdata.h"
 #include "config.h" // PrivacyArea
@@ -656,7 +657,7 @@ class Gps {
     uint16_t mValidMessagesReceived = 0;
     uint16_t mMessagesWithFailedCrcReceived = 0;
     // Incremented from the UART event task.
-    volatile uint32_t mRxOverflowCount = 0;
+    std::atomic<uint32_t> mRxOverflowCount{0};
     uint32_t mUnexpectedCharReceivedCount = 0;
     uint8_t mNmeaChk;
     uint16_t mLastNoiseLevel;
