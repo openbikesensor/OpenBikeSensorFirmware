@@ -34,7 +34,13 @@ test("four requests, offline actions and responsive layouts", async ({ page }) =
     );
   }
   await checkAccessibility(page);
-  await page.getByText("Select all").click();
+  const select = page.getByRole("button", { name: "Select all", exact: true });
+  await page.locator(".file input").first().check();
+  await select.click();
+  await expect(page.locator(".file input:not(:checked)")).toHaveCount(0);
+  await page.getByRole("button", { name: "Deselect all" }).click();
+  await expect(page.locator(".file input:checked")).toHaveCount(0);
+  await select.click();
   const saved = page.waitForEvent("download");
   await page.getByText("Download").click();
   expect((await saved).suggestedFilename()).toMatch(/\.tar$/);
@@ -292,10 +298,14 @@ test("directory cache, optional estimates and refresh", async ({ page }) => {
 });
 test("scan selection, settings parent and live readings", async ({ page }) => {
   await page.goto("./#wifi");
+  const ssid = page.locator("input[name=ssid]").first();
+  await expectRequiredDot(ssid, true);
+  await expectRequiredDot(page.locator("input[name=password]").first(), false);
   await page.getByRole("button", { name: "Scan for networks" }).click();
   const names = page.getByRole("combobox");
   await expect(names).toBeVisible();
   await names.selectOption("Workshop");
+  await expectRequiredDot(ssid, false);
   const form = page.locator("form").first();
   await expect(form.locator("[name=ssid]")).toHaveValue("Workshop");
   await expect(form.locator("[name=trusted]")).not.toBeChecked();
@@ -1032,7 +1042,7 @@ test("expanded device data loads once and stays outside the support report", asy
   await open.click();
   await open.click();
   expect(reads).toBe(1);
-  expect(await page.locator("textarea").inputValue()).not.toMatch(/Workshop|A1B2C3D4E5F6|config.json|abcdef01/);
+  expect(await page.locator("textarea").inputValue()).not.toMatch(/Workshop|A1B2C3D4E5F6|config.json|0123456789abcdef/);
 });
 test("Bluetooth has one navigation parent per entry point", async ({ page }) => {
   for (const key of ["settings", "more"]) {
@@ -1157,4 +1167,43 @@ test("root and preview deep links load the same UI with private details on deman
     await page.goto(entry + "#track/%2Fride.obsdata.csv");
     await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
   }
+});
+
+async function expectRequiredDot(input, visible) {
+  const label = input.locator("../span");
+  await expect(label).toBeVisible();
+  await expect
+    .poll(() =>
+      label.evaluate((node) => getComputedStyle(node, "::after").display === "inline-block"),
+    )
+    .toBe(visible);
+}
+test("security matches the display and marks only empty required inputs", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("./#security");
+  const code = page.locator(".fingerprint");
+  await expect(code).toBeVisible();
+  expect(await code.innerText()).toBe(Array(4).fill("0123456789abcdef").join("\n"));
+  const lines = await code.evaluate(
+    (node) => node.offsetHeight / parseFloat(getComputedStyle(node).lineHeight),
+  );
+  expect(lines).toBe(4);
+  const pin = page.locator("input[name=pin]");
+  await expectRequiredDot(pin, true);
+  await pin.fill("1");
+  await expectRequiredDot(pin, false);
+  await pin.clear();
+  await expectRequiredDot(pin, true);
+});
+test("saved portal token only becomes mandatory on a destination change", async ({ page }) => {
+  await page.goto("./#portal");
+  const token = page.locator("input[name=token]");
+  const url = page.locator("input[name=url]");
+  await expectRequiredDot(token, false);
+  await url.fill((await url.inputValue()) + "/");
+  await expectRequiredDot(token, false);
+  await url.fill("https://another.example.org");
+  await expectRequiredDot(token, true);
+  await page.locator("input[name=clear]").check();
+  await expectRequiredDot(token, false);
 });

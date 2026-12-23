@@ -30,6 +30,7 @@ files.update({"/.hidden": b"", "/uploaded/ride.obsdata.csv": ride, "/trash/2026-
 # Synthetic location near OpenBikeSensor e. V., Liststraße 43, 70180 Stuttgart.
 # Coordinates © OpenStreetMap contributors (ODbL).
 home = dict(lat=48.76298, lon=9.17140)
+fingerprint = "0123456789abcdef" * 4
 settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
                 ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
@@ -163,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "DEVELOP": True, "Log default level": 3, "Core debug level": 4},
                                   "spiffsFiles": [{"name": "config.json", "size": 1536,
                                                    "modified": "2026-01-01 12:00:00"}],
-                                  "httpsCertificate": {"Certificate SHA-256": "abcdef01" * 8,
+                                  "httpsCertificate": {"Certificate SHA-256": fingerprint,
                                                        "Public key": "EC 256 bits",
                                                        "Valid from": "2026-01-01 00:00:00 UTC",
                                                        "Valid until": "2036-01-01 00:00:00 UTC",
@@ -173,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 115128,
                                            "firstTlsMinimum": 43344}})
             return self.send({**display, "Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
-                              "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
+                              "Fingerprint": fingerprint, "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
             return self.send(dict(Receiver="M8", Baud=115200, Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
                                   Satellites=8, **home, log=" // Startup // Demo log"))

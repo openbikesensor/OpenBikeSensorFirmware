@@ -31,6 +31,7 @@
   "analyze": "Analyze",
   "selection": "Selected files",
   "selectAll": "Select all",
+  "deselectAll": "Deselect all",
   "restoreRoot": "Restore to root",
   "empty": "No files here",
   "moveFailed": "Uploaded. Moving the file failed. Check before uploading again.",

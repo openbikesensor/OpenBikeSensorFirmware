@@ -8,6 +8,7 @@
   --blue: #005679;
   --ice: #c1ebfb;
   --danger: #ac2429;
+  --badge: #bd172b;
   font:
     100%/1.5 "Open Sans",
     system-ui,
@@ -201,6 +202,22 @@ label {
   display: grid;
   gap: 0.25rem;
   min-width: 0;
+}
+label > span:has(+ input:enabled:required:placeholder-shown)::after {
+  content: "";
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background: var(--badge);
+}
+.fingerprint {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 1rem;
+  user-select: all;
 }
 input,
 select,
@@ -489,7 +506,7 @@ dd {
   text-align: center;
   font: bold 11px/17px system-ui;
   border-radius: 1rem;
-  background: #bd172b;
+  background: var(--badge);
   color: #fff;
 }
 #badge:empty {

@@ -71,11 +71,15 @@ function button(key, handler, className = "") {
 function field(key, value = "", type = "text", props = {}) {
   const input = el("input", { name: key, type, ...props });
   if (type === "checkbox") input.checked = !!value;
-  else input.value = value ?? "";
+  else {
+    input.value = value ?? "";
+    // Let :placeholder-shown track empty fields, including programmatic changes.
+    if (type !== "file" && !input.placeholder) input.placeholder = " ";
+  }
   return el(
     "label",
     {},
-    type === "checkbox" ? input : t(key),
+    type === "checkbox" ? input : el("span", {}, t(key)),
     type === "checkbox" ? t(key) : input,
   );
 }

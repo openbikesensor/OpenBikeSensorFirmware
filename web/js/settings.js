@@ -53,6 +53,13 @@ function settingsForm(section, ...items) {
   };
   return form;
 }
+// A saved secret may only be reused for the original destination.
+function requireNewSecret(form, secret, changed) {
+  const fields = form.elements;
+  form.addEventListener("input", () => {
+    fields[secret].required = !fields.clear.checked && changed(fields);
+  });
+}
 function indexed(section, index, existing, ...items) {
   const f = settingsForm(
     section,
@@ -247,13 +254,16 @@ function mapSettings() {
     hint("tileHelp"),
     field("tileBase", prefs.get("tileBase") || "", "url", {
       placeholder: osm.base,
+      required: true,
     }),
     field("tileCredit", prefs.get("tileCredit") || "", "text", {
       maxLength: 100,
+      required: true,
     }),
   );
   const key = field("cycleKey", "", "password", {
     autocomplete: "off",
+    required: !cycleKey(),
     maxLength: 32,
   });
   const cycle = stack(
@@ -568,6 +578,8 @@ async function settings(section, signal) {
         hint(s.tokenSet ? "keepToken" : "setup"),
         s.tokenSet ? check("clear") : null,
       );
+      if (s.tokenSet)
+        requireNewSecret(form, "token", (f) => f.url.value.replace(/\/+$/, "") !== s.url);
       view.append(
         form,
         row(
@@ -595,7 +607,7 @@ async function settings(section, signal) {
     case "wifi": {
       const network = (w, i) => {
         const existing = i < s.wifi.length;
-        return indexed(
+        const form = indexed(
           "wifi",
           i,
           existing,
@@ -606,6 +618,8 @@ async function settings(section, signal) {
           existing ? check("clear") : null,
           check("trusted", w.trusted),
         );
+        if (existing) requireNewSecret(form, "password", (f) => f.ssid.value !== w.ssid);
+        return form;
       };
       const add = network({}, s.wifi.length);
       wifiScan(add, signal);
@@ -631,7 +645,9 @@ async function settings(section, signal) {
     case "privacy":
       privacySettings(s);
       break;
-    case "security":
+    case "security": {
+      const fingerprint = (await api("device")).Fingerprint;
+      if (signal.aborted) return;
       view.append(
         settingsForm(
           section,
@@ -645,7 +661,13 @@ async function settings(section, signal) {
         card(
           link("certificate", "/cert"),
           hint("fingerprint"),
-          (await api("device")).Fingerprint,
+          el(
+            "code",
+            { className: "fingerprint" },
+            /^[0-9a-f]{64}$/i.test(fingerprint)
+              ? fingerprint.match(/.{16}/g).join("\n")
+              : fingerprint || "—",
+          ),
           button(
             "renew",
             async () => {
@@ -658,6 +680,7 @@ async function settings(section, signal) {
           ),
         ),
       );
+    }
   }
 }
 

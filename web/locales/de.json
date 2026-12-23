@@ -31,6 +31,7 @@
   "analyze": "Analyse",
   "selection": "Ausgewählte Dateien",
   "selectAll": "Alle auswählen",
+  "deselectAll": "Alle abwählen",
   "restoreRoot": "Ins Hauptverzeichnis verschieben",
   "empty": "Keine Dateien vorhanden",
   "moveFailed": "Hochgeladen. Verschieben fehlgeschlagen. Vor erneutem Hochladen prüfen.",

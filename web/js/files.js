@@ -491,7 +491,13 @@ async function fileBrowser(tracks, path, signal) {
         side = el("aside"),
         choices = stack();
       list.className = "file-list";
-      const all = check("selectAll");
+      const all = button("selectAll", () => {
+        const select = selected.size !== regular.length;
+        selected.clear();
+        if (select) for (const file of regular) selected.add(file);
+        for (const input of list.querySelectorAll(".file input")) input.checked = select;
+        choose();
+      });
       const controls = row(
         button("refresh", async () => {
           clearFiles();
@@ -543,8 +549,7 @@ async function fileBrowser(tracks, path, signal) {
       function choose() {
         if (empty) empty.disabled = selected.size > 0;
         const items = [...selected];
-        all.firstChild.checked = !!items.length && items.length === regular.length;
-        all.firstChild.indeterminate = !!items.length && !all.firstChild.checked;
+        all.textContent = t(items.length === regular.length ? "deselectAll" : "selectAll");
         choices.replaceChildren();
         side.replaceChildren();
         if (!items.length && regular.length) {
@@ -570,12 +575,6 @@ async function fileBrowser(tracks, path, signal) {
           );
         }
       }
-      all.onchange = () => {
-        for (const f of regular)
-          if (all.firstChild.checked) selected.add(f);
-          else selected.delete(f);
-        render();
-      };
       if (regular.length) {
         const tools = row(all);
         if (tracks && path !== "/trash") {
