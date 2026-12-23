@@ -216,7 +216,8 @@ bool CSVFileWriter::append(DataSet &set) {
 // FIXME #ifdef DEVELOP
   if (time.tm_sec == 0) {
     csv += "DEV: GPSMessages: " + String(gps.getValidMessageCount())
-           + " GPS crc errors: " + String(gps.getMessagesWithFailedCrcCount());
+           + " GPS crc errors: " + String(gps.getMessagesWithFailedCrcCount())
+           + " rx overflows: " + String(gps.getRxOverflowCount());
   } else if (time.tm_sec == 1) {
     csv += "DEV: Mem: "
            + String(ESP.getFreeHeap() / 1024) + "k Buffer: "
