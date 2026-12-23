@@ -67,7 +67,7 @@ def assets():
     js = add("/ui/app.{hash}.js", bundle)
     page = (WEB / "index.html").read_text(encoding="utf8")
     page = page.replace("@script@", js).replace("@css@", (WEB / "css/base.css").read_text(encoding="utf8"))
-    for name in ("logo.svg", "favicon.ico"):
+    for name in ("logo.svg", "logo-short.svg", "favicon.ico"):
         page = page.replace("@" + name + "@", base64.b64encode((WEB / "assets" / name).read_bytes()).decode())
     add("/ui/", page)
     if sum(len(asset[0]) for asset in result.values()) > 700 * 1024:

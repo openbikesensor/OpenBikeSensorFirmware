@@ -4,12 +4,76 @@ let device = {},
   lastHash = "";
 const menus = { settings: sections, more: ["device", "sd", "gps", "bluetooth", "about"] };
 const nav = document.querySelector("nav");
+function rideAcross(signal) {
+  $("header").after($("#cyclist").content.cloneNode(true));
+  const lane = $("#ride"),
+    bike = lane.querySelector(".rider"),
+    pause = lane.querySelector(".pause");
+  const wheels = lane.querySelectorAll(".wheel"),
+    frame = lane.querySelector(".frame"),
+    leg = lane.querySelector(".leg");
+  let x = 0,
+    direction = 1,
+    angle = 0,
+    previous = 0,
+    animation;
+  let paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function turn() {
+    direction *= -1;
+    frame.style.transform = "scaleX(" + direction + ")";
+  }
+  function draw(now) {
+    const limit = Math.max(0, lane.clientWidth - bike.offsetWidth);
+    const step = previous && !paused ? Math.min(50, now - previous) * 0.095 : 0;
+    previous = now;
+    const next = Math.min(limit, Math.max(0, x + direction * step));
+    angle += (next - x) / 22;
+    x = next;
+    bike.style.transform = "translateX(" + x + "px)";
+    for (const wheel of wheels) wheel.style.transform = "rotate(" + angle + "rad)";
+    const crank = (angle * direction) / 2;
+    leg.setAttribute(
+      "d",
+      "M46 32 L" +
+        (65 + 4 * Math.cos(crank)) +
+        " 46 L" +
+        (58 + 8 * Math.cos(crank)) +
+        " " +
+        (65 + 8 * Math.sin(crank)),
+    );
+    if (limit && (direction > 0 ? x >= limit : x <= 0)) turn();
+    if (!paused) animation = requestAnimationFrame(draw);
+  }
+  function play() {
+    cancelAnimationFrame(animation);
+    pause.ariaLabel = pause.title = t(paused ? "resumeRide" : "pauseRide");
+    pause.textContent = paused ? "▶" : "Ⅱ";
+    previous = 0;
+    draw(performance.now());
+  }
+  bike.ariaLabel = bike.title = t("turnBike");
+  bike.onclick = turn;
+  pause.onclick = () => {
+    paused = !paused;
+    play();
+  };
+  signal.addEventListener(
+    "abort",
+    () => {
+      cancelAnimationFrame(animation);
+      lane.remove();
+    },
+    { once: true },
+  );
+  play();
+}
 function about() {
+  rideAcross(current.signal);
   view.append(
     card(
       title("project"),
       t("thanks"),
-      "OpenBikeSensor " + device.firmware,
+      hint("OpenBikeSensor " + device.firmware),
       row(
         external("Website", "https://www.openbikesensor.org/"),
         external("docs", "https://www.openbikesensor.org/docs/"),
@@ -45,6 +109,21 @@ function menu(key) {
       ),
     );
 }
+function parentLink(page, arg, source) {
+  const back = $(".parent-link");
+  back.hidden = true;
+  let key = sections.includes(page) ? "settings" : menus.more.includes(page) ? "more" : null;
+  let dir = "/";
+  if (page === "track" || (page === "sd" && arg && arg !== "%2F")) {
+    const path = decodeURIComponent(arg || "/");
+    key = page === "sd" || source === "sd" ? "sd" : "tracks";
+    dir = path.slice(0, path.lastIndexOf("/")) || "/";
+  }
+  if (!key) return;
+  back.href = "#" + key + (dir === "/" ? "" : "/" + encodeURIComponent(dir));
+  back.ariaLabel = back.title = t(key) + (dir === "/" ? "" : " · " + dir);
+  back.hidden = false;
+}
 async function navigate(force = false) {
   if (dirty && !force && !confirm(t("discard"))) {
     history.replaceState(null, "", lastHash || "#tracks");
@@ -55,7 +134,7 @@ async function navigate(force = false) {
   current.abort();
   current = new AbortController();
   const signal = current.signal;
-  const [key, arg] = lastHash.slice(1).split("/");
+  const [key, arg, source] = lastHash.slice(1).split("/");
   const page = key || "tracks";
   document.documentElement.lang = lang;
   $("#language").textContent = lang === "en" ? "DE" : "EN";
@@ -83,7 +162,18 @@ async function navigate(force = false) {
       const path = document.createElementNS(svg.namespaceURI, "path");
       path.setAttribute("d", paths[k]);
       svg.append(path);
-      a.prepend(svg);
+      const icon = el("span", { className: "nav-icon" }, svg);
+      if (k === "update" || k === "tracks") {
+        icon.append(
+          el("span", {
+            id: k === "update" ? "badge" : "track-count",
+            className: "counter",
+            hidden: true,
+            role: "img",
+          }),
+        );
+      }
+      a.prepend(icon);
     }
     nav.append(a);
   }
@@ -94,8 +184,11 @@ async function navigate(force = false) {
   $("h1").focus();
   window.scrollTo(0, 0);
   view.replaceChildren();
+  updateBadge();
+  showTrackCount();
   notice(t("loading"));
   try {
+    parentLink(page, arg, source);
     if (!device.firmware || force) {
       const data = await api("status");
       if (signal.aborted) return;

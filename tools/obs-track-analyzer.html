@@ -22,6 +22,10 @@ Run About > Self-tests after changes. See embedded requirements for scope.
 <style>
 .embedded .nav [data-view]:not([data-view="overview"],[data-view="events"],[data-view="measure"]) {display:none}
 .embedded .wrap {padding:0}
+.embedded .selection {position:static}
+.embedded summary {cursor:pointer;padding:8px;font-weight:600}
+.embedded #nav {margin:4px 0}
+.embedded #trackName {display:none}
 .embedded #status {display:block;overflow-wrap:anywhere}
 
 :root {
@@ -1636,7 +1640,15 @@ function mapPanel(p, local = false) {
     } else {
         ctrl.append(button(tr('Fit', 'Einpassen'), () => { camera.mapZoom = 1; camera.mapPan = [0, 0]; scheduleDraw(); }));
     }
-    ctrl.append(button(tr('OSM tiles', 'OSM-Kacheln'), () => toggleTiles(), state.tiles ? 'active' : ''));
+    ctrl.append(button(tr('OSM tiles', 'OSM-Kacheln'), toggleTiles, state.tiles ? 'active' : ''));
+    ctrl.append(check(tr('Auto-load tiles for future tracks', 'Kacheln für weitere Tracks automatisch laden'), state.autoTiles, enabled => {
+        if (enabled && !state.tiles) {
+            toggleTiles();
+            if (!state.tiles) { render(); return; }
+        }
+        rememberTiles(enabled);
+        render();
+    }));
     if (!local) {
         add(ctrl, button(tr('Import roads', 'Straßen importieren'), () => $('osmFile').click()), button(tr('Fetch roads', 'Straßen abrufen'), fetchRoads),
             button(tr('Export roads','Straßen exportieren'), exportRoads), button(tr('Clear road cache','Straßencache leeren'), clearRoadCache));
@@ -1919,16 +1931,38 @@ function mapPanel(p, local = false) {
     update();
 }
 function gradient(x) { let stops = [[13, 8, 135], [126, 3, 168], [204, 71, 120], [248, 149, 64], [240, 249, 33]], v = Math.max(0, Math.min(1, F(x) ? x : 0)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(v)), f = v - i; return 'rgb(' + stops[i].map((n, j) => Math.round(n + (stops[i + 1][j] - n) * f)).join(',') + ')'; }
-function toggleTiles() { if (state.tiles) {
-    state.tiles = false;
-    tileCache.clear();
+function rememberTiles(enabled) {
+    state.autoTiles = enabled;
+    if (document.body.classList.contains('embedded')) {
+        parent.prefsForMaps(enabled);
+    } else savePref();
+}
+function toggleTiles() {
+    if (state.tiles) {
+        state.tiles = false;
+        rememberTiles(false);
+        tileCache.clear();
+        render();
+        return;
+    }
+    if (!/^https?:$/.test(location.protocol)) {
+        alert(tr('Public OSM tiles need an HTTP(S) page with a valid referrer. Serve this HTML locally or use offline map / import roads.', 'Öffentliche OSM-Kacheln benötigen eine HTTP(S)-Seite mit gültigem Referer. HTML lokal per HTTP bereitstellen oder Offline-Karte / Straßenimport verwenden.'));
+        return;
+    }
+    if (document.body.classList.contains('embedded')) {
+        if (!parent.allowTiles()) return;
+    } else if (!state.tileConsent) {
+        if (!confirm(tr('Map tiles reveal the displayed geographic area and your IP to OpenStreetMap. Enable online tiles?', 'Kartenkacheln übermitteln den dargestellten geografischen Ausschnitt und deine IP an OpenStreetMap. Online-Kacheln aktivieren?'))) return;
+        state.tileConsent = true;
+        savePref();
+    }
+    if (state.detailMap) { followDetailMap(); state.detailMap.center = null; }
+    state.tiles = true;
+    state.hide = $('privacy').checked = true;
+    computeDistance();
+    seriesCache.clear();
     render();
-    return;
-} if (!/^https?:$/.test(location.protocol)) {
-    alert(tr('Public OSM tiles need an HTTP(S) page with a valid referrer. Serve this HTML locally or use offline map / import roads.', 'Öffentliche OSM-Kacheln benötigen eine HTTP(S)-Seite mit gültigem Referer. HTML lokal per HTTP bereitstellen oder Offline-Karte / Straßenimport verwenden.'));
-    return;
-} if (!state.tileConsent && !confirm(tr('Map tiles reveal the displayed geographic area and your IP to OpenStreetMap. Enable online tiles?', 'Kartenkacheln übermitteln den dargestellten geografischen Ausschnitt und deine IP an OpenStreetMap. Online-Kacheln aktivieren?')))
-    return; state.tileConsent = true; savePref(); if (state.detailMap) { followDetailMap(); state.detailMap.center = null; } state.tiles = true; state.hide = true; $('privacy').checked=true; computeDistance(); seriesCache.clear(); render(); }
+}
 function drawTiles(ctx,w,h,frame) {
     const world=2*Math.PI*R, z=Math.max(0,Math.min(19,Math.round(Math.log2(world*frame.scale/256)))), n=2**z, span=world/n;
     const {left,right,top,bottom}=frame.extent(w,h);
@@ -2646,7 +2680,7 @@ function eventInspector(p){let d=state.data,s=d.samples,focus=state.focus?.t??st
 const panels = { inspector:['Event inspector','Ereignisdetails',eventInspector,true], interesting:['Interesting events','Interessante Ereignisse',interestingPanel,true], map: ['Track map', 'Streckenkarte', mapPanel, true], localmap: ['Detail map', 'Detailkarte', p => mapPanel(p, true)], ride: ['Ride profile', 'Fahrtprofil', ridePanel], event: ['Overtaking statistics', 'Überholstatistik', eventPanel], events: ['Confirmed events', 'Bestätigte Ereignisse', eventsList], measure: ['Measurement detail', 'Messwertdetails', rawDetail, true], clearance: ['Virtual handlebar', 'Virtueller Lenker', clearancePanel], profile: ['Side clearance profile', 'Seitliches Freiraumprofil', profilePanel, true], narrow: ['Narrow-section candidates', 'Engstellen-Kandidaten', narrowPanel], quality: ['Ultrasound coverage', 'Ultraschall-Abdeckung', sampleQuality], coverage: ['Data coverage', 'Datenabdeckung', coveragePanel], gps: ['GPS receiver & quality', 'GPS-Empfänger & Qualität', gpsPanel], diag: ['Firmware diagnostics', 'Firmware-Diagnose', diagnosticsPanel, true], findings: ['Device health observations', 'Geräte-Diagnosebefunde', findingsPanel], log: ['Diagnostic messages', 'Diagnosenachrichten', diagLog], metrics: ['Metric explorer', 'Kennzahlen-Explorer', metricPanel, true], metadata: ['CSV metadata', 'CSV-Metadaten', metadataPanel], raw: ['Raw data explorer', 'Rohdaten-Explorer', rawExplorer, true], warnings: ['Parser warnings', 'Parserwarnungen', warningsPanel], roads: ['OSM road context', 'OSM-Straßenkontext', roadSummary] };
 const views = { events:['Events','Ereignisse',['interesting','inspector','events','map','measure']], overview: ['Overview', 'Übersicht', ['map', 'interesting', 'event', 'ride', 'coverage', 'clearance', 'quality']], traffic: ['Traffic / OSM', 'Verkehr / OSM', ['map', 'event', 'events', 'roads', 'profile', 'narrow']], measure: ['Measurement', 'Messung', ['inspector','localmap','measure', 'clearance', 'profile', 'quality', 'events', 'interesting','narrow']], gps: ['GPS', 'GPS', ['gps', 'map', 'ride', 'coverage', 'log']], device: ['Diagnostics', 'Diagnose', ['findings', 'diag', 'quality', 'coverage', 'log', 'metadata']], metrics: ['Metrics', 'Kennzahlen', ['metrics']], raw: ['Raw data', 'Rohdaten', ['metadata', 'raw', 'warnings', 'log']], custom: ['Custom', 'Individuell', []] };
 function savePref() { try {
-    localStorage.setItem('obsAnalyzerPrefs', JSON.stringify({ lang: state.lang, theme: $('theme').value, custom: state.custom, tileConsent: state.tileConsent === true, detailHeadingUp: state.detailHeadingUp === true }));
+    localStorage.setItem('obsAnalyzerPrefs', JSON.stringify({ lang: state.lang, theme: $('theme').value, custom: state.custom, tileConsent: state.tileConsent === true, autoTiles: state.autoTiles === true, detailHeadingUp: state.detailHeadingUp === true }));
 }
 catch { } }
 function loadPref() { try {
@@ -2656,6 +2690,7 @@ function loadPref() { try {
     if (['auto', 'light', 'dark'].includes(v.theme))
         $('theme').value = v.theme;
     state.tileConsent = v.tileConsent === true;
+    state.autoTiles = state.tileConsent && v.autoTiles === true;
     state.detailHeadingUp = v.detailHeadingUp === true;
     if (Array.isArray(v.custom))
         state.custom = v.custom.filter(k => panels[k]);
@@ -2809,7 +2844,8 @@ async function loadText(text, name, token = ++loadToken, sourceURL = null, resto
         state.roads = [];
         state.matches = null;
         state.osmSource = '';
-        state.tiles = false;
+        if (document.body.classList.contains('embedded')) state.autoTiles = parent.prefsForMaps();
+        state.tiles = state.autoTiles && /^https?:$/.test(location.protocol);
         tileCache.clear();
         state.mapZoom = 1;
         state.mapPan = [0, 0];
@@ -3110,6 +3146,12 @@ if (window.parent !== window && location.pathname.startsWith('/ui/') && window.f
     // Secondary panels remain reachable through context links.
     document.body.classList.add('embedded');
     $('workspace').before($('status'));
+    const controls = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = tr('Timeline and playback', 'Zeitachse und Wiedergabe');
+    $('nav').after(controls);
+    controls.append(summary, $('navigator'), $('selection'));
+    controls.ontoggle = () => { if (controls.open) window.dispatchEvent(new Event('resize')); };
     views.events[2] = ['events', 'inspector', 'localmap', 'measure'];
     views.measure[2] = ['inspector', 'localmap', 'measure', 'events'];
     document.querySelectorAll('header,footer,#drop').forEach(node => node.style.display='none');

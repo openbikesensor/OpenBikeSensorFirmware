@@ -1,3 +1,72 @@
+// The cache is tab-local. A refresh or file mutation discards both listings and estimates.
+let newTrackCount;
+function showTrackCount() {
+  const badge = $("#track-count");
+  badge.hidden = !newTrackCount;
+  badge.textContent = newTrackCount > 99 ? "99+" : String(newTrackCount || "");
+  badge.title = badge.ariaLabel = t("pendingTracks") + " " + (newTrackCount || 0);
+}
+const directories = new Map();
+const distances = new Map();
+function clearFiles() {
+  directories.clear();
+  distances.clear();
+}
+function distanceLabel(file) {
+  const d = distances.get(file.path);
+  if (!d || d.size !== file.size) return bytes(file.size);
+  const metres = d.metres;
+  const length =
+    metres == null
+      ? t("noDistance")
+      : new Intl.NumberFormat(lang, {
+          style: "unit",
+          unit: metres < 1000 ? "meter" : "kilometer",
+          maximumFractionDigits: metres < 1000 ? 0 : 1,
+        }).format(metres < 1000 ? metres : metres / 1000);
+  return bytes(file.size) + " · " + length;
+}
+// Fast estimate for small CSVs only. Like the analyzer, skip private points,
+// gaps over 2.5 seconds and impossible jumps above 100 km/h.
+function estimateDistance(text) {
+  let header,
+    prev,
+    total = null;
+  const rad = Math.PI / 180;
+  for (const line of text.split(/\r?\n/)) {
+    const row = line.split(";");
+    if (row[0] === "Date") {
+      header = ["Millis", "Latitude", "Longitude", "Invalid", "InsidePrivacyArea"].map((k) =>
+        row.indexOf(k),
+      );
+      if (header.includes(-1)) return null;
+      prev = null;
+      continue;
+    }
+    if (!header) continue;
+    const [ms, lat, lon, invalid, privateArea] = header.map((i) =>
+      row[i]?.trim() ? Number(row[i]) : NaN,
+    );
+    if (
+      ![ms, lat, lon].every(Number.isFinite) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lon) > 180 ||
+      invalid !== 0 ||
+      privateArea !== 0 ||
+      (!lat && !lon)
+    ) {
+      prev = null;
+      continue;
+    }
+    if (prev && ms > prev.ms && ms - prev.ms <= 2500) {
+      const m =
+        6371008.8 * rad * Math.hypot(lat - prev.lat, (lon - prev.lon) * Math.cos(lat * rad));
+      if (m * 3600 <= 100 * (ms - prev.ms)) total = (total ?? 0) + m;
+    }
+    prev = { ms, lat, lon };
+  }
+  return total;
+}
 const sdPath = (path) => "/sd?" + new URLSearchParams({ path });
 const bytes = (n) =>
   new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(n / 1024) + " KiB";
@@ -70,6 +139,7 @@ async function runFiles(action, files, signal, refresh) {
     )
   )
     return;
+  clearFiles();
   const results = card(
     title(action === "restore" ? "restoreRoot" : action === "trash" ? "moveTrash" : action),
   );
@@ -92,6 +162,12 @@ async function runFiles(action, files, signal, refresh) {
           path: file.path,
           action,
         });
+        if (newTrackCount != null && isTrack(file.name) && !file.name.startsWith(".")) {
+          if (action === "restore") newTrackCount++;
+          else if (file.path === "/" + file.name && r.moved !== false)
+            newTrackCount = Math.max(0, newTrackCount - 1);
+          showTrackCount();
+        }
         line.append(t(r.moved === false ? "moveFailed" : "success"));
         if (r.location) {
           const a = external("openPortal", r.location);
@@ -99,7 +175,11 @@ async function runFiles(action, files, signal, refresh) {
         }
       } catch (e) {
         line.append(t(e.message));
-        if (e.message === "unknown") break;
+        if (e.message === "unknown") {
+          newTrackCount = null;
+          showTrackCount();
+          break;
+        }
       }
     }
     if (!signal.aborted) await refresh();
@@ -109,6 +189,10 @@ async function runFiles(action, files, signal, refresh) {
     if (!signal.aborted) for (const node of view.children) node.inert = false;
   }
 }
+function analyzeLink(path) {
+  const source = location.hash.startsWith("#sd") ? "/sd" : "";
+  return link("analyze", "#track/" + encodeURIComponent(path) + source);
+}
 function fileActions(files, signal, refresh) {
   const actions = el("div", { className: "actions" });
   const first = files[0];
@@ -117,7 +201,7 @@ function fileActions(files, signal, refresh) {
   const run = (action) => runFiles(action, files, signal, refresh);
   if (files.length === 1) {
     if (isTrack(first.name) && !location.hash.startsWith("#track/"))
-      actions.append(link("analyze", "#track/" + encodeURIComponent(first.path)));
+      actions.append(analyzeLink(first.path));
     actions.append(link("download", sdPath(first.path)));
   } else actions.append(button("download", () => archive(files, signal)));
   if (
@@ -142,26 +226,14 @@ function fileActions(files, signal, refresh) {
 async function track(path, signal) {
   const file = { path, name: path.split("/").pop() };
   if (!isTrack(path) || !path.startsWith("/")) throw Error("invalid");
-  view.append(
-    row(
-      link(
-        "back",
-        path.startsWith("/uploaded/")
-          ? "#tracks/%2Fuploaded"
-          : path.startsWith("/trash/")
-            ? "#tracks/%2Ftrash"
-            : "#tracks",
-      ),
-      hint(file.name),
-    ),
-  );
+  view.append(hint(file.name));
   view.append(
     fileActions([file], signal, () => {
       location.hash = "tracks";
     }),
   );
   const text = await request(sdPath(path));
-  if (!signal.aborted) await analyzer("track", { text, name: file.name });
+  if (!signal.aborted) await analyzer("track", { text, name: file.name, path });
 }
 async function fileBrowser(tracks, path, signal) {
   const content = stack();
@@ -169,9 +241,49 @@ async function fileBrowser(tracks, path, signal) {
   let hidden = false;
   const selected = new Set();
   const route = (dir) => "#" + (tracks ? "tracks" : "sd") + "/" + encodeURIComponent(dir);
+  const key = route(path);
+  const lengths = check("lengths", tracks && prefs.get("lengths") !== "no");
+  let timer;
+  signal.addEventListener("abort", () => clearTimeout(timer));
+  async function estimate() {
+    if (signal.aborted || !lengths.firstChild.checked) return;
+    if (!pending && !document.hidden && !selected.size && !content.inert) {
+      for (const label of content.querySelectorAll("small[data-estimate]")) {
+        const rect = label.getBoundingClientRect();
+        if (rect.bottom < 0 || rect.top > innerHeight) continue;
+        const file = label.file;
+        delete label.dataset.estimate;
+        try {
+          const blob = await request(sdPath(file.path), null, "blob", signal);
+          if (blob.size !== file.size || signal.aborted) return;
+          const metres = estimateDistance(await blob.text());
+          if (!label.isConnected || signal.aborted) return;
+          distances.set(file.path, { size: file.size, metres });
+          label.textContent = distanceLabel(file);
+        } catch {
+          return;
+        }
+        break;
+      }
+    }
+    schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (!signal.aborted && lengths.firstChild.checked && content.querySelector("[data-estimate]"))
+      timer = setTimeout(estimate, 1500);
+  }
+  lengths.onchange = () => {
+    prefs.set("lengths", lengths.firstChild.checked ? "yes" : "no");
+    schedule();
+  };
   async function load() {
-    const files = [];
-    for (let offset = 0; ; offset += 64) {
+    clearTimeout(timer);
+    const cached = directories.get(key);
+    const reuse = cached && Date.now() - cached.time < 60000;
+    const files = reuse ? cached.files : [];
+    for (let offset = 0; !reuse; offset += 64) {
+      signal.throwIfAborted();
       const page = await api(
         (tracks ? "tracks" : "files") + "?" + new URLSearchParams({ path, offset }),
       );
@@ -179,6 +291,16 @@ async function fileBrowser(tracks, path, signal) {
       for (const f of page.files)
         files.push({ ...f, path: (path === "/" ? "" : path) + "/" + f.name });
       if (!page.more) break;
+    }
+    if (!reuse) {
+      if (directories.size >= 12) directories.delete(directories.keys().next().value);
+      directories.set(key, { time: Date.now(), files });
+    }
+    if (path === "/") {
+      newTrackCount = files.filter(
+        (f) => !f.dir && !f.name.startsWith(".") && isTrack(f.name),
+      ).length;
+      showTrackCount();
     }
     selected.clear();
     files.sort(
@@ -192,7 +314,12 @@ async function fileBrowser(tracks, path, signal) {
         side = el("aside"),
         choices = stack();
       const all = check("selectAll");
-      const controls = row();
+      const controls = row(
+        button("refresh", async () => {
+          clearFiles();
+          await load();
+        }),
+      );
       if (tracks) {
         if (!device.portal) controls.append(link("setup", "#portal"));
         if (path === "/" && regular.length && device.portal) {
@@ -240,9 +367,7 @@ async function fileBrowser(tracks, path, signal) {
               regular.length + " · " + bytes(regular.reduce((sum, f) => sum + f.size, 0)),
               hint("selectHelp"),
               latest.name,
-              isTrack(latest.name)
-                ? link("analyze", "#track/" + encodeURIComponent(latest.path))
-                : null,
+              isTrack(latest.name) ? analyzeLink(latest.path) : null,
             ),
           );
         }
@@ -279,26 +404,26 @@ async function fileBrowser(tracks, path, signal) {
             choose();
           },
         });
-        const label = el(
-          "label",
-          {},
-          input,
-          stack(el("strong", {}, trackTime(f.name)), hint(bytes(f.size))),
-        );
+        const size = hint(distanceLabel(f));
+        if (tracks && f.size <= 128 * 1024 && distances.get(f.path)?.size !== f.size) {
+          size.dataset.estimate = "";
+          size.file = f;
+        }
+        const label = el("label", {}, input, stack(el("strong", {}, trackTime(f.name)), size));
         list.append(
           el(
             "div",
             { className: "row file" },
             label,
-            isTrack(f.name)
-              ? link("analyze", "#track/" + encodeURIComponent(f.path))
-              : link("download", sdPath(f.path)),
+            isTrack(f.name) ? analyzeLink(f.path) : link("download", sdPath(f.path)),
           ),
         );
       }
       choices.style.display = "contents";
       content.append(el("div", { className: "split" }, list, side), choices);
+      if (tracks && regular.length) content.append(stack(lengths, hint("lengthHelp")));
       choose();
+      schedule();
     }
     render();
   }

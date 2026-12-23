@@ -3,6 +3,7 @@ import asyncio
 import gzip
 import hashlib
 import io
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from threading import Barrier, get_ident
@@ -11,12 +12,42 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from obs_ui_smoke import exercise
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    @patch("obs_ui_smoke.time.sleep")
+    @patch("obs_ui_smoke.assets", return_value={})
+    def test_ui_rounds(self, assets, sleep):
+        pool = Mock()
+        data = {
+            "status": {"hardware": "Pro", "flash": "v1"},
+            "update/status": {"flash": "v1"},
+            "gps": {"log": "sample"},
+            "tracks": {"files": []},
+            "files": {"files": []},
+            "gps?log=0": {},
+            "sensors": {"Left (cm)": 12, "Right (cm)": 34, "Left raw": 12, "Right raw": 34},
+            "settings": {"wifi": []},
+            "device": {"Internal free": 21000, "Internal minimum": 19000, "Largest block": 17000},
+        }
+
+        def request(method, path, **kwargs):
+            self.assertEqual(method, "GET")
+            key = path.removeprefix("/api/v1/").split("?path=")[0]
+            return Mock(status=200, headers={"Cache-Control": "no-store"}, data=json.dumps(data[key]))
+
+        pool.request.side_effect = request
+        exercise(pool, {}, 2, False)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(pool.request.call_count, 13)
+        data["gps?log=0"]["log"] = "unexpected"
+        with self.assertRaisesRegex(ValueError, "Unrequested GPS log"):
+            exercise(pool, {}, 1, False)
+
     def test_routes(self):
         self.assertFalse(parse_args(["port"]).https_routes)
         self.assertTrue(parse_args(["port", "--https-routes"]).https_routes)

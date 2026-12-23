@@ -25,6 +25,7 @@ void status(Request *, Response *res) {
   JsonDocument d;
   d["name"] = theObsConfig->getProperty<String>(C::PROPERTY_OBS_NAME);
   d["firmware"] = OBSVersion;
+  d["flash"] = Firmware::getFlashAppVersion();
   d["hardware"] = isObsPro() ? "Pro" : "Classic";
   d["portal"] = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_TOKEN).length() > 0;
   d["online"] = WiFi.status() == WL_CONNECTED;
@@ -39,6 +40,48 @@ void update(Request *, Response *res) {
   reply(res, d);
 }
 
+void sensorValues(JsonDocument &d) {
+  d["Left (cm)"] = sensorManager->getRawMedianDistance(LEFT_SENSOR_ID);
+  d["Right (cm)"] = sensorManager->getRawMedianDistance(RIGHT_SENSOR_ID);
+  d["Left raw"] = sensorManager->reading(LEFT_SENSOR_ID).rawDistance;
+  d["Right raw"] = sensorManager->reading(RIGHT_SENSOR_ID).rawDistance;
+}
+
+void sensors(Request *, Response *res) {
+  JsonDocument d;
+  sensorValues(d);
+  reply(res, d);
+}
+
+void scan(Request *, Response *res) {
+  // A station interface is required even when connected via the OBS hotspot.
+  const bool apOnly = WiFi.getMode() == WIFI_MODE_AP;
+  if (apOnly && esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) return fail(res, "scanFailed", 503);
+  wifi_scan_config_t cfg{};
+  cfg.scan_time.active.max = 100;
+  auto result = esp_wifi_scan_start(&cfg, true);
+  JsonDocument d;
+  auto networks = d["networks"].to<JsonArray>();
+  if (result == ESP_OK) {
+    // IDF returns strongest first. Drain one record at a time to bound memory.
+    wifi_ap_record_t record{};
+    while (networks.size() < 24 && esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
+      if (!record.ssid[0]) continue;
+      const String name(reinterpret_cast<const char *>(record.ssid));
+      bool seen = false;
+      for (JsonObject item : networks) if (item["ssid"] == name) seen = true;
+      if (seen) continue;
+      auto item = networks.add<JsonObject>();
+      item["ssid"] = name;
+      item["rssi"] = record.rssi;
+    }
+    esp_wifi_clear_ap_list();
+  }
+  if (apOnly) esp_wifi_set_mode(WIFI_MODE_AP);
+  if (result != ESP_OK) return fail(res, "scanFailed", 503);
+  reply(res, d);
+}
+
 void diagnostics(Request *, Response *res) {
   JsonDocument d;
   d["Flash App"] = Firmware::getFlashAppVersion();
@@ -50,10 +93,11 @@ void diagnostics(Request *, Response *res) {
   d["Largest block"] = heap_caps_get_largest_free_block(internalHeap);
   d["SD (MiB)"] = SD.totalBytes() >> 20;
   d["SD used (MiB)"] = SD.usedBytes() >> 20;
-  d["Left (cm)"] = sensorManager->getRawMedianDistance(LEFT_SENSOR_ID);
-  d["Right (cm)"] = sensorManager->getRawMedianDistance(RIGHT_SENSOR_ID);
-  d["Left errors"] = sensorManager->getNoSignalReadings(LEFT_SENSOR_ID);
-  d["Right errors"] = sensorManager->getNoSignalReadings(RIGHT_SENSOR_ID);
+  sensorValues(d);
+  if (!isObsPro()) {
+    d["Left errors"] = sensorManager->getNoSignalReadings(LEFT_SENSOR_ID);
+    d["Right errors"] = sensorManager->getNoSignalReadings(RIGHT_SENSOR_ID);
+  }
   d["Internal free"] = heap_caps_get_free_size(internalHeap);
   d["Internal minimum"] = heap_caps_get_minimum_free_size(internalHeap);
   d["Server stack minimum"] = uxTaskGetStackHighWaterMark(nullptr);
@@ -62,7 +106,7 @@ void diagnostics(Request *, Response *res) {
   reply(res, d);
 }
 
-void receiver(Request *, Response *res) {
+void receiver(Request *req, Response *res) {
   JsonDocument d;
   auto fix = gps.getCurrentGpsRecord();
   d["Receiver"] = gps.receiverModel();
@@ -84,7 +128,10 @@ void receiver(Request *, Response *res) {
     d["lat"] = fix.getLatitude();
     d["lon"] = fix.getLongitude();
   }
-  d["log"] = gps.getMessages().substring(0, 1536);
+  if (req->query("log", "1") != "0") {
+    const auto messages = gps.getMessages();
+    d["log"] = messages.length() > 1536 ? messages.substring(messages.length() - 1536) : messages;
+  }
   reply(res, d);
 }
 
@@ -224,13 +271,21 @@ void portal(Request *, Response *res) {
   ObsClient client;
   String url = theObsConfig->getProperty<String>(C::PROPERTY_PORTAL_URL);
   while (url.endsWith("/")) url.remove(url.length() - 1);
+  if (WiFi.status() != WL_CONNECTED) return fail(res, "offlinePortal", 503);
   TimeUtils::setClockByNtpAndWait();
   if (!client.open(url + "/api/info", String("OBS/") + OBSVersion, 10000) || !client.headers())
     return fail(res, client.error, 503);
+  if (client.status != 200) {
+    JsonDocument problem;
+    problem["error"] = "portalHttp";
+    problem["status"] = client.status;
+    res->setStatusCode(502);
+    return reply(res, problem);
+  }
   char body[512];
   JsonDocument d;
   int n = esp_http_client_read_response(client.handle, body, sizeof(body));
-  if (client.status != 200 || n <= 0 || deserializeJson(d, body, n) || !d["version"].is<const char *>())
+  if (n <= 0 || deserializeJson(d, body, n) || !d["version"].is<const char *>())
     return fail(res, "portalResponse", 409);
   JsonDocument result;
   result["version"] = d["version"];

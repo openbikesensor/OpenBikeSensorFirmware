@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"error": "PIN"}, 401)
         if key == "status":
             return self.send(dict(name=settings["name"], hardware="Classic", portal=settings["tokenSet"],
-                                  firmware=versions["firmware"], online=True))
+                                  firmware=versions["firmware"], flash=versions["flash"], online=True))
         if key == "settings":
             return self.send(settings)
         if key.startswith("settings/"):
@@ -106,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
             i = int(data.get("offset", 0))
             return self.send(dict(files=rows[i:i+64], more=len(rows) > i+64))
         if key == "/sd":
+            if path not in files:
+                return self.send({"error": "missing"}, 404)
             return self.send(files[path], mime="text/csv")
         if key in ("tracks/upload", "files/action"):
             if key == "tracks/upload" and scenario == "portal-error":
@@ -124,12 +126,16 @@ class Handler(BaseHTTPRequestHandler):
             if scenario == "portal-error":
                 return self.send({"error": "dns"}, 503)
             return self.send(dict(version="0.9.0"))
+        if key == "wifi/scan":
+            return self.send(dict(networks=[dict(ssid="Demo", rssi=-46), dict(ssid="Workshop", rssi=-68)]))
+        if key == "sensors":
+            return self.send({"Left (cm)": 82, "Right (cm)": 101, "Left raw": 81, "Right raw": 101})
         if key == "device":
             return self.send({"Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":
             return self.send(dict(Receiver="M8", Fix=scenario not in ("no-fix", "no-gps"), Alive=scenario != "no-gps",
-                                  Satellites=8, lat=48.75, lon=9.2, log="Demo log"))
+                                  Satellites=8, lat=48.75, lon=9.2, log=" // Startup // Demo log"))
         if key == "gps/capture":
             return self.send(bytes(8) + b"$GPGLL,,,,,,V\r\n", mime="application/octet-stream")
         if key == "update/status":

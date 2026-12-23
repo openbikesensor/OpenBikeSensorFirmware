@@ -61,7 +61,7 @@ function indexed(section, index, existing, ...items) {
 function numeric(key, value, min = 0, max = 500, step = 1) {
   return field(key, value, "number", { min, max, step, required: true });
 }
-function bikeSettings(s) {
+function bikeSettings(s, signal) {
   const presets = Array.isArray(s.presets) ? s.presets : [];
   const names = el("select", { ariaLabel: t("presets") });
   function refresh() {
@@ -75,9 +75,7 @@ function bikeSettings(s) {
     "bike",
     field("name", s.name, "text", { required: true, maxLength: 31 }),
     names,
-    hint("offsetHelp"),
-    el("div", { style: "text-align:center;font-size:1.6rem" }, "↤ ━━━┳━━━ ↦"),
-    row(numeric("left", s.left), numeric("right", s.right)),
+    handlebar(s, signal),
     row(
       button("addPreset", () => {
         if (!f.reportValidity()) return;
@@ -132,7 +130,7 @@ function displaySettings(s) {
   const on = (k) => f.elements[k].checked;
   function draw() {
     preview.style.transform = on("flip") ? "rotate(180deg)" : "";
-    preview.style.filter = on("invert") ? "invert(1)" : "";
+    preview.classList.toggle("inverse", on("invert"));
     preview.textContent = on("simple")
       ? "   128 cm"
       : [
@@ -149,7 +147,18 @@ function displaySettings(s) {
   };
   return f;
 }
-function zoneMap(f) {
+// Shared with the same-origin track analyzer. Consent alone never starts a download.
+function prefsForMaps(enabled) {
+  if (enabled !== undefined) prefs.set("autoTiles", enabled ? "yes" : "no");
+  return prefs.get("tiles") === "yes" && prefs.get("autoTiles") === "yes";
+}
+function allowTiles() {
+  if (prefs.get("tiles") === "yes") return true;
+  if (!confirm(t("tileWarning"))) return false;
+  prefs.set("tiles", "yes");
+  return true;
+}
+function zoneMap(f, readonly = false) {
   const canvas = el("canvas", { width: 512, height: 384 });
   const ctx = canvas.getContext("2d");
   const coords = f.elements;
@@ -157,6 +166,7 @@ function zoneMap(f) {
   let zoom = coords.lat.value && coords.lon.value ? 15 : 1,
     center;
   function draw() {
+    if (center && !allowTiles()) return;
     const lat = +coords.lat.value,
       lon = +coords.lon.value;
     if (Math.abs(lat) > 85 || Math.abs(lon) > 180 || !coords.radius.checkValidity())
@@ -180,33 +190,41 @@ function zoneMap(f) {
           ctx.arc(
             256,
             192,
-            (+coords.radius.value * scale) / (40075017 * Math.cos(rad)),
+            readonly ? 7 : (+coords.radius.value * scale) / (40075017 * Math.cos(rad)),
             0,
             2 * Math.PI,
           );
-          ctx.strokeStyle = "#0064bd";
+          if (readonly) {
+            ctx.fillStyle = "#0064bd";
+            ctx.fill();
+          }
+          ctx.strokeStyle = readonly ? "#fff" : "#0064bd";
           ctx.lineWidth = 4;
           ctx.stroke();
         };
-        img.onerror = () => notice(t("tileError"));
+        img.onerror = () => {
+          if (canvas.isConnected && frame === center) notice(t("tileError"));
+        };
         img.src = "https://tile.openstreetmap.org/" + zoom + "/" + i + "/" + j + ".png";
       }
   }
-  canvas.onclick = (e) => {
-    const { x, y, scale } = center;
-    coords.lon.value = (((x + (e.offsetX * 512) / canvas.clientWidth) / scale) * 360 - 180).toFixed(
-      6,
-    );
-    coords.lat.value = (
-      (Math.atan(
-        Math.sinh(Math.PI * (1 - (2 * (y + (e.offsetY * 384) / canvas.clientHeight)) / scale)),
-      ) *
-        180) /
-      Math.PI
-    ).toFixed(6);
-    dirty = true;
-    draw();
-  };
+  if (!readonly)
+    canvas.onclick = (e) => {
+      const { x, y, scale } = center;
+      coords.lon.value = (
+        ((x + (e.offsetX * 512) / canvas.clientWidth) / scale) * 360 -
+        180
+      ).toFixed(6);
+      coords.lat.value = (
+        (Math.atan(
+          Math.sinh(Math.PI * (1 - (2 * (y + (e.offsetY * 384) / canvas.clientHeight)) / scale)),
+        ) *
+          180) /
+        Math.PI
+      ).toFixed(6);
+      dirty = true;
+      draw();
+    };
   const zoomBy = (n) => {
     zoom = Math.min(19, Math.max(1, zoom + n));
     draw();
@@ -238,7 +256,14 @@ function privacySettings(s) {
   f.prepare = (data) => {
     data.bits = +data.mode | (data.override ? 8 : 0);
   };
-  view.append(f);
+  view.append(
+    f,
+    button("forgetTiles", () => {
+      prefs.set("tiles", "no");
+      prefs.set("autoTiles", "no");
+      notice(t("tilesForgotten"));
+    }),
+  );
   [...s.zones, {}].forEach((z, i) => {
     const area = indexed(
       "zone",
@@ -259,7 +284,7 @@ function privacySettings(s) {
           dirty = true;
         }),
         button("tiles", (open) => {
-          if (confirm(t("tileWarning"))) {
+          if (allowTiles()) {
             area.append(zoneMap(area));
             open.hidden = true;
           }
@@ -332,8 +357,15 @@ async function settings(section, signal) {
         row(
           button("check", async () => {
             if (dirty) throw Error("saveFirst");
-            const result = await api("portal/check", {});
-            notice(t("reachable") + " " + result.version + " · " + t("notVerified"));
+            notice(t("checkingPortal"));
+            try {
+              const result = await api("portal/check", {});
+              notice(t("reachable") + " " + result.version + " · " + t("notVerified"));
+            } catch (e) {
+              const key = "portal_" + e.message;
+              const reason = t(key) !== key ? t(key) : t(e.message);
+              notice(reason + (e.status ? " (HTTP " + e.status + ")" : ""), true);
+            }
           }),
           external("openPortal", s.url),
           external(
@@ -361,15 +393,19 @@ async function settings(section, signal) {
           ),
         ),
       );
+      wifiScan(view.querySelector("form:last-of-type"), signal);
       break;
     case "bike":
-      view.append(bikeSettings(s));
+      view.append(bikeSettings(s, signal));
       break;
     case "display":
       view.append(displaySettings(s));
       break;
     case "bluetooth":
-      view.append(settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")));
+      view.append(
+        settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")),
+        card(title("bleServices"), t("bleObs"), t("bleStandard"), t("bleHeart")),
+      );
       break;
     case "privacy":
       privacySettings(s);
@@ -402,4 +438,34 @@ async function settings(section, signal) {
         ),
       );
   }
+}
+
+function wifiScan(form, signal) {
+  const results = stack();
+  const scan = button("scan", async () => {
+    results.replaceChildren(hint("scanning"));
+    try {
+      const { networks } = await api("wifi/scan", {});
+      if (signal.aborted) return;
+      const select = el(
+        "select",
+        { ariaLabel: t("scan") },
+        new Option(t("pickSSID"), ""),
+        ...networks.map(({ ssid, rssi }) => new Option(ssid + " · " + rssi + " dBm", ssid)),
+      );
+      select.onchange = () => {
+        if (!select.value) return;
+        form.elements.ssid.value = select.value;
+        form.elements.password.value = "";
+        form.elements.trusted.checked = false;
+        dirty = true;
+        form.elements.password.focus();
+      };
+      results.replaceChildren(networks.length ? select : hint("noNetworks"));
+    } catch (e) {
+      results.replaceChildren(hint("scanFailed"));
+      report(e);
+    }
+  });
+  form.querySelector("h2").after(scan, results);
 }

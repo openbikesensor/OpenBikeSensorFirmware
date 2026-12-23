@@ -644,6 +644,8 @@ struct Route {
 static const Route routes[] = {
   {"/api/v1/status", HTTP_GET, api::status},
   {"/api/v1/update/status", HTTP_GET, api::update},
+  {"/api/v1/sensors", HTTP_GET, api::sensors},
+  {"/api/v1/wifi/scan", HTTP_POST, api::scan},
   {"/api/v1/device", HTTP_GET, api::diagnostics},
   {"/api/v1/settings", HTTP_GET, api::settings},
   {"/api/v1/gps", HTTP_GET, api::receiver},

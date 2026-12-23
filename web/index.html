@@ -13,16 +13,47 @@
   <header>
     <a href="#tracks"><img src="data:image/svg+xml;base64,@logo.svg@" width="52" height="52" alt="OpenBikeSensor"></a>
     <div><strong id="name">OpenBikeSensor</strong><small id="version"></small></div>
-    <a href="#update" id="badge" hidden>↑</a>
     <button id="language" type="button">DE</button>
   </header>
   <div id="layout">
     <nav></nav>
     <main>
-      <h1 tabindex="-1">OpenBikeSensor</h1>
+      <div class="page-title">
+        <a class="parent-link" hidden><span aria-hidden="true">‹</span></a>
+        <h1 tabindex="-1">OpenBikeSensor</h1>
+      </div>
       <div id="notice" role="status"></div>
       <div id="view"></div>
     </main>
   </div>
+  <template id="cyclist">
+    <div id="ride">
+      <button class="rider" type="button">
+        <svg viewBox="0 0 124 90" aria-hidden="true" fill="none" stroke="currentColor"
+             stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <g class="wheel">
+            <circle cx="25" cy="65" r="22"/>
+            <image x="4" y="44" width="42" height="42" href="data:image/svg+xml;base64,@logo-short.svg@"/>
+          </g>
+          <g class="wheel">
+            <circle cx="99" cy="65" r="22"/>
+            <image x="78" y="44" width="42" height="42" href="data:image/svg+xml;base64,@logo-short.svg@"/>
+          </g>
+          <g class="frame">
+            <path d="M25 65 46 36 58 65H25M58 65 84 39H47M99 65 80 28H90" stroke="#009dcc" stroke-width="4"/>
+            <path d="M35 35h14M89 28h5v5" stroke-width="5"/>
+            <rect x="73" y="25" width="9" height="6" fill="#30baff" stroke-width="1.5"/>
+            <path d="M47 31 64 16" stroke="#009dcc" stroke-width="13"/>
+            <path d="M63 16 73 31 88 30" stroke-width="5"/>
+            <path d="M50 23 25 14 17 20 24 30" stroke="#e55035" stroke-width="4"/>
+            <circle cx="73" cy="10" r="7" fill="currentColor"/>
+            <path d="M64 9Q69 -3 83 8Z" fill="#ef5c33" stroke="#ef5c33"/>
+            <path class="leg" d="M46 32 65 46 58 65" stroke-width="7"/>
+          </g>
+        </svg>
+      </button>
+      <button class="pause" type="button"></button>
+    </div>
+  </template>
 </body>
 </html>

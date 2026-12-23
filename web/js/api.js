@@ -33,10 +33,12 @@ function request(path, body = null, format = "auto", signal = current.signal) {
         const response = await fetch(path, options);
         const json = response.headers.get("content-type")?.includes("application/json");
         if (!response.ok) {
-          const error = json
-            ? (await response.json()).error
-            : (await response.text()).slice(0, 120);
-          throw Error(error || "HTTP " + response.status);
+          const problem = json
+            ? await response.json()
+            : { error: (await response.text()).slice(0, 120) };
+          throw Object.assign(Error(problem.error || "HTTP " + response.status), {
+            status: problem.status,
+          });
         }
         const result = await (format === "blob"
           ? response.blob()
@@ -109,15 +111,28 @@ function analyzer(kind, data) {
           clearTimeout(timer);
           try {
             const child = frame.contentWindow;
-            if (kind === "track") child.OBSAnalyzer.loadText(data.text, data.name);
-            else child.loadObsCapture(data);
+            if (kind === "track") {
+              const tool = child.OBSAnalyzer;
+              tool.loadText(data.text, data.name).then(() => {
+                if (signal.aborted || !tool.state.distance) return;
+                const metres = tool.state.connected.some(Boolean)
+                  ? tool.state.distance.at(-1)
+                  : null;
+                distances.set(data.path, { size: new Blob([data.text]).size, metres });
+              });
+            } else child.loadObsCapture(data);
             resolve();
           } catch {
             reject(Error("incomplete"));
           }
         };
         frame.src = analyzers[kind];
-        view.append(frame);
+        const toggle = button("expand", () => {
+          const expanded = pane.classList.toggle("expanded");
+          toggle.textContent = t(expanded ? "collapse" : "expand");
+        });
+        const pane = stack(row(toggle), frame);
+        view.append(pane);
       }),
   );
 }

@@ -18,9 +18,51 @@ const gpsKeys = [
   "Antenna gain",
   "Jamming",
 ];
+function sensorFacts(data) {
+  const values = pick(data, ["Left (cm)", "Right (cm)", "Left raw", "Right raw"]);
+  for (const key of Object.keys(values)) if (values[key] === 999 || !values[key]) values[key] = "—";
+  return values;
+}
+// One timer per visible page. Never line up behind a user-initiated transfer.
+function live(signal, read) {
+  async function tick() {
+    if (signal.aborted) return;
+    try {
+      if (!pending && !document.hidden) await read();
+    } catch (e) {
+      if (!signal.aborted) report(e);
+    }
+    if (!signal.aborted) setTimeout(tick, 2000);
+  }
+  tick();
+}
+function handlebar(s, signal) {
+  const values = {};
+  const graphic = el("div", { className: "handlebar" });
+  for (const key of ["Left", "Right"]) {
+    const median = el("strong", {}, "—");
+    const raw = hint("—");
+    values[key] = { median, raw };
+    graphic.append(el("div", { className: "grip" }, median, raw));
+  }
+  graphic.append(
+    el("span", { className: "stem", ariaHidden: "true" }),
+    numeric("left", s.left),
+    numeric("right", s.right),
+  );
+  live(signal, async () => {
+    const data = sensorFacts(await api("sensors"));
+    const cm = (value) => (typeof value === "number" ? value + " cm" : "—");
+    for (const [key, elements] of Object.entries(values)) {
+      elements.median.textContent = cm(data[key + " (cm)"]);
+      elements.raw.textContent = t("latest") + " " + cm(data[key + " raw"]);
+    }
+  });
+  return stack(title("liveSensors"), graphic, hint("sensorHelp"), hint("offsetHelp"));
+}
 async function diagnostics(signal) {
   const info = await api("device"),
-    gps = await api("gps");
+    gps = await api("gps?log=0");
   if (signal.aborted) return;
   const groups = {
     hardware: {
@@ -38,7 +80,7 @@ async function diagnostics(signal) {
       "SD (MiB)",
       "SD used (MiB)",
     ]),
-    sensors: pick(info, ["Left (cm)", "Right (cm)", "Left errors", "Right errors"]),
+    sensors: { ...sensorFacts(info), ...pick(info, ["Left errors", "Right errors"]) },
     gps: pick(gps, gpsKeys),
   };
   const text = [
@@ -137,9 +179,20 @@ function captureControls(signal) {
 async function gpsView(signal) {
   const summary = card(),
     position = stack(),
-    log = stack(),
+    map = stack(),
+    log = el("ul", { className: "gps-log" }),
+    messages = details("messages", log),
     capture = captureControls(signal);
-  let reset = false;
+  let reset = false,
+    fix,
+    lastLog;
+  const showMap = button("showMap", () => {
+    if (!fix || !allowTiles()) return;
+    const point = el("form", {}, field("lat", fix.lat), field("lon", fix.lon), field("radius", 10));
+    map.replaceChildren(zoneMap(point, true));
+    showMap.textContent = t("recenter");
+  });
+  showMap.hidden = true;
   async function recover(kind) {
     if (reset || capture.busy() || !confirm(t(kind + "Warning"))) return;
     reset = true;
@@ -153,8 +206,8 @@ async function gpsView(signal) {
   }
   view.append(
     summary,
-    details("position", position),
-    details("messages", log),
+    card(title("position"), position, showMap, map),
+    messages,
     card(
       title("recovery"),
       hint("acquire"),
@@ -167,24 +220,28 @@ async function gpsView(signal) {
     ),
     capture.node,
   );
-  async function tick() {
+  live(signal, async () => {
+    if (reset || capture.busy()) return;
+    const data = await api(messages.open ? "gps" : "gps?log=0");
     if (signal.aborted) return;
-    try {
-      if (!pending && !document.hidden && !reset && !capture.busy()) {
-        const data = await api("gps");
-        summary.replaceChildren(
-          title(
-            !data.Alive ? "receiver" : data.Fix ? "fixed" : data.Satellites ? "acquiring" : "noFix",
-          ),
-          facts(pick(data, gpsKeys)),
-        );
-        position.replaceChildren(data.Fix ? facts(pick(data, ["lat", "lon"])) : t("noFix"));
-        log.textContent = data.log || "—";
-      }
-    } catch (e) {
-      report(e);
+    summary.replaceChildren(
+      title(
+        !data.Alive ? "receiver" : data.Fix ? "fixed" : data.Satellites ? "acquiring" : "noFix",
+      ),
+      hint(t("live") + " · " + new Date().toLocaleTimeString(lang)),
+      facts(pick(data, gpsKeys)),
+    );
+    fix = data.Fix ? data : null;
+    showMap.hidden = !fix;
+    if (!fix) map.replaceChildren();
+    position.replaceChildren(fix ? facts(pick(data, ["lat", "lon"])) : t("noFix"));
+    if (messages.open && data.log !== lastLog) {
+      lastLog = data.log || "";
+      const entries = lastLog
+        .split(/ \/\/ |\n/)
+        .filter(Boolean)
+        .reverse();
+      log.replaceChildren(...(entries.length ? entries : ["—"]).map((text) => el("li", {}, text)));
     }
-    if (!signal.aborted) setTimeout(tick, 2000);
-  }
-  await tick();
+  });
 }

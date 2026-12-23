@@ -84,10 +84,19 @@ function details(key, ...items) {
 }
 function facts(obj) {
   const dl = el("dl");
+  const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 6 });
   for (const [k, v] of Object.entries(obj))
     dl.append(
       el("dt", {}, t(k)),
-      el("dd", {}, typeof v === "boolean" ? t(v ? "yes" : "no") : String(v ?? "—")),
+      el(
+        "dd",
+        {},
+        typeof v === "boolean"
+          ? t(v ? "yes" : "no")
+          : typeof v === "number"
+            ? number.format(v)
+            : String(v ?? "—"),
+      ),
     );
   return dl;
 }

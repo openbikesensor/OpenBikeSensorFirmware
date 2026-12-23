@@ -628,7 +628,7 @@ def check_recovery(pool, headers, client, failures):
 
 
 @contextmanager
-def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False):
+def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
@@ -688,7 +688,7 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
                       f"Server ignored Connection: close on {path}")
                 return response.data
 
-            yield get
+            yield (pool, headers) if raw_session else get
             return
 
 

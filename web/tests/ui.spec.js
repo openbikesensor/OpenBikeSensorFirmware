@@ -37,6 +37,11 @@ test("ride analysis uses recorded echoes", async ({ page }) => {
   await page.getByText("Analyze").first().click();
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("#workspace")).toBeVisible();
+  await page.getByText("Expand analyzer").click();
+  await expect(frame.locator("#selection")).toBeHidden();
+  await frame.getByText("Timeline and playback").click();
+  await expect(frame.locator("#selection")).toBeVisible();
+  await page.getByText("Exit expanded view").click();
   await expect(frame.locator("header")).toBeHidden();
   await expect(frame.locator("#nav button:visible")).toHaveCount(3);
   await frame.locator('[data-view="measure"]').click();
@@ -139,7 +144,7 @@ test("missing SD and receiver, validation and offline updates", async ({ page })
   await page.route("**/api/v1/tracks?*", (r) =>
     r.fulfill({ status: 503, json: { error: "storage" } }),
   );
-  await page.route("**/api/v1/gps", (r) =>
+  await page.route("**/api/v1/gps?log=0", (r) =>
     r.fulfill({ json: { Alive: false, Fix: false, Satellites: 0 } }),
   );
   await page.goto("/ui/");
@@ -207,4 +212,186 @@ test("a new privacy zone can start with the map or the OBS position", async ({ p
   await expect(form.getByLabel("Latitude")).not.toHaveValue("");
   await form.getByText("Use OBS position").click();
   await expect(form.getByLabel("Latitude")).toHaveValue("48.75");
+});
+
+test("directory cache, optional estimates and refresh", async ({ page }) => {
+  let listings = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/v1/tracks?")) listings++;
+  });
+  await page.goto("/ui/#tracks/%2Fuploaded");
+  const label = page.locator(".file small").first();
+  await expect(label).toBeVisible();
+  await expect(page.getByLabel("Estimate track lengths")).toBeChecked();
+  await expect(label).toContainText("9 m");
+  await page.locator("nav a[href='#settings']").click();
+  await page.goto("/ui/#tracks/%2Fuploaded");
+  await expect(label).toContainText("9 m");
+  expect(listings).toBe(1);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect.poll(() => listings).toBe(2);
+});
+test("scan selection, settings parent and live readings", async ({ page }) => {
+  await page.goto("/ui/#wifi");
+  await page.getByRole("button", { name: "Scan for networks" }).click();
+  const names = page.getByRole("combobox");
+  await expect(names).toBeVisible();
+  await names.selectOption("Workshop");
+  const form = page.locator("form").last();
+  await expect(form.locator("[name=ssid]")).toHaveValue("Workshop");
+  await expect(form.locator("[name=trusted]")).not.toBeChecked();
+  page.once("dialog", (d) => d.accept());
+  await page.locator(".parent-link").click();
+  await page.locator("#view a[href='#bike']").click();
+  await expect(page.locator(".grip strong").first()).toHaveText("82 cm");
+  await expect(page.locator(".grip strong").last()).toHaveText("101 cm");
+  await expect(page.locator(".page-title .parent-link")).toHaveAttribute("href", "#settings");
+  await page.goto("/ui/#device");
+  await expect(page.locator("dd").getByText("91,000")).toBeVisible();
+});
+test("GPS logs and revocable map consent", async ({ page }) => {
+  let count = 0;
+  page.on("dialog", async (d) => {
+    count++;
+    await d.accept();
+  });
+  await page.goto("/ui/#gps");
+  await page.getByText("Recent GPS messages").click();
+  await expect(page.locator(".gps-log li").first()).toHaveText("Demo log");
+  await page.getByText("Show position on map").click();
+  await page.getByText("Center on latest fix").click();
+  expect(count).toBe(1);
+  await page.goto("/ui/#privacy");
+  await page.getByText("Choose on map").first().click();
+  expect(count).toBe(1);
+  await page.getByText("Forget map permission").click();
+  await page.getByText("Choose on map").last().click();
+  expect(count).toBe(2);
+});
+test("portal HTTP errors include the status", async ({ page }) => {
+  await page.route("**/api/v1/portal/check", (r) =>
+    r.fulfill({ status: 502, json: { error: "portalHttp", status: 404 } }),
+  );
+  await page.goto("/ui/#portal");
+  await page.getByText("Check connection").click();
+  await expect(page.locator("#notice")).toContainText("HTTP 404");
+});
+test("badge distinguishes both releases and beta only", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("obs.firmware.stable", "v10.0.0");
+    localStorage.setItem("obs.flash.stable", "v10.0.0");
+  });
+  await page.goto("/ui/");
+  await expect(page.locator("nav a[href='#update'] #badge")).toHaveText("2");
+  await page.evaluate(() => {
+    localStorage.removeItem("obs.firmware.stable");
+    localStorage.removeItem("obs.flash.stable");
+    localStorage.setItem("obs.flash.beta", "v11.0-RC1");
+  });
+  await page.locator("nav a[href='#settings']").click();
+  await expect(page.locator("#badge")).toHaveText("β");
+});
+
+test("offline update cycle verifies each component after reconnecting", async ({ page }) => {
+  const versions = { flash: "v0.1.0", firmware: "v0.2.0" };
+  const writes = [];
+  let unavailable = false;
+  await page.route("**/api/v1/update/status", (route) => {
+    if (unavailable) {
+      unavailable = false;
+      return route.abort();
+    }
+    return route.fulfill({ json: versions });
+  });
+  for (const [part, path] of [
+    ["flash", "/updateFlash"],
+    ["firmware", "/updatesd"],
+  ]) {
+    await page.route("**" + path, (route) => {
+      const request = route.request();
+      expect(request.method()).toBe("POST");
+      expect(request.headers()["content-type"]).toContain("multipart/form-data");
+      expect(request.postDataBuffer().toString()).toContain(part + ".bin");
+      writes.push(part);
+      versions[part] = part === "flash" ? "v0.3.0" : "v0.4.0";
+      unavailable = true;
+      return route.fulfill({ status: 200, body: "OK" });
+    });
+  }
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/ui/#update");
+  for (const [part, index, version] of [
+    ["flash", 1, "v0.3.0"],
+    ["firmware", 0, "v0.4.0"],
+  ]) {
+    const manual = page.locator("details").filter({ hasText: "Install from file" }).nth(index);
+    await manual.locator("summary").click();
+    await manual.locator("input").setInputFiles({
+      name: part + ".bin",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.from("UI test fixture"),
+    });
+    await manual.getByRole("button", { name: "Install", exact: true }).click();
+    await expect(page.getByText("Installed version verified " + version)).toBeVisible({
+      timeout: 10000,
+    });
+  }
+  expect(writes).toEqual(["flash", "firmware"]);
+});
+
+test("track count follows actions and parent navigation preserves the folder", async ({ page }) => {
+  await page.goto("/ui/");
+  const counter = page.locator("nav a[href='#tracks'] #track-count");
+  await expect(counter).toHaveText("3");
+  page.on("dialog", (d) => d.accept());
+  await page.locator(".file input").first().check();
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await expect(counter).toHaveText("2");
+  await page.getByText("Trash", { exact: true }).click();
+  await page.getByText("Analyze").first().click();
+  await expect(page.locator(".parent-link")).toHaveAttribute("href", "#tracks/%2Ftrash");
+  await page.locator(".parent-link").click();
+  await page.locator(".file input").first().check();
+  await page.getByRole("button", { name: "Restore to root" }).click();
+  await expect(counter).toHaveText("3");
+});
+test("automatic tiles require permission and can be forgotten", async ({ page }) => {
+  let tiles = 0;
+  await page.route(/^https:\/\/tile\.openstreetmap\.org/, (route) => {
+    tiles++;
+    return route.abort();
+  });
+  await page.route("**/sd?*", (r) =>
+    r.fulfill({ path: "dev/fixtures/ride.csv", contentType: "text/csv" }),
+  );
+  const track = "/ui/#track/%2Fride.obsdata.csv";
+  await page.goto(track);
+  const automatic = page
+    .frameLocator("iframe")
+    .getByText("Auto-load tiles for future tracks")
+    .first();
+  await expect(automatic).toBeVisible();
+  expect(tiles).toBe(0);
+  page.once("dialog", (d) => d.dismiss());
+  await automatic.click();
+  expect(tiles).toBe(0);
+  page.once("dialog", (d) => d.accept());
+  await automatic.click();
+  await expect.poll(() => tiles).toBeGreaterThan(0);
+  await page.reload();
+  await expect(automatic.locator("input")).toBeChecked();
+  await page.goto("/ui/#privacy");
+  await page.getByText("Forget map permission").click();
+  await page.goto(track);
+  await expect(automatic.locator("input")).not.toBeChecked();
+});
+test("About bike respects reduced motion and can turn around", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/ui/#about");
+  await expect(page.getByRole("button", { name: "Resume ride" })).toBeVisible();
+  await expect(page.locator(".wheel image")).toHaveCount(2);
+  await page.locator(".rider").click();
+  await expect(page.locator(".frame")).toHaveCSS("transform", "matrix(-1, 0, 0, 1, 0, 0)");
+  await page.locator(".parent-link").click();
+  await expect(page.locator("#ride")).toHaveCount(0);
 });

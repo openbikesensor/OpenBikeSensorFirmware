@@ -1,7 +1,9 @@
 function newer(tag, installed) {
   const parse = (v) => {
-    const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-(dev|RC)(\d*)?)?$/i.exec(v);
-    return m && [+m[1], +m[2], m[4] ? 0 : 1, +(m[3] || m[5] || 0)];
+    const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-(dev|alpha|beta|RC)[.-]?(\d*))?$/i.exec(v);
+    if (!m) return null;
+    const stage = ["dev", "alpha", "beta", "rc", "stable"].indexOf(m[4]?.toLowerCase() || "stable");
+    return [+m[1], +m[2], +(m[3] || 0), stage, +(m[5] || 0)];
   };
   const a = parse(tag),
     b = parse(installed);
@@ -10,10 +12,39 @@ function newer(tag, installed) {
   return diff >= 0 && a[diff] > b[diff];
 }
 function updateBadge() {
-  const tag = prefs.get("stable");
-  $("#badge").hidden = !tag || !newer(tag, device.firmware);
-  $("#badge").ariaLabel = t("available") + " " + tag;
-  $("#badge").title = $("#badge").ariaLabel;
+  const available = [];
+  for (const part of ["firmware", "flash"]) {
+    const installed = device[part];
+    if (installed == null) continue;
+    for (const type of ["stable", "beta"]) {
+      const tag = prefs.get(part + "." + type);
+      if (tag && (!installed || newer(tag, installed))) {
+        available.push({ part, tag, type });
+        break;
+      }
+    }
+  }
+  const badge = $("#badge");
+  badge.hidden = !available.length;
+  badge.textContent = !available.length
+    ? ""
+    : available.every((r) => r.type === "beta")
+      ? "β"
+      : available.length === 2
+        ? "2"
+        : "";
+  badge.title = badge.ariaLabel =
+    t("available") +
+    " " +
+    available
+      .map(
+        (r) =>
+          t(r.part === "flash" ? "flashApp" : "firmware") +
+          " " +
+          r.tag +
+          (r.type === "beta" ? " (beta)" : ""),
+      )
+      .join(", ");
 }
 let releaseFetch;
 async function releases(flash = false) {
@@ -34,17 +65,24 @@ async function releases(flash = false) {
     )
       list.push({ tag: r.tag_name, url: asset.browser_download_url, pre: r.prerelease });
   }
-  if (!flash) {
-    const stable = list.find((r) => !r.pre);
-    if (stable) prefs.set("stable", stable.tag);
-    updateBadge();
+  const part = flash ? "flash" : "firmware";
+  for (const type of ["stable", "beta"]) {
+    const release = list
+      .filter((r) => Boolean(r.pre) === (type === "beta"))
+      .reduce((latest, r) => (!latest || newer(r.tag, latest.tag) ? r : latest), null);
+    prefs.set(part + "." + type, release?.tag || "");
   }
+  updateBadge();
   return list;
 }
-function firmwareReleases() {
+function checkReleases() {
   if (!releaseFetch) {
     prefs.set("lastCheck", Date.now());
-    releaseFetch = releases().finally(() => {
+    releaseFetch = (async () => {
+      const firmware = await releases().catch(() => null);
+      const flash = await releases(true).catch(() => null);
+      return { firmware, flash };
+    })().finally(() => {
       releaseFetch = null;
     });
   }
@@ -53,12 +91,14 @@ function firmwareReleases() {
 function dailyCheck() {
   updateBadge();
   if (prefs.get("automatic") !== "off" && Date.now() - Number(prefs.get("lastCheck")) >= 86400000)
-    firmwareReleases().catch(() => {});
+    checkReleases();
 }
 async function updates(signal) {
   const info = await api("update/status");
   if (signal.aborted) return;
-  const pre = check("pre", false),
+  device.flash = info.flash;
+  updateBadge();
+  const pre = check("pre", $("#badge").textContent === "β"),
     auto = check("automatic", prefs.get("automatic") !== "off");
   auto.onchange = () => prefs.set("automatic", auto.firstChild.checked ? "on" : "off");
   const status = card(),
@@ -87,10 +127,10 @@ async function updates(signal) {
         (tag ? version.replace(/^v/, "") === tag.replace(/^v/, "") : version !== baseline)
       ) {
         info[flash ? "flash" : "firmware"] = version;
+        device[flash ? "flash" : "firmware"] = version;
+        updateBadge();
         if (!flash) {
-          device.firmware = version;
           $("#version").textContent = device.hardware + " · " + version;
-          updateBadge();
         }
         status.replaceChildren(
           t("verified") + " " + version,
@@ -174,26 +214,26 @@ async function updates(signal) {
     pre.onchange = () => {
       for (const panel of [firmware, flash]) if (panel.releases) panel.show(panel.releases);
     };
-    for (const [part, get] of [
-      [firmware, firmwareReleases],
-      [flash, () => releases(true)],
+    const lists = await checkReleases();
+    if (signal.aborted) return;
+    for (const [part, list] of [
+      [firmware, lists.firmware],
+      [flash, lists.flash],
     ]) {
-      if (!part.show || signal.aborted) continue;
-      try {
-        const list = await get();
-        part.show(list);
+      if (!part.show) continue;
+      if (list) {
         part.releases = list;
-      } catch {
-        part.failed();
-      }
+        part.show(list);
+      } else part.failed();
     }
   }
   status.append(info.result || t("interrupt"));
   view.append(
     status,
-    row(auto, pre, button("refresh", refresh)),
+    row(pre, button("refresh", refresh)),
     forms,
     details("advanced", unsafe, hint("unsafeWarning")),
+    auto,
   );
   await refresh();
 }

@@ -99,6 +99,27 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
 
+### UI preview and repeated HTTPS sessions
+
+Use the separate UI test on a bench unit built from this checkout, with a working
+SD card and the same Python and gzip toolchain as the build. It boots directly
+into server mode, verifies the certificate fingerprint and PIN, then leaves the
+server running. No recording, portal transfer or firmware write is performed.
+The optional scan briefly uses the Wi-Fi radio without changing saved networks.
+
+```sh
+python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 20 --scan
+python3 tools/obs_ui_smoke.py /dev/ttyUSB1 --expect 'OBS Pro v2.1' --rounds 20 --scan
+```
+
+The test compares every gzip asset to the local package. Each round waits
+500 ms to force a new connection, then reads GPS, sensors, settings and device
+details sequentially. The first request includes the TLS handshake. Compare
+internal free bytes, the low-water mark and the largest available block over
+time. Only the first directory page is timed. Use the existing HTTPS reuse test
+for handshake counts and recovery. Run browser flows against synthetic data
+with `cd web && npm test`, including simulated update verification.
+
 ### HTTPS routes and static assets
 
 The SPA preview at `/ui/` and demo at `/ui-demo/` use the normal PIN and leave the settings

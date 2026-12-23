@@ -98,8 +98,7 @@ nav a {
   font-weight: 650;
 }
 nav [aria-current],
-.active,
-#badge {
+.button.active {
   background: var(--ice);
   color: var(--blue);
 }
@@ -157,7 +156,6 @@ details,
 button,
 .button,
 .tile,
-#badge,
 summary {
   cursor: pointer;
   min-height: 44px;
@@ -169,8 +167,7 @@ summary {
   text-decoration: none;
 }
 button,
-.button,
-#badge {
+.button {
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   padding: 0.55rem 0.85rem;
@@ -375,4 +372,169 @@ nav a[href="#more"] svg {
   .actions {
     bottom: calc(4.2rem + env(safe-area-inset-bottom));
   }
+}
+.page-title {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  margin-bottom: 0.65rem;
+}
+.page-title h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.parent-link {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 50%;
+  font: 2rem/1 system-ui;
+  text-decoration: none;
+  background: var(--paper);
+}
+dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.nav-icon {
+  display: grid;
+  position: relative;
+  flex: none;
+}
+.counter {
+  position: absolute;
+  top: -6px;
+  left: 65%;
+  min-width: 17px;
+  padding: 0 4px;
+  text-align: center;
+  font: bold 11px/17px system-ui;
+  border-radius: 1rem;
+  background: #bd172b;
+  color: #fff;
+}
+#badge:empty {
+  min-width: 11px;
+  height: 11px;
+  top: -2px;
+}
+#track-count {
+  background: #005679;
+}
+@media (min-width: 900px) {
+  .nav-icon {
+    position: static;
+  }
+  nav a {
+    position: relative;
+  }
+  .counter,
+  #badge:empty {
+    left: auto;
+    right: 0.6rem;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+#oled.inverse {
+  color: #020409;
+  background: #30baff;
+}
+#ride {
+  position: relative;
+  overflow: hidden;
+  border-bottom: 3px dashed var(--line);
+  padding-top: 1.5rem;
+}
+#ride .rider {
+  display: block;
+  width: 124px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  outline-offset: -3px;
+}
+#ride svg {
+  display: block;
+  width: 100%;
+}
+#ride .wheel {
+  fill: #fff;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+#ride .frame {
+  transform-origin: center;
+}
+#ride .pause {
+  position: absolute;
+  top: 0;
+  right: 0.5rem;
+  width: 44px;
+}
+.gps-log {
+  max-height: 18rem;
+  overflow: auto;
+  list-style: none;
+  padding: 0;
+  font: 0.9rem/1.5 monospace;
+}
+.gps-log li {
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem 0;
+}
+.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  padding: 0.4rem;
+}
+.expanded iframe {
+  flex: 1;
+  min-height: 0;
+}
+.expanded button {
+  align-self: flex-end;
+}
+body:has(.expanded) {
+  overflow: hidden;
+}
+
+.handlebar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  text-align: center;
+  gap: 0.35rem 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.grip {
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.15rem;
+  background: var(--ice);
+  color: var(--blue);
+}
+.grip strong {
+  font-size: clamp(1.25rem, 5vw, 2rem);
+}
+.grip small {
+  color: inherit;
+}
+.stem {
+  grid-column: span 2;
+  height: 2rem;
+  background:
+    linear-gradient(var(--blue) 0 0) center 6px / 96% 5px,
+    linear-gradient(var(--blue) 0 0) center 6px / 8px 100%,
+    linear-gradient(var(--text) 0 0) left top / 21% 17px,
+    linear-gradient(var(--text) 0 0) right top / 21% 17px;
+  background-repeat: no-repeat;
+  border-radius: 6px;
+}
+.handlebar input {
+  text-align: center;
 }
