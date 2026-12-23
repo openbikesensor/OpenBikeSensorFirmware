@@ -13,12 +13,29 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
+from obs_ui_update import image_id
 from obs_smoke import (CertificateCheck, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
 
 class HttpsTests(unittest.TestCase):
+    def test_ui_update_preflight(self):
+        image = bytearray(320)
+        image[0] = 0xe9
+        image[32:36] = bytes.fromhex("3254cdab")
+        image[176:208] = bytes(range(32))
+        for flash, project in ((True, b"OpenBikeSensorFlash"), (False, b"arduino-lib-builder")):
+            image[80:112] = project.ljust(32, b"\0")
+            path = Mock()
+            path.read_bytes.return_value = image + hashlib.sha256(image).digest()
+            self.assertEqual(image_id(path, flash), image[176:208].hex())
+            with self.assertRaisesRegex(ValueError, "Wrong image type"):
+                image_id(path, not flash)
+            path.read_bytes.return_value[-1] ^= 1
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                image_id(path, flash)
+
     @patch("obs_ui_smoke.time.sleep")
     @patch("obs_ui_smoke.assets", return_value={})
     def test_ui_rounds(self, assets, sleep):

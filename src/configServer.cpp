@@ -514,7 +514,7 @@ static void handleColdStartGPS(Request * req, Response * res);
 static void handleFactoryResetGPS(Request *, Response * res);
 static void handleBackup(Request * req, Response * res);
 static void handleBackupDownload(Request * req, Response * res);
-static void handleBackupRestore(Request * req, Response * res);
+template<bool jsonReply> static void handleBackupRestore(Request * req, Response * res);
 static void handleWifi(Request * req, Response * res);
 static void handleWifiDeleteAction(Request * req, Response * res);
 static void handleWifiSave(Request * req, Response * res);
@@ -540,7 +540,7 @@ static void handlePrivacyDeleteAction(Request *req, Response *res);
 static void handleSd(Request *req, Response *res);
 static void handleDeleteFiles(Request *req, Response *res);
 static void handleDelete(Request *req, Response *res);
-static void handleDeleteAction(Request *req, Response *res);
+template<bool jsonReply> static void handleDeleteAction(Request *req, Response *res);
 static void handleDownloadCert(Request *req, Response * res);
 static void handleSettingSecurity(Request *, Response * res);
 static void handleSettingSecurityAction(Request * req, Response * res);
@@ -696,6 +696,8 @@ static const Route routes[] = {
   {"/api/v1/files", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, false); }},
   {"/api/v1/tracks/upload", HTTP_POST, [](Request *q, Response *r) { api::fileAction(q, r, true); }, form},
   {"/api/v1/files/action", HTTP_POST, [](Request *q, Response *r) { api::fileAction(q, r, false); }, form},
+  {"/api/v1/settings/restore", HTTP_POST, handleBackupRestore<true>, {Body::Multipart, 16384}},
+  {"/api/v1/settings/reset", HTTP_POST, handleDeleteAction<true>, form},
   {"/api/v1/settings/portal", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "portal"); }, form},
   {"/api/v1/settings/wifi", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "wifi"); }, form},
   {"/api/v1/settings/bike", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "bike"); }, form},
@@ -711,7 +713,7 @@ static const Route routes[] = {
   {"/gps/factory", HTTP_POST, handleFactoryResetGPS, {Body::None, 0}},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
-  {"/settings/restore", HTTP_POST, handleBackupRestore, {Body::Multipart, 16384}},
+  {"/settings/restore", HTTP_POST, handleBackupRestore<false>, {Body::Multipart, 16384}},
   {"/settings/wifi", HTTP_GET, handleWifi},
   {"/settings/wifi/action", HTTP_POST, handleWifiSave, form},
   {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
@@ -725,7 +727,7 @@ static const Route routes[] = {
   {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction, form},
   {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
   {"/delete", HTTP_GET, handleDelete},
-  {"/delete", HTTP_POST, handleDeleteAction, form},
+  {"/delete", HTTP_POST, handleDeleteAction<false>, form},
   {"/privacy_action", HTTP_POST, handlePrivacyAction, form},
   {"/gps", HTTP_GET, handleGps},
   {"/upload", HTTP_GET, handleUpload},
@@ -1441,7 +1443,7 @@ static void handleBackupDownload(Request *, Response * res) {
   res->send(data.c_str(), data.length());
 }
 
-static void handleBackupRestore(Request *req, Response *res) {
+template<bool jsonReply> static void handleBackupRestore(Request *req, Response *res) {
   String json;
   bool invalid = false;
   const int uploadError = req->upload([&json, &invalid](const uint8_t *bytes, size_t count) {
@@ -1449,7 +1451,9 @@ static void handleBackupRestore(Request *req, Response *res) {
     return !invalid && json.concat(reinterpret_cast<const char *>(bytes), count);
   });
   if (uploadError || json.isEmpty()) {
-    res->error(invalid || !uploadError ? 400 : uploadError);
+    const int status = invalid || !uploadError ? 400 : uploadError;
+    if (jsonReply) return api::fail(res, "invalidBackup", status);
+    res->error(status);
     return;
   }
   sensorManager->detachInterrupts();
@@ -1462,6 +1466,10 @@ static void handleBackupRestore(Request *req, Response *res) {
     else theObsConfig->parseJson(previous);
   }
   sensorManager->attachInterrupts();
+  if (jsonReply) {
+    if (status == 200) return api::ok(res);
+    return api::fail(res, status == 400 ? "invalidBackup" : "storage", status);
+  }
   if (status == 200) sendPlainText(res, "OK");
   else res->error(status);
 }
@@ -2847,86 +2855,61 @@ static void handleDelete(Request *, Response * res) {
   sendHtml(res, html);
 }
 
-static void deleteFilesFromDirectory(File dir) {
-  File entry =  dir.openNextFile();
-  while (entry) {
-    if (!entry.isDirectory()) {
-      String fileName = entry.path();
-      entry.close();
-      log_i("Will delete %s", fileName.c_str());
-      SD.remove(fileName);
-    }
-    entry = dir.openNextFile();
-  }
-}
-
-static void deleteFilesFromDirectory(String dirName) {
-  File dir = SD.open(dirName);
-  if (dir.isDirectory()) {
-    deleteFilesFromDirectory(dir);
+static bool clearSdDirectory(const char *path, bool tracksOnly = false) {
+  if (!SD.exists(path)) return !tracksOnly;
+  File dir = SD.open(path);
+  if (!dir || !dir.isDirectory()) return false;
+  bool ok = true;
+  while (auto entry = dir.openNextFile()) {
+    if (entry.isDirectory()) continue;
+    String name = entry.path();
+    entry.close();
+    if (!tracksOnly || name.endsWith("obsdata.csv")) ok &= SD.remove(name);
   }
   dir.close();
+  if (!tracksOnly) ok &= SD.rmdir(path);
+  return ok;
 }
 
-static void deleteObsdataFiles() {
-  File dir = SD.open("/");
-  if (dir.isDirectory()) {
-    File entry =  dir.openNextFile();
-    while (entry) {
-      if (!entry.isDirectory()) {
-        String fileName = entry.path();
-        entry.close();
-        if (fileName.endsWith("obsdata.csv")) {
-          log_d("Will delete %s", fileName.c_str());
-          SD.remove(fileName);
-        }
-      }
-      entry = dir.openNextFile();
-    }
+static bool deleteAllFromSd() {
+  if (ensureSdIsAvailable().length()) return false;
+  bool ok = clearSdDirectory("/", true);
+  for (const char *dir : {"/trash", "/uploaded", "/sdflash"}) ok &= clearSdDirectory(dir);
+  const String files[] = {"/tracknumber.txt", "/aid_ini.ubx", LAST_MODIFIED_HEADER_FILE_NAME,
+                          ALP_DATA_FILE_NAME, ALP_NEW_DATA_FILE_NAME};
+  for (const auto &name : files) {
+    if (SD.exists(name)) ok &= SD.remove(name);
   }
-  dir.close();
+  return ok;
 }
 
-static void deleteAllFromSd() {
-  // ald_ini.ubx, tracknumber.txt, current_14d.*, *.obsdata.csv, sdflash/*, trash/*, uploaded/*
-  deleteFilesFromDirectory("/trash");
-  SD.rmdir("/trash");
-  deleteFilesFromDirectory("/uploaded");
-  SD.rmdir("/uploaded");
-  deleteFilesFromDirectory("/sdflash");
-  SD.rmdir("/sdflash");
-  SD.remove("/tracknumber.txt");
-  SD.remove("/aid_ini.ubx");
-  SD.remove(LAST_MODIFIED_HEADER_FILE_NAME);
-  SD.remove(ALP_DATA_FILE_NAME);
-  SD.remove(ALP_NEW_DATA_FILE_NAME);
-  deleteObsdataFiles();
-}
-
-static void handleDeleteAction(Request *req, Response * res) {
-  // TODO: Result page with status!
-  const auto &params = req->fields;
-
-  if (getParameter(params, "flash") == "on") {
+template<bool jsonReply> static void handleDeleteAction(Request *req, Response *res) {
+  auto selected = [&](const char *key) { return getParameter(req->fields, key) == "on"; };
+  JsonDocument result;
+  if (selected("flash")) {
     pendingAction = CertificateAction::Format;
+    result["flash"] = "queued";
   } else {
-    if (getParameter(params, "flashConfig") == "on") {
-      theObsConfig->removeConfig();
-    }
-    if (getParameter(params, "flashCert") == "on") {
+    if (selected("flashConfig")) result["flashConfig"] = theObsConfig->removeConfig() ? "done" : "failed";
+    if (selected("flashCert")) {
       pendingAction = CertificateAction::Replace;
+      result["flashCert"] = "queued";
     }
   }
-  if (getParameter(params, "config") == "on") {
+  if (selected("config")) {
 #ifdef CUSTOM_OBS_DEFAULT_CONFIG
-    theObsConfig->parseJson(CUSTOM_OBS_DEFAULT_CONFIG);
+    bool ok = theObsConfig->parseJson(CUSTOM_OBS_DEFAULT_CONFIG);
 #else
-    theObsConfig->parseJson("{}");
+    bool ok = theObsConfig->parseJson("{}");
 #endif
-    theObsConfig->fill(config);
+    if (ok) theObsConfig->fill(config);
+    result["config"] = ok ? "done" : "failed";
   }
-  if (getParameter(params, "sdcard") == "on") {
-    deleteAllFromSd();
+  if (selected("sdcard")) result["sdcard"] = deleteAllFromSd() ? "done" : "failed";
+  if (jsonReply) {
+    if (!result.size()) return api::fail(res, "invalid");
+    if (selected("flash") || selected("flashCert")) res->setStatusCode(202);
+    return api::reply(res, result);
   }
   if (req->header("Accept") == "application/json") return api::ok(res);
   sendRedirect(res, "/");

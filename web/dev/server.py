@@ -75,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
                                   firmware=versions["firmware"], flash=versions["flash"], online=True))
         if key == "settings":
             return self.send(settings)
+        if key == "settings/reset":
+            return self.send({k: "queued" if k in ("flash", "flashCert") else "done" for k in data})
+        if key == "settings/restore":
+            return self.send(dict(ok=True))
         if key.startswith("settings/"):
             section = key.split("/")[1]
             if section in ("zone", "wifi"):

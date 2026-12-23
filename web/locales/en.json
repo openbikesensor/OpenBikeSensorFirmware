@@ -115,6 +115,7 @@
   "hardware": "Hardware and firmware",
   "memoryGroup": "Memory and storage",
   "sensors": "Sensors",
+  "stream": "Live analyzer · 60 s",
   "capture": "Record up to 60 seconds",
   "stop": "Stop",
   "serial": "GPS serial capture",
@@ -257,5 +258,10 @@
   "customTiles": "Custom XYZ tiles",
   "cycleKey": "Thunderforest API key",
   "keyHelp": "Use your own key. It stays in this browser tab and goes only to Thunderforest. Leave blank to reuse the current key.",
-  "keyNeeded": "Enter your 32-character Thunderforest key under Settings › Maps for this tab."
+  "keyNeeded": "Enter your 32-character Thunderforest key under Settings › Maps for this tab.",
+  "invalidBackup": "Invalid configuration backup",
+  "restored": "Configuration restored. Restart the OBS to apply all settings.",
+  "done": "Completed",
+  "queued": "Queued for restart",
+  "failed": "Failed"
 }

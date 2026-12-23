@@ -116,9 +116,29 @@ The test compares every gzip asset to the local package. Each round waits
 500 ms to force a new connection, then reads GPS, sensors, settings and device
 details sequentially. The first request includes the TLS handshake. Compare
 internal free bytes, the low-water mark and the largest available block over
-time. Only the first directory page is timed. Use the existing HTTPS reuse test
+time. The test checks the root track count against all pages and times each page. Use the existing HTTPS reuse test
 for handshake counts and recovery. Run browser flows against synthetic data
 with `cd web && npm test`, including simulated update verification.
+
+### Opt-in browser update cycle
+
+This writes flash and stages firmware on SD. Use stable power, a verified recovery
+backup and trusted OBS images. The test boots the selected board in server mode.
+Install Chromium once with `cd web && npm ci && npx playwright install chromium`.
+Run from the repository root with the usual smoke-test Python environment.
+
+```sh
+python3 tools/obs_ui_update.py /dev/ttyUSB0 --expect 'OBS Classic' --install \
+  --firmware .pio/build/obs/firmware.bin --flash /path/to/flash.bin
+```
+
+Omit `--flash` to update only the main application. Do this first on older
+previews that lack build identifiers. The driver checks the USB-reported TLS
+fingerprint, uses the PIN in memory and runs the actual file installer in Chromium.
+It verifies the ELF identifiers from the ESP image descriptors after each upload.
+The USB monitor requests server mode when the application boots. Do not disconnect
+or reset during installation. If the browser times out, check the board and
+installed build before attempting another upload. This test never runs in CI.
 
 ### HTTPS routes and static assets
 

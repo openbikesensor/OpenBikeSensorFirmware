@@ -115,6 +115,7 @@
   "hardware": "Hardware und Firmware",
   "memoryGroup": "Speicher",
   "sensors": "Sensoren",
+  "stream": "Live-Analyse · 60 s",
   "capture": "Bis zu 60 Sekunden aufnehmen",
   "stop": "Stopp",
   "serial": "GPS-Seriellaufzeichnung",
@@ -257,5 +258,10 @@
   "customTiles": "Eigene XYZ-Kacheln",
   "cycleKey": "Thunderforest-API-Schlüssel",
   "keyHelp": "Nutze deinen eigenen Schlüssel. Er bleibt in diesem Tab und wird nur an Thunderforest gesendet. Leer lassen, um den vorhandenen Schlüssel weiterzuverwenden.",
-  "keyNeeded": "Gib für diesen Tab unter Einstellungen › Karten deinen 32-stelligen Thunderforest-Schlüssel ein."
+  "keyNeeded": "Gib für diesen Tab unter Einstellungen › Karten deinen 32-stelligen Thunderforest-Schlüssel ein.",
+  "invalidBackup": "Ungültige Sicherungsdatei",
+  "restored": "Konfiguration wiederhergestellt. OBS neu starten, um alle Einstellungen zu übernehmen.",
+  "done": "Erledigt",
+  "queued": "Neustart vorgemerkt",
+  "failed": "Fehlgeschlagen"
 }

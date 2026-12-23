@@ -404,7 +404,7 @@ test("About bike respects reduced motion and can turn around", async ({ page }) 
   await expect(page.locator(".wheel image")).toHaveCount(2);
   await page.locator(".rider").click();
   await expect(page.locator(".frame")).toHaveCSS("transform", "matrix(-1, 0, 0, 1, 0, 0)");
-  await page.locator(".parent-link").click();
+  await page.locator("nav a[href='#tracks']").click();
   await expect(page.locator("#ride")).toHaveCount(0);
 });
 
@@ -525,4 +525,70 @@ test("OpenCycleMap requires consent and keeps the key in this tab", async ({ pag
   await page.getByText("Save", { exact: true }).click();
   expect(await page.evaluate(() => sessionStorage.getItem("obs.cycleKey"))).toBeNull();
   expect(leaks).toEqual([]);
+});
+test("desktop actions replace More and mobile retains it", async ({ page }) => {
+  await page.goto("/ui/#gps");
+  const more = page.locator('nav a[href="#more"]');
+  await expect(more).toBeHidden();
+  await expect(page.locator("nav").getByText("Restart OBS")).toBeVisible();
+  await expect(page.locator('nav a[href="#bluetooth"]')).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 720 });
+  await more.click();
+  await expect(page.locator("#view").getByText("Restart OBS")).toBeVisible();
+});
+test("first page is readable while bulk actions wait", async ({ page }) => {
+  let resume;
+  const hold = new Promise((resolve) => (resume = resolve));
+  await page.route("**/api/v1/tracks?*", async (r) => {
+    const first = new URL(r.request().url()).searchParams.get("offset") === "0";
+    if (!first) await hold;
+    return r.fulfill({
+      json: {
+        files: [{ name: (first ? "early" : "late") + ".obsdata.csv", size: 500000 }],
+        more: first,
+      },
+    });
+  });
+  await page.goto("/ui/");
+  await expect(page.locator(".file")).toHaveCount(1);
+  await expect(page.getByText("Select all")).toHaveCount(0);
+  resume();
+  await expect(page.locator(".file")).toHaveCount(2);
+  await expect(page.getByText("Select all")).toBeVisible();
+});
+test("live GPS frames cross batches and stop cleanly", async ({ page }) => {
+  let offset = 0;
+  await page.route("**/api/v1/gps/capture", (r) => {
+    const chunk = Buffer.from(offset ? "LL,,,,,,V\r\n" : "$GPG");
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(offset);
+    offset += chunk.length;
+    return r.fulfill({ body: Buffer.concat([header, chunk]) });
+  });
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/ui/#gps");
+  await page.getByText("GPS serial capture").click();
+  await page.getByText("Live analyzer · 60 s").click();
+  await expect(page.frameLocator("iframe").locator("#log")).toContainText("GLL");
+  await page.getByText("Stop", { exact: true }).click();
+  await expect(page.getByText("Download", { exact: true })).toBeVisible();
+});
+test("restore errors and partial resets have distinct outcomes", async ({ page }) => {
+  await page.route("**/api/v1/settings/restore", (r) =>
+    r.fulfill({ status: 400, json: { error: "invalidBackup" } }),
+  );
+  await page.route("**/api/v1/settings/reset", (r) =>
+    r.fulfill({ status: 202, json: { sdcard: "failed", flashCert: "queued" } }),
+  );
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/ui/#backup");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "broken.json", mimeType: "application/json", buffer: Buffer.from("{") });
+  await page.locator("button").filter({ hasText: "Restore configuration from JSON" }).click();
+  await expect(page.locator("#notice")).toContainText("Invalid configuration backup");
+  await page.locator("[name=sdcard]").check();
+  await page.locator("[name=flashCert]").check();
+  await page.getByRole("button", { name: "Reset selected items" }).click();
+  await expect(page.locator("#notice")).toContainText(/Failed.*Queued/);
 });

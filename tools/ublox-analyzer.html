@@ -204,6 +204,27 @@ function demoData(){let a=[];const p=new Uint8Array(92),d=new DataView(p.buffer)
 function runDemo(){mode='demo';reset();epoch++;for(const a of demoData()){const n=Math.floor(a.length/2);capture(a.subarray(0,n),null);capture(a.subarray(n),null);}framer.flush();setStatus('Demo · synthetische Nachrichten · keine echten RX-Zeiten');dirty=true;render(true);}
 $('connect').onclick=connect;$('disconnect').onclick=disconnect;$('clear').onclick=()=>{epoch++;reset(mode==='live');};$('pause').onclick=()=>{paused=!paused;$('pause').textContent=tr(paused?'Ansicht fortsetzen':'Ansicht anhalten');if(!paused)render(true);};$('demo').onclick=runDemo;$('import').onclick=()=>$('file').click();$('file').onchange=async()=>{const file=$('file').files[0];if(!file)return;opening=true;controls();try{mode='import';epoch++;reset();const stream=file.stream().getReader();try{for(;;){const {value,done}=await stream.read();if(done)break;capture(value,null);}}finally{stream.releaseLock();}framer.flush();setStatus('Log: '+file.name+' · keine RX-Zeitstempel');}catch(e){setStatus('Import: '+e.message,true);}finally{$('file').value='';opening=false;controls();dirty=true;render(true);}};
 $('export').onclick=()=>{if(!rawSize){setStatus('Keine Rohdaten vorhanden.');return;}const url=URL.createObjectURL(new Blob(rawChunks,{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download='ublox-'+new Date().toISOString().replace(/[:.]/g,'-')+'.bin';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};$('log').onclick=e=>{const tr=e.target.closest('tr[data-id]');if(!tr)return;chooseFrame(frames.find(f=>f.id===Number(tr.dataset.id)));};$('types').onclick=e=>{const tr=e.target.closest('tr[data-key]');if(tr)chooseFrame(types.get(tr.dataset.key)?.latest);};$('prevMsg').onclick=()=>moveHistory(-1);$('nextMsg').onclick=()=>moveHistory(1);$('latestMsg').onclick=()=>moveHistory(Infinity);$('baud').onchange=()=>{$('customBaud').hidden=$('baud').value!=='custom';};for(const id of ['protocol','filter','errors','follow','gaps'])$(id).addEventListener('input',()=>{dirty=true;render(true);});window.addEventListener('resize',()=>{dirty=true;render();});if(navigator.serial)navigator.serial.addEventListener('disconnect',e=>{if(e.target===port||e.port===port)disconnect();});else setStatus('Web Serial nicht verfügbar · Demo und Logimport nutzbar',true);$('detail').addEventListener('click',e=>{const row=e.target.closest('[data-field]');if(row){selectField(+row.dataset.field);jumpHex();}else if(e.target.closest('#hexJump'))jumpHex();else if(e.target.closest('#fieldBack')){const row=$('detail').querySelector('.fieldpick.active');if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'center'});}} });$('detail').addEventListener('keydown',e=>{const row=e.target.closest('[data-field]');if(row&&['Enter',' '].includes(e.key)){e.preventDefault();selectField(+row.dataset.field);jumpHex();}});$('epochs').addEventListener('toggle',()=>renderEpochs(currentFrame()));$('epochMode').onchange=()=>{epochPick=null;renderEpochs(currentFrame());};$('epochPrev').onclick=()=>navigateEpoch(-1);$('epochNext').onclick=()=>navigateEpoch(1);$('epochLatest').onclick=()=>{$('epochMode').value='latest';epochPick=null;renderEpochs(currentFrame());};$('epochRows').onclick=e=>{const row=e.target.closest('[data-epoch-id]');if(row)chooseFrame(frames.find(f=>f.id===+row.dataset.epochId));};initLanguage();controls();setInterval(()=>render(),250);render(true);
+// Keep the framer across HTTPS batches. Never join packets across a gap.
+window.startObsStream = () => {
+  mode = 'obs';
+  epoch++;
+  reset();
+  opening = true;
+  controls();
+  setStatus('OBS · GPS');
+};
+window.appendObsStream = (bytes, gap) => {
+  if (gap) framer.flush();
+  capture(bytes, performance.now() - base);
+  render();
+};
+window.finishObsStream = () => {
+  framer.flush();
+  opening = false;
+  controls();
+  render(true);
+  setStatus('OBS · ' + totalBytes + ' B');
+};
 // Binary captures from the authenticated OBS preview.
 window.loadObsCapture = bytes => {
   mode = 'import';

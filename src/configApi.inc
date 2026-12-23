@@ -34,7 +34,10 @@ void status(Request *, Response *res) {
 
 void update(Request *, Response *res) {
   JsonDocument d;
-  d["flash"] = Firmware::getFlashAppVersion();
+  String flashBuild;
+  d["flash"] = Firmware::getFlashAppVersion(&flashBuild);
+  d["flashBuild"] = flashBuild;
+  d["firmwareBuild"] = Firmware::runningBuild();
   d["firmware"] = OBSVersion;
   d["result"] = firmwareDownloadStatus;
   d["failed"] = firmwareDownloadFailed;

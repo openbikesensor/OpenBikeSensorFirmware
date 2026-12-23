@@ -82,16 +82,24 @@ function upload(path, file, progress) {
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) progress.value = e.loaded / e.total;
         };
-        xhr.onload = () =>
-          xhr.status >= 200 && xhr.status < 300
-            ? resolve()
-            : reject(Error(xhr.responseText.slice(0, 120)));
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) return resolve();
+          let message = xhr.responseText.slice(0, 120);
+          if (xhr.getResponseHeader("Content-Type")?.includes("application/json")) {
+            try {
+              message = JSON.parse(xhr.responseText).error;
+            } catch {
+              message = "incomplete";
+            }
+          }
+          reject(Error(message || "unknown"));
+        };
         xhr.onerror = xhr.ontimeout = () => reject(Error("unknown"));
         xhr.send(data);
       }),
   );
 }
-function analyzer(kind, data) {
+function analyzer(kind, data, mount = view) {
   const frame = el("iframe", { title: t(kind), allowFullscreen: true });
   const signal = current.signal;
   return serial(
@@ -120,8 +128,8 @@ function analyzer(kind, data) {
                   : null;
                 distances.set(data.path, { size: data.size, metres });
               });
-            } else child.loadObsCapture(data);
-            resolve();
+            } else if (data) child.loadObsCapture(data);
+            resolve(child);
           } catch {
             reject(Error("incomplete"));
           }
@@ -132,7 +140,7 @@ function analyzer(kind, data) {
           toggle.textContent = t(expanded ? "collapse" : "expand");
         });
         const pane = stack(row(toggle), frame);
-        view.append(pane);
+        mount.append(pane);
       }),
   );
 }

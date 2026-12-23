@@ -465,7 +465,7 @@ function fileUpload(key, path, accept, after) {
       if (!file || !confirm(t(key) + " · " + file.name + "?")) return;
       progress.hidden = false;
       await upload(path, file, progress);
-      await after();
+      await after(file);
     }),
     progress,
   );
@@ -484,8 +484,17 @@ function backupSettings() {
         const data = Object.fromEntries(new FormData(reset));
         if (!Object.keys(data).length || !confirm(Object.keys(data).map(t).join("\n") + "?"))
           return;
-        await request("/delete", data);
-        notice(t("restartNeeded"));
+        const result = await api("settings/reset", data);
+        clearFiles();
+        counts.clear();
+        showTrackCount();
+        reset.reset();
+        notice(
+          Object.entries(result)
+            .map(([key, state]) => t(key) + " · " + t(state))
+            .join(" / "),
+          Object.values(result).includes("failed"),
+        );
       },
       "danger",
     ),
@@ -494,7 +503,10 @@ function backupSettings() {
     card(
       hint("secretBackup"),
       link("download", "/settings/backup.json"),
-      fileUpload("restore", "/settings/restore", ".json", () => navigate(true)),
+      fileUpload("restore", "/api/v1/settings/restore", ".json", async () => {
+        await navigate(true);
+        notice(t("restored"));
+      }),
     ),
     reset,
   );

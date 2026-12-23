@@ -322,6 +322,8 @@ canvas {
   .desktop {
     display: block;
   }
+  nav a[href="#more"],
+  .parent-link[href="#more"],
   .mobile {
     display: none;
   }

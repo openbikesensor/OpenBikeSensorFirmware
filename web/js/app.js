@@ -96,18 +96,18 @@ function about() {
 }
 function menu(key) {
   view.append(el("div", { className: "grid" }, ...menus[key].map((k) => link(k, "#" + k, "tile"))));
-  if (key === "more")
-    view.append(
-      row(
-        link("original", "/"),
-        button("reboot", async () => {
-          if (confirm(t("reboot") + "?")) {
-            await api("reboot", {});
-            notice(t("restartNeeded"));
-          }
-        }),
-      ),
-    );
+  if (key === "more") view.append(deviceActions());
+}
+function deviceActions() {
+  return row(
+    link("original", "/"),
+    button("reboot", async () => {
+      if (confirm(t("reboot") + "?")) {
+        await api("reboot", {});
+        notice(t("restartNeeded"));
+      }
+    }),
+  );
 }
 function parentLink(page, arg, source) {
   const back = $(".parent-link");
@@ -139,7 +139,7 @@ async function navigate(force = false) {
   document.documentElement.lang = lang;
   $("#language").textContent = lang === "en" ? "DE" : "EN";
   nav.replaceChildren();
-  for (const k of ["tracks", "update", "settings", "more", "device", "sd", "gps", "about"]) {
+  for (const k of ["tracks", "update", "settings", "more", ...menus.more]) {
     const a = link(k, "#" + k, menus.more.includes(k) ? "desktop" : "");
     if (
       k === page ||
@@ -177,6 +177,7 @@ async function navigate(force = false) {
     }
     nav.append(a);
   }
+  nav.append(el("div", { className: "desktop" }, deviceActions()));
   $("#version").textContent = device.firmware ? device.hardware + " · " + device.firmware : "";
   $("#name").textContent = device.name || "OpenBikeSensor";
   $("h1").textContent = t(page);

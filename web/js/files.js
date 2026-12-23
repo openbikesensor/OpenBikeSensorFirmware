@@ -272,6 +272,23 @@ async function fileBrowser(tracks, path, signal) {
       for (const f of page.files)
         files.push({ ...f, path: (dir === "/" ? "" : dir) + "/" + f.name });
       if (!page.more) break;
+      // Keep the first page readable while the device scans the rest.
+      if (!offset) {
+        const preview = card();
+        for (const file of files) {
+          if (!hidden && file.name.startsWith(".")) continue;
+          preview.append(
+            el(
+              "div",
+              { className: "row file" },
+              el("strong", {}, trackTime(file.name)),
+              hint(bytes(file.size)),
+              isTrack(file.name) ? analyzeLink(file.path) : null,
+            ),
+          );
+        }
+        content.replaceChildren(el("div", { role: "status" }, t("loading")), preview);
+      }
     }
     if (directories.size >= 12) directories.delete(directories.keys().next().value);
     directories.set(key, { time: Date.now(), files });

@@ -105,10 +105,17 @@ async function updates(signal) {
     forms = el("div", { className: "grid" });
   const unsafe = check("unsafe", false);
   let installing = false;
-  async function verify(flash, tag, baseline) {
+  async function verify(flash, tag, baseline, file) {
+    // ESP-IDF app_elf_sha256 follows the image and segment headers plus 144 descriptor bytes.
+    const build =
+      file && file.size >= 208
+        ? Array.from(new Uint8Array(await file.slice(176, 208).arrayBuffer()), (b) =>
+            b.toString(16).padStart(2, "0"),
+          ).join("")
+        : null;
     status.replaceChildren(t("reconnect"));
     status.scrollIntoView({ block: "nearest" });
-    for (const ms of [2000, 4000, 8000, 12000, 15000]) {
+    for (const ms of [2000, 4000, 8000, 12000, 15000, 15000, 15000, 15000]) {
       await new Promise((resolve) => setTimeout(resolve, ms));
       if (signal.aborted) return;
       let next;
@@ -122,10 +129,13 @@ async function updates(signal) {
         status.replaceChildren(next.result);
         return;
       }
-      if (
-        version &&
-        (tag ? version.replace(/^v/, "") === tag.replace(/^v/, "") : version !== baseline)
-      ) {
+      const installed = flash ? next.flashBuild : next.firmwareBuild;
+      const matches = tag
+        ? version?.replace(/^v/, "") === tag.replace(/^v/, "")
+        : build && installed
+          ? build === installed
+          : version !== baseline;
+      if (version && matches) {
         info[flash ? "flash" : "firmware"] = version;
         device[flash ? "flash" : "firmware"] = version;
         updateBadge();
@@ -200,7 +210,9 @@ async function updates(signal) {
         buttons,
       );
     }
-    const manual = fileUpload("binary", target, ".bin", () => verify(flash, null, version));
+    const manual = fileUpload("binary", target, ".bin", (file) =>
+      verify(flash, null, version, file),
+    );
     const node = card(installed, list, details("manual", hint("manualHelp"), manual));
     return Object.assign(node, {
       show,

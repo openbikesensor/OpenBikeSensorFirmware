@@ -54,7 +54,8 @@ class Firmware {
     bool downloadToFlash(String url, std::function<void(uint32_t, uint32_t)> progress, bool unsafe);
     String getLastMessage();
 
-    static String getFlashAppVersion();
+    static String getFlashAppVersion(String *build = nullptr);
+    static String runningBuild();
     static String checkSdFirmware(const char *filename);
     static bool switchToFlashApp();
 

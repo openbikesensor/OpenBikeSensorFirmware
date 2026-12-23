@@ -186,7 +186,24 @@ const esp_partition_t* Firmware::findEspFlashAppPartition() {
   return nullptr;
 }
 
-String Firmware::getFlashAppVersion() {
+static String buildId(const esp_app_desc_t &desc) {
+  const char hex[] = "0123456789abcdef";
+  String id;
+  id.reserve(64);
+  for (uint8_t b : desc.app_elf_sha256) {
+    id += hex[b >> 4];
+    id += hex[b & 15];
+  }
+  return id;
+}
+
+String Firmware::runningBuild() {
+  esp_app_desc_t desc;
+  if (esp_ota_get_partition_description(esp_ota_get_running_partition(), &desc) != ESP_OK) return {};
+  return buildId(desc);
+}
+
+String Firmware::getFlashAppVersion(String *build) {
   const esp_partition_t *part = findEspFlashAppPartition();
   if (!part) return {};
   esp_app_desc_t app_desc;
@@ -194,6 +211,7 @@ String Firmware::getFlashAppVersion() {
   String version;
   if (ret == ESP_OK) {
     version = app_desc.version;
+    if (build) *build = buildId(app_desc);
   }
   return version;
 }
@@ -222,8 +240,16 @@ String Firmware::checkSdFirmware(const char *filename) {
     return error;
   }
   const size_t fileSize = f.size();
-  if (fileSize <= SHA256_HASH_LEN || fileSize > APP_PARTITION_SIZE) {
+  esp_app_desc_t desc;
+  const size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+  if (fileSize < offset + sizeof(desc) + SHA256_HASH_LEN || fileSize > APP_PARTITION_SIZE) {
     error = "Invalid firmware size.";
+  } else if (f.read() != ESP_IMAGE_HEADER_MAGIC || !f.seek(offset) ||
+             f.read(reinterpret_cast<uint8_t *>(&desc), sizeof(desc)) != sizeof(desc) ||
+             desc.magic_word != ESP_APP_DESC_MAGIC_WORD || !f.seek(0)) {
+    error = "Invalid ESP application.";
+  } else if (!strncmp(desc.project_name, OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME.c_str(), sizeof(desc.project_name))) {
+    error = "Use the Flash App installer for this image.";
   } else {
     uint8_t shaResult[SHA256_HASH_LEN];
     if (!calculateSha256(f, shaResult, fileSize - SHA256_HASH_LEN)) return "Read failed.";

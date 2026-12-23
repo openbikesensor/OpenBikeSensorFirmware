@@ -133,46 +133,71 @@ function captureControls(signal) {
     stop = true;
   });
   cancel.hidden = true;
-  const start = button("capture", async () => {
+  const monitor = stack();
+  const start = button("capture", () => record(false));
+  const stream = button("stream", () => record(true));
+  async function record(liveDecode) {
     if (!confirm(t("rawWarning"))) return;
-    running = true;
+    start.disabled = stream.disabled = running = true;
+    monitor.replaceChildren();
+    output.replaceChildren(hint("loading"));
+    let decoder,
+      started = false,
+      offset = 0;
     stop = false;
     cancel.hidden = false;
     const chunks = [];
     let total = 0,
       lost = 0;
     try {
+      if (liveDecode) {
+        decoder = await analyzer("gps", null, monitor);
+        if (signal.aborted || stop) return;
+        decoder.startObsStream();
+        cancel.scrollIntoView({ block: "start" });
+      }
       await api("gps/capture/start", {});
+      started = true;
       const end = Date.now() + 59000;
       while (!stop && !signal.aborted && !document.hidden && Date.now() < end) {
         await new Promise((resolve) => setTimeout(resolve, 500));
-        if (signal.aborted) break;
+        if (signal.aborted || stop || document.hidden) break;
         const blob = await request("/api/v1/gps/capture", null, "blob", signal);
         const data = await blob.arrayBuffer();
         if (data.byteLength < 8) throw Error("incomplete");
         const header = new DataView(data);
         lost = Math.max(header.getUint32(4, true), header.getUint32(0, true) - total);
-        chunks.push(data.slice(8));
+        const chunk = data.slice(8);
+        chunks.push(chunk);
+        decoder?.appendObsStream(new Uint8Array(chunk), header.getUint32(0, true) !== offset);
+        offset = header.getUint32(0, true) + chunk.byteLength;
         total += data.byteLength - 8;
         output.replaceChildren(bytes(total) + " · " + t("dropped") + " " + lost);
       }
     } finally {
-      running = false;
+      if (started) await api("gps/capture/stop", {}).catch(() => {});
+      start.disabled = stream.disabled = running = false;
+      if (!signal.aborted) decoder?.finishObsStream();
+      if (!total) output.replaceChildren();
       cancel.hidden = true;
-      await api("gps/capture/stop", {}).catch(() => {});
       if (total && !signal.aborted) {
         const log = new Blob(chunks);
         output.append(
           row(
             button("download", () => download(log, "OBS.ubx")),
-            button("analyze", async () => analyzer("gps", new Uint8Array(await log.arrayBuffer()))),
+            decoder
+              ? null
+              : button("analyze", async () => {
+                  monitor.replaceChildren();
+                  await analyzer("gps", new Uint8Array(await log.arrayBuffer()), monitor);
+                }),
           ),
         );
       }
     }
-  });
+  }
   return {
-    node: details("serial", hint("rawWarning"), row(start, cancel), output),
+    node: details("serial", hint("rawWarning"), row(stream, start, cancel), output, monitor),
     busy: () => running,
   };
 }
