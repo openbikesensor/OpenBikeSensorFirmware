@@ -145,6 +145,7 @@ function upload(path, file, progress) {
       }),
   );
 }
+const wideScreen = matchMedia("(min-width: 900px)");
 function analyzer(kind, data, mount = view, parsing) {
   const frame = el("iframe", { title: t(kind), allowFullscreen: true });
   const signal = current.signal;
@@ -169,7 +170,10 @@ function analyzer(kind, data, mount = view, parsing) {
               const tool = child.OBSAnalyzer;
               parsing?.();
               await tool.loadText(data.text, data.name);
-              if (!signal.aborted && tool.state.distance) {
+              if (signal.aborted) return;
+              // Leave the loading and parsing progress visible until the ride is ready.
+              if (!wideScreen.matches) setExpanded(true);
+              if (tool.state.distance) {
                 const metres = tool.state.connected.some(Boolean)
                   ? tool.state.distance.at(-1)
                   : null;
@@ -182,10 +186,11 @@ function analyzer(kind, data, mount = view, parsing) {
           }
         };
         frame.src = analyzers[kind] + (kind === "gps" ? "#obs-" + lang : "");
-        const toggle = button("expand", () => {
-          const expanded = pane.classList.toggle("expanded");
+        function setExpanded(expanded) {
+          pane.classList.toggle("expanded", expanded);
           toggle.textContent = t(expanded ? "collapse" : "expand");
-        });
+        }
+        const toggle = button("expand", () => setExpanded(!pane.classList.contains("expanded")));
         const pane = stack(row(toggle), frame);
         mount.append(pane);
       }),

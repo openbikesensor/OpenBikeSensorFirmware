@@ -43,8 +43,8 @@ async function capture(browser) {
   await page.getByText("Analyze", { exact: true }).first().click();
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("#workspace")).toBeVisible();
+  await expect(page.getByText("Exit expanded view")).toBeVisible();
   await shot("analysis");
-  await page.getByText("Expand analyzer").click();
   await frame.locator('[data-view="events"]').click();
   const events = frame.locator('[data-panel="events"] tbody tr');
   await expect(events).toHaveCount(4);

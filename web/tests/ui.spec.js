@@ -191,6 +191,7 @@ test("portal check and sequential file actions", async ({ page }) => {
   await expect(page.getByText("Done")).toBeVisible();
 });
 test("GPS capture and offline decode", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 });
   await page.goto("./#gps");
   page.on("dialog", (d) => d.accept());
   await page.locator("#view").getByText("GPS serial", { exact: true }).click();
@@ -199,6 +200,7 @@ test("GPS capture and offline decode", async ({ page }) => {
   await page.getByText("Stop", { exact: true }).click();
   await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await expect(page.frameLocator("iframe").locator("#stats")).toBeVisible();
+  await expect(page.getByText("Expand analyzer")).toBeVisible();
 });
 test("missing SD and receiver, validation and offline updates", async ({ page }) => {
   await page.route("**/api/v1/tracks?*", (r) =>
@@ -922,6 +924,7 @@ test("only complete OBS headers without data are selected, never moved automatic
 });
 
 test("track transfer and analyzer startup report progress and finish cleanly", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 });
   let resumeFile, resumeTool;
   const file = new Promise((resolve) => (resumeFile = resolve));
   const tool = new Promise((resolve) => (resumeTool = resolve));
@@ -938,9 +941,18 @@ test("track transfer and analyzer startup report progress and finish cleanly", a
   await expect(page.getByRole("progressbar", { name: /Reading track/ })).toBeVisible();
   resumeFile();
   await expect(page.getByRole("progressbar", { name: /Loading analyzer/ })).toBeVisible();
+  await expect(page.locator(".expanded")).toHaveCount(0);
   resumeTool();
   await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
   await expect(page.locator("#view progress")).toHaveCount(0);
+  await expect(page.locator(".expanded iframe")).toBeInViewport();
+  await page.getByText("Exit expanded view").click();
+  await page.getByText("File actions").click();
+  await expect(page.getByRole("link", { name: "Download" })).toBeVisible();
+  await page.getByText("Expand analyzer").click();
+  await page.goBack();
+  await expect(page.locator(".file").first()).toBeVisible();
+  await expect(page.locator(".expanded")).toHaveCount(0);
 });
 
 test("open GPS capture stops when hidden and does not restart", async ({ page }) => {
@@ -1156,6 +1168,9 @@ test("track conflicts keep both files and cancelling deletion sends no request",
 test("root and preview deep links load the same UI with private details on demand", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.addInitScript(() => localStorage.setItem("obs.language", "de"));
+  await page.route("**/sd?path=%2Fride.obsdata.csv", (route) =>
+    route.fulfill({ path: "dev/fixtures/ride.csv", contentType: "text/csv" }),
+  );
   for (const entry of ["/", "/ui/"]) {
     await page.goto(entry + "#device");
     await page.getByText("Technische Details", { exact: true }).click();
@@ -1169,6 +1184,7 @@ test("root and preview deep links load the same UI with private details on deman
     await expect(page.locator('#view a[href="/legacy/"]')).toBeVisible();
     await expect(page.locator('#view a[href="/"]')).toHaveCount(0);
     await page.goto(entry + "#track/%2Fride.obsdata.csv");
+    await expect(page.getByText("Vergrößerte Ansicht schließen")).toBeVisible();
     await expect(page.frameLocator("iframe").locator("#workspace")).toBeVisible();
   }
 });

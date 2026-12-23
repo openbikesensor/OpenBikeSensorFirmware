@@ -348,7 +348,7 @@ async function track(path, signal) {
   });
   const tools = details("trackActions", actions);
   tools.querySelector("summary").append(el("br"), hint(file.name));
-  tools.open = matchMedia("(min-width: 900px)").matches;
+  tools.open = wideScreen.matches;
   view.append(tools);
   const progress = fileProgress("readingTrack");
   view.append(progress.node);
