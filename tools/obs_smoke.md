@@ -133,7 +133,12 @@ python3 tools/obs_ui_update.py /dev/ttyUSB0 --expect 'OBS Classic' --install \
 ```
 
 Omit `--flash` to update only the main application. Do this first on older
-previews that lack build identifiers. The driver checks the USB-reported TLS
+previews that lack build identifiers. With an existing /sdflash directory, add
+`--interrupt` to disconnect during firmware staging before the full cycle.
+The driver checks the installed state and staging file names and sizes after
+disconnecting. It never interrupts a direct Flash App write.
+
+The driver checks the USB-reported TLS
 fingerprint, uses the PIN in memory and runs the actual file installer in Chromium.
 It verifies the ELF identifiers from the ESP image descriptors after each upload.
 The USB monitor requests server mode when the application boots. Do not disconnect

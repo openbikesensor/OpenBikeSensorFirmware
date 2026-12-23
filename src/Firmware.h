@@ -37,9 +37,11 @@ public:
   ~FlashAppWriter() { if (handle) esp_ota_abort(handle); }
   bool write(const uint8_t *data, size_t count);
   bool finish();
+  bool acceptedHeader() const { return validHeader; }
   size_t written() const { return received; }
 private:
   esp_ota_handle_t handle = 0;
+  bool validHeader = false;
   size_t received = 0;
   uint8_t header[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
 };

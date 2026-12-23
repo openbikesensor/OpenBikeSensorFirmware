@@ -102,6 +102,7 @@ bool FlashAppWriter::write(const uint8_t *data, size_t count) {
         strncmp(desc.project_name, OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME.c_str(), sizeof(desc.project_name))) {
       return false;
     }
+    validHeader = true;
     const auto *target = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
     if (!target || target == esp_ota_get_running_partition() ||
         esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK ||

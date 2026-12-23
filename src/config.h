@@ -136,7 +136,7 @@ class ObsConfig {
     /* free memory allocated by json document. */
     void releaseJson();
     String asJsonString() const;
-    bool parseJson(const String &json);
+    bool parseJson(const String &json, bool restoring = false);
 
     static const String PROPERTY_OBS_NAME;
     static const String PROPERTY_NAME;

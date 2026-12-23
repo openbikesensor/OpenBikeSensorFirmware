@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in bench test. Replaces firmware via the real SPA and watches the USB boot log."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import time
 
 import serial
+import urllib3
 
 from obs_smoke import CertificateCheck, check, server
 
@@ -25,12 +27,48 @@ def image_id(path, flash):
     return data[176:208].hex()
 
 
+def interrupt_firmware(port, pool, headers, firmware, fingerprint):
+    """Disconnect during SD staging only. Flash App writes are direct to OTA 1."""
+    def read(path):
+        response = pool.request("GET", "/api/v1/" + path, headers={**headers, "Connection": "close"})
+        check(response.status == 200, "Failed recovery check for " + path)
+        return json.loads(response.data)
+
+    def staged_files():
+        listing = read("files?path=%2Fsdflash")
+        check(not listing["more"], "Unexpectedly large staging directory")
+        return {entry["name"]: entry["size"] for entry in listing["files"]}
+
+    before = read("update/status")
+    files = staged_files()
+    check("obsnew.tmp" not in files and "obsold.tmp" not in files, "Unresolved SD staging files")
+    with firmware.open("rb") as source:
+        prefix = source.read(65536)
+    body = (b'--obs\r\nContent-Disposition: form-data; name="upload"; filename="firmware.bin"\r\n'
+            b'Content-Type: application/octet-stream\r\n\r\n' + prefix)
+    with closing(urllib3.connection.HTTPSConnection(pool.host, assert_fingerprint=fingerprint,
+                                                    cert_reqs="CERT_NONE", timeout=15)) as peer:
+        peer.request("POST", "/updatesd", body=body, headers={
+            **headers, "Content-Type": "multipart/form-data; boundary=obs",
+            "Content-Length": str(len(body) + 65536)})
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        if b"Receiving firmware file for SD staging" in port.readline():
+            break
+    else:
+        raise ValueError("Did not observe SD staging")
+    check(read("update/status") == before, "Update state changed after aborted transfer")
+    check(staged_files() == files, "Staging directory changed after aborted transfer")
+    print("Interrupted firmware transfer recovered. Staging names and sizes unchanged.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port")
     parser.add_argument("--expect", required=True)
     parser.add_argument("--firmware", required=True, type=Path)
     parser.add_argument("--flash", type=Path, help="Also replace the Flash App first")
+    parser.add_argument("--interrupt", action="store_true", help="Abort one SD upload before installing")
     parser.add_argument("--install", action="store_true", required=True, help="Write the selected images")
     args = parser.parse_args()
     images = []
@@ -44,6 +82,8 @@ def main():
         with server(port, failures, args.expect, certificate, raw_session=True) as session:
             check(session and not failures, "Board preflight failed")
             pool, headers = session
+            if args.interrupt:
+                interrupt_firmware(port, pool, headers, args.firmware, certificate.fingerprint)
             host = pool.host
             pool.close()
             pem = ssl.get_server_certificate((host, 443), timeout=10)
@@ -55,7 +95,7 @@ def main():
                 browser.stdin.write(json.dumps(params))
                 browser.stdin.close()
                 deadline = time.monotonic() + 600
-                boots = 0
+                boots = flash_boots = 0
                 ready = False
                 try:
                     while browser.poll() is None:
@@ -67,11 +107,20 @@ def main():
                             print("Application boot detected", flush=True)
                         if b"Native HTTPS ready" in line:
                             ready = True
-                        if b"Firmware validated." in line or b"OpenBikeSensorFlash version" in line:
-                            print("Firmware validated" if b"validated" in line else "Flash App started", flush=True)
+                        if b"Firmware validated." in line:
+                            print("Firmware validated", flush=True)
+                        if b"OpenBikeSensorFlash version" in line:
+                            flash_boots += 1
+                            print(f"Flash App start {flash_boots}", flush=True)
+                        if b"Reset reason 0x" in line:
+                            reason = line.split(b"Reset reason ")[-1].split(b".")[0]
+                            print("Flash App reset reason", reason.decode(errors="replace"))
+                        if b"UPDATE FAILED" in line or b"Checksum mismatch" in line:
+                            print("Flash App reported an installation error", flush=True)
                         check(not any(msg in line for msg in (b"Guru Meditation", b"Brownout detector", b"panic'ed")),
                               "Crash during update")
                     check(browser.returncode == 0, "UI update failed")
+                    check(flash_boots == 1, f"Unexpected Flash App boot count: {flash_boots}")
                     check(boots == 1 and ready, "Expected one application boot into HTTPS server mode")
                 finally:
                     if browser.poll() is None:

@@ -78,6 +78,7 @@ function upload(path, file, progress) {
           data = new FormData();
         data.append("upload", file);
         xhr.open("POST", path);
+        xhr.setRequestHeader("Accept", "application/json");
         xhr.timeout = 240000;
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) progress.value = e.loaded / e.total;

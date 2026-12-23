@@ -263,5 +263,9 @@
   "restored": "Configuration restored. Restart the OBS to apply all settings.",
   "done": "Completed",
   "queued": "Queued for restart",
-  "failed": "Failed"
+  "failed": "Failed",
+  "badFlash": "Invalid Flash App image. Choose a complete flash.bin file.",
+  "flashInterrupted": "Flash App installation failed. Check its version and reinstall flash.bin before updating the firmware.",
+  "badFirmware": "Firmware image invalid or incomplete. Download firmware.bin again and select it here.",
+  "staging": "Cannot stage firmware. Check the SD card and available space."
 }

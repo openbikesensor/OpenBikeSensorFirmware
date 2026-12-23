@@ -263,5 +263,9 @@
   "restored": "Konfiguration wiederhergestellt. OBS neu starten, um alle Einstellungen zu übernehmen.",
   "done": "Erledigt",
   "queued": "Neustart vorgemerkt",
-  "failed": "Fehlgeschlagen"
+  "failed": "Fehlgeschlagen",
+  "badFlash": "Ungültige Flash-App-Datei. Bitte eine vollständige flash.bin auswählen.",
+  "flashInterrupted": "Installation der Flash App fehlgeschlagen. Version prüfen und vor dem Firmware-Update flash.bin erneut installieren.",
+  "badFirmware": "Firmware-Datei ungültig oder unvollständig. firmware.bin erneut herunterladen und auswählen.",
+  "staging": "Firmware kann nicht vorbereitet werden. SD-Karte und freien Speicher prüfen."
 }

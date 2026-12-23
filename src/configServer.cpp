@@ -1460,7 +1460,7 @@ template<bool jsonReply> static void handleBackupRestore(Request *req, Response 
   const String previous = theObsConfig->asJsonString();
   int status = 500;
   if (previous.length()) {
-    if (!theObsConfig->parseJson(json)) status = 400;
+    if (!theObsConfig->parseJson(json, true)) status = 400;
     else if (theObsConfig->saveConfig()) status = 200;
     if (status == 200) theObsConfig->fill(config);
     else theObsConfig->parseJson(previous);
@@ -2035,12 +2035,18 @@ static void handleFlashFileUpdateAction(Request *req, Response *res) {
     obsDisplay->drawWaitBar(4, writer.written() / 4096);
     return true;
   });
+  const bool json = req->header("Accept") == "application/json";
   if (!uploadError && writer.finish()) {
-    sendHtml(res, "Flash App update successful!");
+    if (json) api::ok(res);
+    else sendHtml(res, "Flash App update successful!");
     obsDisplay->showTextOnGrid(0, 3, "Success...");
   } else {
-    res->setStatusCode(uploadError ? uploadError : 500);
-    res->print("Flash App update failed.");
+    const int status = uploadError == 413 ? 413 : !writer.acceptedHeader() ? 400 : 500;
+    if (json) api::fail(res, writer.acceptedHeader() ? "flashInterrupted" : "badFlash", status);
+    else {
+      res->setStatusCode(status);
+      res->print("Flash App update failed.");
+    }
     obsDisplay->showTextOnGrid(0, 3, "Error");
   }
   sensorManager->attachInterrupts();
@@ -2410,12 +2416,13 @@ static bool mkSdFlashDir() {
 static constexpr auto stagedFirmware = "/sdflash/obsnew.tmp";
 static constexpr auto flashAppRequired = "Flash App missing or invalid. Reinstall it from Update Flash App.";
 
-static String activateSdFirmware(bool received) {
+static String activateSdFirmware(bool received, bool *invalid = nullptr) {
   // FatFS cannot rename over an existing file. Keep the previous image
   // until the new one has passed validation and the boot switch succeeds.
   constexpr auto target = "/sdflash/app.bin";
   constexpr auto previous = "/sdflash/obsold.tmp";
   String error = received ? Firmware::checkSdFirmware(stagedFirmware) : String("SD transfer failed.");
+  if (invalid) *invalid = received && !error.isEmpty();
   if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = flashAppRequired;
   const bool replace = SD.exists(target);
   if (error.isEmpty() && replace && (SD.exists(previous) || !SD.rename(target, previous))) {
@@ -2441,7 +2448,9 @@ static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
 }
 
 static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
+  const bool json = req->header("Accept") == "application/json";
   if (Firmware::getFlashAppVersion().isEmpty()) {
+    if (json) return api::fail(res, "repair", 409);
     res->setStatusCode(409);
     sendPlainText(res, flashAppRequired);
     return;
@@ -2449,6 +2458,7 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     obsDisplay->showTextOnGrid(0, 3, "Error");
     obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
+    if (json) return api::fail(res, "staging", 503);
     res->setStatusCode(500);
     sendHtml(res, "SD staging unavailable");
     return;
@@ -2477,7 +2487,8 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   if (!uploadError && written) {
     log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
   }
-  const String error = activateSdFirmware(!uploadError && written);
+  bool invalid = false;
+  const String error = activateSdFirmware(!uploadError && written, &invalid);
   if (error.isEmpty()) {
     log_i("Firmware validated. Rebooting into the Flash App.");
     sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
@@ -2487,7 +2498,12 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   } else {
     const String message = sdWriteFailed ? String("SD write failed.") : error;
     log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
-    res->setStatusCode(uploadError ? uploadError : 500);
+    const int status = uploadError ? uploadError : invalid ? 400 : 500;
+    if (json) {
+      if (invalid || status == 413) return api::fail(res, "badFirmware", status);
+      if (uploadError) return api::fail(res, status == 400 ? "incomplete" : "storage", status);
+    }
+    res->setStatusCode(status);
     sendPlainText(res, message);
   }
 }
@@ -2897,11 +2913,16 @@ template<bool jsonReply> static void handleDeleteAction(Request *req, Response *
     }
   }
   if (selected("config")) {
+    // An empty PIN makes checkHttpPin() generate one and persist the entire
+    // configuration on the next request, defeating a memory-only reset.
+    const String pin = theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN);
 #ifdef CUSTOM_OBS_DEFAULT_CONFIG
     bool ok = theObsConfig->parseJson(CUSTOM_OBS_DEFAULT_CONFIG);
 #else
     bool ok = theObsConfig->parseJson("{}");
 #endif
+    if (ok && !selected("flashConfig") && !selected("flash"))
+      ok = theObsConfig->setProperty(0, ObsConfig::PROPERTY_HTTP_PIN, pin);
     if (ok) theObsConfig->fill(config);
     result["config"] = ok ? "done" : "failed";
   }

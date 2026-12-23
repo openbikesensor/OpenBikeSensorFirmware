@@ -464,8 +464,13 @@ function fileUpload(key, path, accept, after) {
       const file = fieldNode.lastChild.files[0];
       if (!file || !confirm(t(key) + " · " + file.name + "?")) return;
       progress.hidden = false;
-      await upload(path, file, progress);
-      await after(file);
+      try {
+        await upload(path, file, progress);
+        await after(file);
+      } finally {
+        progress.hidden = true;
+        progress.value = 0;
+      }
     }),
     progress,
   );

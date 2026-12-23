@@ -592,3 +592,28 @@ test("restore errors and partial resets have distinct outcomes", async ({ page }
   await page.getByRole("button", { name: "Reset selected items" }).click();
   await expect(page.locator("#notice")).toContainText(/Failed.*Queued/);
 });
+test("invalid images explain the correct download and clear progress", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/ui/#update");
+  for (const [part, url, error, file] of [
+    [0, "/updatesd", "badFirmware", "firmware.bin"],
+    [1, "/updateFlash", "badFlash", "flash.bin"],
+  ]) {
+    await page.route("**" + url, (r) => {
+      expect(r.request().headers().accept).toBe("application/json");
+      return r.fulfill({ status: 400, json: { error } });
+    });
+    const manual = page.locator("details").filter({ hasText: "Install from file" }).nth(part);
+    await manual.locator("summary").click();
+    await manual
+      .locator("input")
+      .setInputFiles({
+        name: "broken.bin",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(64),
+      });
+    await manual.getByRole("button", { name: "Install", exact: true }).click();
+    await expect(page.locator("#notice")).toContainText(file);
+    await expect(manual.locator("progress")).toBeHidden();
+  }
+});
