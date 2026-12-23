@@ -121,16 +121,29 @@ and `device?details=1` once before the loop. It checks display type, partition
 and connection fields, build information and SPIFFS metadata. It compares
 the certificate fingerprint with the one from USB. Keep these details local.
 Classic reports whether the OLED acknowledged address 0x3c during startup.
-The I²C values describe the
-bus, including the last write error. Pro v2.1 uses SPI and omits I²C readings.
-Check legibility on the physical display separately.
+The I²C values describe the bus, including the last write error. Pro v2.1
+uses SPI and omits I²C readings. Check display legibility separately.
 
-Each round waits
-500 ms to force a new connection, then reads GPS, sensors, settings and device
-details sequentially. The first request includes the TLS handshake. Compare
-internal free bytes, the low-water mark and the largest available block over
-time. A boot minimum below 4 KiB triggers a warning. At 20 rounds or more, compare the median free heap in the first
-and last ten rounds. Use `--rounds 100` for sustained testing.
+For a sustained run with a recovery measurement, leave other clients disconnected.
+
+```sh
+python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 100 --idle-seconds 125
+```
+
+The device saves the boot minimum just before starting the listeners and
+at the first successful TLS handshake. Look under Technical details → HTTP.
+The test samples heap before and after the assets, after diagnostics and
+after SD listings. ESP-IDF sums region minima that can occur at different
+times. A reading below 4 KiB triggers a warning.
+
+Each round waits 500 ms for the previous connection to expire, then reads
+GPS, sensors, settings and device data sequentially. Compare the free heap
+and largest contiguous block across rounds. From 20 rounds onward the test
+compares the first and last ten-round medians. With `--idle-seconds`, it
+repeats the same four requests after the pause and reports the change from
+the final round. The 125 s example exceeds the current lwIP TIME_WAIT
+interval of twice the 60 s maximum segment lifetime.
+
 The test times all root directory and track pages. It checks names, sizes,
 folder flags, pagination and visible track counts. Use the existing HTTPS reuse test
 for handshake counts and recovery. Run browser flows against synthetic data
@@ -234,8 +247,8 @@ the script and the analyzers on a board.
 python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --ui-root
 ```
 
-Use `--https-routes` in place of `--ui-root` to test `/ui-demo/` alongside
-`/ui/` instead. Neither flag is needed for routine JSON diagnostics.
+`--https-routes` and `--ui-root` run the same checks. Neither flag is
+needed for routine JSON diagnostics.
 
 The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
 responses and private caching. It exercises missing credentials, unknown
@@ -257,8 +270,7 @@ for ESP-IDF to dispatch the request. Both routes must return 413 without
 waiting for the remaining bytes.
 
 On 2026-12-22 both Classic and Pro v2.1 passed `--https-routes --https-reuse
---https-burst 6 --no-ble --no-csv`. The two demo responses contained 252
-and 106 compressed bytes. The boot low-water mark on Classic dropped to
+--https-burst 6 --no-ble --no-csv`. The boot low-water mark on Classic dropped to
 7456 bytes during the burst. Pro recorded 29056 bytes. These values cover
 the entire run and do not measure asset delivery in isolation.
 
@@ -397,6 +409,25 @@ python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-burst 6
 The script warns below a 4 KiB internal heap low-water mark. This is a
 bench heuristic. ESP-IDF sums region minima that may occur at different
 times, so the value can be lower than the free heap at any single instant.
+
+#### Classic UI memory check (2026-12-23)
+
+The Classic with an EC certificate completed 100 rounds (400 API reads)
+on build `5eef2b886279`. The boot minimum was 115,128 bytes before starting
+HTTPS, 43,344 after the first handshake and 32,308 by the end of the run.
+Free internal heap settled after the first ten rounds.
+
+| Sample | Free internal heap (bytes) |
+|---|---:|
+| Rounds 1–10, median | 49,632 |
+| Rounds 11–20, median | 48,144 |
+| Rounds 91–100, median | 48,176 |
+| Round 100 | 48,196 |
+| One round after 125 seconds idle | 52,092 |
+
+The recovery is consistent with temporary network allocations. The test
+does not identify the allocation sites. An earlier isolated boot minimum of
+1,028 bytes did not recur in this run or five starts of the previous build.
 
 #### Single-socket baseline (2026-12-22)
 

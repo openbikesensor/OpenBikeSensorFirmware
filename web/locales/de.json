@@ -358,6 +358,8 @@
   "clients": "Verbundene Geräte",
   "subnet": "Subnetzmaske",
   "protocol": "Protokoll",
+  "preHttpsMinimum": "Minimum vor HTTPS-Start (B)",
+  "firstTlsMinimum": "Minimum nach erstem TLS-Aufbau (B)",
   "listenerHeap": "Frei beim HTTPS-Start (B)",
   "tlsHeap": "Frei beim TLS-Aufbau (B)",
   "SPIFFS used (B)": "SPIFFS belegt (B)",

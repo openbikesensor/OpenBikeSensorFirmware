@@ -1026,6 +1026,8 @@ test("expanded device data loads once and stays outside the support report", asy
   await open.click();
   for (const value of ["Workshop", "A1B2C3D4E5F6", "config.json", "EC 256 bits", "Valid", "DEVELOP"])
     await expect(page.getByText(value, { exact: true })).toBeVisible();
+  await expect(page.getByText("Minimum before HTTPS startup (B)", { exact: true })).toBeVisible();
+  await expect(page.getByText("43,344", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download certificate" })).toHaveAttribute("href", "/cert");
   await open.click();
   await open.click();
@@ -1146,6 +1148,8 @@ test("root and preview deep links load the same UI with private details on deman
     await expect(page.getByText("Gültig", { exact: true })).toBeVisible();
     await expect(page.getByText("SPIFFS-Dateien", { exact: true })).toBeVisible();
     await expect(page.getByText("Firmware-Build", { exact: true })).toBeVisible();
+    await expect(page.getByText("Minimum nach erstem TLS-Aufbau (B)", { exact: true })).toBeVisible();
+    await expect(page.getByText("115.128", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     await page.goto(entry + "#more");
     await expect(page.locator('#view a[href="/legacy/"]')).toBeVisible();

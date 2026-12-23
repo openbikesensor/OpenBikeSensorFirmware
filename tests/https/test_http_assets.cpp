@@ -6,8 +6,7 @@
 using namespace obshttp;
 
 int main() {
-  const Asset *page = findAsset("/ui-demo/?a=1", strlen("/ui-demo/"));
-  assert(page && page->size > 2 && !memcmp(page->data, "\x1f\x8b", 2));
+  assert(!findAsset("/ui-demo/", strlen("/ui-demo/")));
   const Asset *preview = findAsset("/ui/", 4);
   assert(preview && preview->size > 2 && !memcmp(preview->data, "\x1f\x8b", 2));
   assert(!strcmp(preview->cacheControl, "private, no-cache"));
@@ -37,7 +36,7 @@ int main() {
   assert(acceptsGzip("*;q=0, gzip"));
   assert(!acceptsGzip("gzip;q=bad"));
 
-  assert(matchesETag(page->etag, page->etag));
+  assert(matchesETag(preview->etag, preview->etag));
   const char *tag = "\"abc\"";
   assert(matchesETag(" * ", tag));
   assert(matchesETag("\"x,y\", W/\"abc\" , \"z\"", tag));

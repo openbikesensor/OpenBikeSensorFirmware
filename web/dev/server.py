@@ -169,7 +169,9 @@ class Handler(BaseHTTPRequestHandler):
                                                        "Valid until": "2036-01-01 00:00:00 UTC",
                                                        "Validity by device clock": "Valid"},
                                   "partitions": {"running": "app"},
-                                  "connection": {"SSID": "Workshop"}, "HTTP": {"protocol": "HTTPS"}})
+                                  "connection": {"SSID": "Workshop"},
+                                  "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 115128,
+                                           "firstTlsMinimum": 43344}})
             return self.send({**display, "Flash App": versions["flash"], "Free heap": 91000, "IP": "192.0.2.1",
                               "Fingerprint": "Demo", "Left (cm)": 82, "Right (cm)": 101})
         if key == "gps":

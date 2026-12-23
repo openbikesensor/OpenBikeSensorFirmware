@@ -219,6 +219,8 @@ void technicalDetails(Request *req, Response *res) {
   http["User-Agent"] = req->header("user-agent");
   http["protocol"] = req->isOnListener(secureServer) ? "HTTPS" : "HTTP";
   if (req->isOnListener(secureServer)) {
+    http["preHttpsMinimum"] = preHttpsMinimum;
+    if (firstTlsMinimum != SIZE_MAX) http["firstTlsMinimum"] = firstTlsMinimum;
     http["listenerHeap"] = listenerFreeBytes;
     http["tlsHeap"] = tlsFreeBytes;
   }

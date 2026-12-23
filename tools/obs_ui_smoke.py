@@ -13,7 +13,7 @@ from generate_http_assets import assets
 from obs_smoke import CertificateCheck, check, server, warn_low_heap
 
 
-def exercise(pool, headers, rounds, scan):
+def exercise(pool, headers, rounds, scan, idle_seconds=0):
     elapsed = defaultdict(list)
 
     def request(path, method="GET"):
@@ -29,11 +29,18 @@ def exercise(pool, headers, rounds, scan):
         check("no-store" in response.headers["Cache-Control"], f"Cacheable API response for {name}")
         return json.loads(response.data)
 
+    def checkpoint(stage):
+        sample = api("device")
+        print(f"{stage}: free {sample['Internal free']:,}, boot minimum {sample['Internal minimum']:,}, "
+              f"largest block {sample['Largest block']:,} bytes", flush=True)
+
+    checkpoint("Before assets")
     for path, (body, tag, _, _) in assets().items():
         response = request(path)
         check(response.headers["ETag"] == f'"{tag}"' and response.data == body,
               f"Installed asset differs from the local build at {path}")
     print("All compressed assets match")
+    checkpoint("After assets")
     if scan:
         networks = api("wifi/scan", "POST")["networks"]
         names = {network["ssid"] for network in networks}
@@ -65,6 +72,10 @@ def exercise(pool, headers, rounds, scan):
     check(("sensors" in details) == (status["hardware"] == "Classic"), "Wrong sensor timing data")
     check(details["hardware"]["Chip id"] and details["buildInfo"]["App size (B)"] > 0
           and type(details["buildInfo"]["DEVELOP"]) is bool, "Missing hardware or build details")
+    http = details["HTTP"]
+    print(f"Boot minimum before HTTPS startup {http['preHttpsMinimum']:,}, "
+          f"after first TLS handshake {http['firstTlsMinimum']:,} bytes")
+    checkpoint("After diagnostics")
     inventory = details["spiffsFiles"]
     check(isinstance(inventory, list) and all(file["name"] and file["size"] >= 0
           and set(file) <= {"name", "size", "modified"} for file in inventory), "Invalid SPIFFS inventory")
@@ -102,11 +113,8 @@ def exercise(pool, headers, rounds, scan):
     check(api("tracks/counts") == {**counts, "/": visible}, "Track counts disagree with listing")
     print(f"Verified {visible} visible tracks")
 
-    free = []
-    minimum = largest = None
-    for i in range(rounds):
-        # Exceed the idle timeout, then make four back-to-back reads.
-        time.sleep(0.5)
+    def sample_round():
+        # Keep the device read fourth, including after a long idle period.
         check("log" not in api("gps?log=0"), "Unrequested GPS log")
         values = api("sensors")
         for key in ("Left (cm)", "Right (cm)", "Left raw", "Right raw"):
@@ -114,17 +122,32 @@ def exercise(pool, headers, rounds, scan):
         check("wifi" in api("settings"), "Incomplete settings")
         d = api("device")
         check(("Left errors" in d) == (status["hardware"] == "Classic"), "Wrong sensor counters")
+        return d
+
+    checkpoint("After SD listings")
+    free = []
+    minimum = largest = None
+    for i in range(rounds):
+        time.sleep(0.5)  # Exceed the idle timeout.
+        d = sample_round()
         free.append(d["Internal free"])
         minimum = min(minimum, d["Internal minimum"]) if i else d["Internal minimum"]
         largest = min(largest, d["Largest block"]) if i else d["Largest block"]
         if not i or (i+1) % 10 == 0 or i+1 == rounds:
             print(f"Round {i+1}: internal free {d['Internal free']:,}, "
                   f"minimum {minimum:,}, worst contiguous block {largest:,} bytes", flush=True)
-    warn_low_heap(minimum)
     if rounds >= 20:
         first, last = median(free[:10]), median(free[-10:])
         print(f"Median free internal bytes over first and last 10 rounds: "
               f"{first:,.0f} → {last:,.0f} ({last-first:+,.0f})")
+    if idle_seconds:
+        print(f"Waiting {idle_seconds} s before one more round", flush=True)
+        time.sleep(idle_seconds)
+        after = sample_round()
+        minimum = min(minimum, after["Internal minimum"])
+        print(f"After idle: free {after['Internal free']:,} ({after['Internal free'] - free[-1]:+,}), "
+              f"largest block {after['Largest block']:,} bytes")
+    warn_low_heap(minimum)
     for path, samples in elapsed.items():
         if path.startswith("/api/"):
             print(f"{path}: median {median(samples):.3f}s, max {max(samples):.3f}s")
@@ -135,15 +158,19 @@ def main():
     parser.add_argument("port")
     parser.add_argument("--expect")
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--idle-seconds", type=int, default=0,
+                        help="pause after the loop and compare one more four-request round")
     parser.add_argument("--scan", action="store_true", help="run one Wi-Fi scan")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.idle_seconds < 0:
+        parser.error("--idle-seconds must be nonnegative")
     failures = []
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         with server(port, failures, args.expect, CertificateCheck(None), raw_session=True) as session:
             check(session is not None, "PIN required for UI tests")
-            exercise(*session, args.rounds, args.scan)
+            exercise(*session, args.rounds, args.scan, args.idle_seconds)
     check(not failures, ", ".join(failures))
 
 

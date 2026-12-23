@@ -85,6 +85,10 @@ static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
 static constexpr auto internalHeap = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+// Boot low-water marks, sampled once per listener start. The first TLS
+// handshake is usually the PIN challenge, before the first API request.
+static size_t preHttpsMinimum;
+static size_t firstTlsMinimum;
 static size_t listenerFreeBytes;
 // One socket, owned by the HTTPS server task. Reset on each TLS handshake.
 static constexpr unsigned maxHttpsRequests = 4;
@@ -93,6 +97,7 @@ static size_t tlsFreeBytes;
 static void sampleTlsHeap(esp_https_server_user_cb_arg_t *event) {
   if (event->user_cb_state == HTTPD_SSL_USER_CB_SESS_CREATE) {
     httpsRequests = 0;
+    if (firstTlsMinimum == SIZE_MAX) firstTlsMinimum = heap_caps_get_minimum_free_size(internalHeap);
     tlsFreeBytes = heap_caps_get_free_size(internalHeap);
   }
 }
@@ -2905,6 +2910,8 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
+  preHttpsMinimum = heap_caps_get_minimum_free_size(internalHeap);
+  firstTlsMinimum = SIZE_MAX;
   esp_err_t result = obshttp::startTimeouts(plain, config.httpd);
   if (result == ESP_OK) result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);

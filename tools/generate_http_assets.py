@@ -11,19 +11,6 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 WEB = TOOLS.parent / "web"
-SCRIPT = """document.getElementById("status").textContent = "The page and script loaded successfully.";
-"""
-PAGE = """<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenBikeSensor asset test</title>
-<h1>OpenBikeSensor</h1>
-<p id="status">Waiting for the script to load.</p>
-<a href="/">Back to settings</a>
-<script src="{script}"></script>
-</html>
-"""
 
 
 def encode(text):
@@ -52,8 +39,6 @@ def assets():
         result[url] = data, tag, mime + "; charset=utf-8", cache
         return url
 
-    demo = add("/ui-demo/app.{hash}.js", SCRIPT)
-    add("/ui-demo/", PAGE.format(script=demo))
     analyzers = {key: add("/ui/" + key + ".{hash}.html", (TOOLS / name).read_text(encoding="utf8"))
                  for key, name in (("track", "obs-track-analyzer.html"), ("gps", "ublox-analyzer.html"))}
     locales = {lang: json.loads((WEB / "locales" / (lang + ".json")).read_text(encoding="utf8"))

@@ -81,7 +81,8 @@ class HttpsTests(unittest.TestCase):
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample"},
             "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI"},
-            "device?details=1": {"partitions": {"running": "app"}, "HTTP": {"protocol": "HTTPS"},
+            "device?details=1": {"partitions": {"running": "app"},
+                                 "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 65000, "firstTlsMinimum": 38000},
                                  "hardware": {"Chip id": "ABC"}, "buildInfo": {"DEVELOP": False, "App size (B)": 100},
                                  "spiffsFiles": [{"name": "config.json", "size": 42}],
                                  "httpsCertificate": {"Certificate SHA-256": "AB" * 32, "Public key": "EC 256 bits",
@@ -104,7 +105,14 @@ class HttpsTests(unittest.TestCase):
         pool.request.side_effect = request
         exercise(pool, {}, 2, False)
         self.assertEqual(sleep.call_count, 2)
-        self.assertEqual(pool.request.call_count, 17)
+        self.assertEqual(pool.request.call_count, 21)
+        self.assertEqual(pool.request.call_args_list[0].args, ("GET", "/api/v1/device"))
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            exercise(pool, {}, 1, False, idle_seconds=125)
+        sleep.assert_called_with(125)
+        self.assertIn("After idle: free 21,000 (+0)", output.getvalue())
+        calls = pool.request.call_args_list
+        self.assertEqual(calls[-4:], calls[-8:-4])
         with patch.dict(data["device?details=1"]["httpsCertificate"], {"Certificate SHA-256": "00" * 32}):
             with self.assertRaisesRegex(ValueError, "USB fingerprint"):
                 exercise(pool, {}, 1, False)
@@ -137,49 +145,40 @@ class HttpsTests(unittest.TestCase):
             return [Mock(status=code, headers=fields, data=payload)
                     for code, payload in [(200, body), (200, b""), (304, b"")]]
 
-        page = asset(b'<script src="/ui-demo/app.abc.js"></script>', "text/html", "no-cache")
-        script = asset(b"demo", "text/javascript", "immutable")
         preview = asset(b'<script src="/ui/app.abc.js"></script>', "text/html", "no-cache")
         bundle = asset(b'["/ui/track.abc.html","/ui/gps.def.html"]', "text/javascript", "immutable")
         analyzer = asset(b"<html></html>", "text/html", "immutable")
         status = Mock(status=200, headers={"Cache-Control": "no-store"}, data=b'{"firmware":"v1"}')
         pool = Mock()
+        legacy = Mock(status=200, data=b"/settings/general /updatesd")
         ui = [Mock(status=401), *preview]
-        common = [
-            *bundle, *analyzer, *analyzer,
+        pool.request.side_effect = [
+            *ui, *ui, Mock(status=401), legacy, *bundle, *analyzer, *analyzer,
             Mock(status=401), status, Mock(status=406), Mock(status=405, headers={"Allow": "GET, HEAD"}),
             Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
             *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
             *(Mock(status=code) for code in (413, 400, 415, 413)),
         ]
-        pool.request.side_effect = [Mock(status=401), *page, *script, *ui, *common]
         auth = {"authorization": "test"}
         check_routes(pool, auth)
         calls = pool.request.call_args_list
-        self.assertNotIn("authorization", calls[0].kwargs["headers"])
-        self.assertEqual(calls[3].kwargs["headers"]["If-None-Match"], page[0].headers["ETag"])
-        self.assertEqual(calls[4].args, ("GET", "/ui-demo/app.abc.js"))
-        self.assertEqual(calls[14].args, ("GET", "/ui/track.abc.html"))
-        self.assertEqual(calls[17].args, ("GET", "/ui/gps.def.html"))
+        for index, path in [(0, "/"), (4, "/ui/"), (8, "/legacy/")]:
+            self.assertEqual(calls[index].args, ("GET", path))
+            self.assertNotIn("authorization", calls[index].kwargs["headers"])
+        self.assertEqual(calls[3].kwargs["headers"]["If-None-Match"], preview[0].headers["ETag"])
+        for path in ("/ui/app.abc.js", "/ui/track.abc.html", "/ui/gps.def.html", "/ui-demo/"):
+            self.assertIn(("GET", path), [c.args for c in calls])
         actions = {"/reboot", "/cold", "/upload", "/settings/wifi/delete", "/privacy_delete"}
         self.assertEqual([c.args[0] for c in calls if c.args[1] in actions], ["HEAD"] * 5)
         self.assertEqual(calls[-1].kwargs["headers"]["Content-Length"], "8193")
         self.assertEqual(calls[-1].kwargs["body"], b"x")
-        args = parse_args(["port", "--ui-root"])
-        self.assertTrue(args.https_routes and args.ui_root)
-        pool.reset_mock()
-        legacy = Mock(status=200, data=b"/settings/general /updatesd")
-        pool.request.side_effect = [Mock(status=401), *preview, *ui, Mock(status=401), legacy, *common]
-        check_routes(pool, auth, ui_root=True)
-        self.assertEqual(pool.request.call_args_list[0].args, ("GET", "/"))
-        self.assertEqual(pool.request.call_args_list[4].args, ("GET", "/ui/"))
-        self.assertEqual(pool.request.call_args_list[8].args, ("GET", "/legacy/"))
-        self.assertNotIn("authorization", pool.request.call_args_list[8].kwargs["headers"])
-        pool.request.side_effect = [Mock(status=401), *page, *ui]
+        self.assertTrue(parse_args(["port", "--ui-root"]).https_routes)
+        other = asset(b"<html>different</html>", "text/html", "no-cache")
+        pool.request.side_effect = [*ui, Mock(status=401), *other]
         with self.assertRaisesRegex(ValueError, "same SPA"):
-            check_routes(pool, auth, ui_root=True)
-        page[1].data = b"unexpected"
-        pool.request.side_effect = [Mock(status=401), *page]
+            check_routes(pool, auth)
+        preview[1].data = b"unexpected"
+        pool.request.side_effect = ui
         with self.assertRaisesRegex(ValueError, "Incorrect HEAD"):
             check_routes(pool, auth)
 
