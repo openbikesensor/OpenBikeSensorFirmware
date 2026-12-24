@@ -22,21 +22,16 @@
  */
 
 #include <SD.h>
-#include <HTTPUpdate.h>
+#include "obsClient.h"
 #include "globals.h"
 #include "alpdata.h"
 #include "timeutils.h"
 
-#include <WiFiClientSecure.h>
-
-/* Download http://alp.u-blox.com/current_14d.alp (ssl?) if there is a new one
- * Takes 5 seconds to update the data.
-*/
 void AlpData::update(DisplayDevice *display) {
   String lastModified = loadLastModified();
 
   File f = SD.open(ALP_DATA_FILE_NAME, FILE_READ);
-  const time_t lastWrite = f.getLastWrite();
+  const time_t lastWrite = f ? f.getLastWrite() : 0;
   if (!f || f.size() < ALP_DATA_MIN_FILE_SIZE ) {
     lastModified = "";
   } else if (lastWrite > TimeUtils::PAST_TIME &&
@@ -52,58 +47,40 @@ void AlpData::update(DisplayDevice *display) {
     return;
   }
   f.close();
-  log_d("Existing file last write %s", TimeUtils::dateTimeToString(f.getLastWrite()).c_str());
+  log_d("Existing file last write %s", TimeUtils::dateTimeToString(lastWrite).c_str());
   log_d("Existing file is from %s", lastModified.c_str());
   display->showTextOnGrid(0, 5, "ALP data...");
 
-  WiFiClientSecure wiFiClient;
-  wiFiClient.useBuiltinCACertBundle();
-  HTTPClient httpClient;
-  httpClient.begin(wiFiClient, ALP_DOWNLOAD_URL);
-  const char *lastModifiedHeaderName = "Last-Modified";
-  const char *headers[] = {lastModifiedHeaderName};
-  httpClient.collectHeaders(headers, 1);
-  // be polite - tell the server who we are
-  httpClient.setUserAgent(String("openbikesensor.org/") + String(OBSVersion));
-  if (!lastModified.isEmpty()) {
-    httpClient.addHeader("If-Modified-Since", lastModified);
-  }
-  int httpCode = httpClient.GET();
-  log_i("Size: %d", httpClient.getSize());
-  if (httpCode == 200) {
-    String newLastModified = httpClient.header(lastModifiedHeaderName);
-    File newFile = SD.open(ALP_NEW_DATA_FILE_NAME, FILE_WRITE);
-    const int written = httpClient.writeToStream(&newFile);
-    newFile.close();
-    log_e("Written: %d", written);
-    if (written < ALP_DATA_MIN_FILE_SIZE) {
-      displayHttpClientError(display, written);
-    } else {
-      log_e("Read %d bytes - all good! %s", written, newLastModified.c_str());
-      SD.remove(ALP_DATA_FILE_NAME);
-      SD.rename(ALP_NEW_DATA_FILE_NAME, ALP_DATA_FILE_NAME);
-      saveLastModified(newLastModified);
-      display->showTextOnGrid(0, 5, "ALP data updated!");
-    }
-  } else if (httpCode == 304) { // Not-Modified
+  ObsClient client;
+  File staged;
+  size_t written = 0;
+  const bool ok = client.download(ALP_DOWNLOAD_URL, String("openbikesensor.org/") + OBSVersion,
+    SIZE_MAX, [&](uint8_t *data, size_t count, size_t) {
+      if (!staged) staged = SD.open(ALP_NEW_DATA_FILE_NAME, FILE_WRITE);
+      if (!staged || staged.write(data, count) != count) return false;
+      written += count;
+      return true;
+    }, lastModified);
+  staged.close();
+  if (ok && client.status == 304) {
     display->showTextOnGrid(0, 5, "ALP data was up to date.");
-    log_i("All fine, not modified!");
-  } else if (httpCode > 0) {
-    display->showTextOnGrid(0,4, String("ALP data failed ") + String(httpCode).c_str());
-    if (httpClient.getSize() < 200) {
-      display->showTextOnGrid(0, 5, httpClient.getString().c_str());
-    }
-  } else {
-    displayHttpClientError(display, httpCode);
+    return;
   }
-  httpClient.end();
-}
+  if (!ok || written < ALP_DATA_MIN_FILE_SIZE) {
+    SD.remove(ALP_NEW_DATA_FILE_NAME);
+    display->showTextOnGrid(0, 4, "ALP data failed");
+    display->showTextOnGrid(0, 5, ok ? "File too short" : client.error.c_str());
+    return;
+  }
 
-void AlpData::displayHttpClientError(DisplayDevice *display, int httpError) {
-  display->showTextOnGrid(0, 4, String("ALP data failed ") + String(httpError).c_str());
-  String errorString = HTTPClient::errorToString(httpError);
-  display->showTextOnGrid(0, 5, errorString.c_str());
-  log_e("[HTTP] GET... failed, error %d: %s", httpError, errorString.c_str());
+  // FatFs cannot rename over an existing destination.
+  if ((SD.exists(ALP_DATA_FILE_NAME) && !SD.remove(ALP_DATA_FILE_NAME)) ||
+      !SD.rename(ALP_NEW_DATA_FILE_NAME, ALP_DATA_FILE_NAME)) {
+    display->showTextOnGrid(0, 5, "ALP storage failed");
+    return;
+  }
+  saveLastModified(client.lastModified);
+  display->showTextOnGrid(0, 5, "ALP data updated!");
 }
 
 bool AlpData::available() {
@@ -123,6 +100,8 @@ String AlpData::loadLastModified() {
   String lastModified = String();
   if (f) {
     lastModified = f.readString();
+    lastModified.trim();
+    if (lastModified.indexOf('\r') >= 0 || lastModified.indexOf('\n') >= 0) lastModified.clear();
   }
   f.close();
   return lastModified;

@@ -50,7 +50,6 @@ class AlpData {
   private:
     static void saveLastModified(const String &header);
     static String loadLastModified();
-    static void displayHttpClientError(DisplayDevice *display, int httpError);
     File mAlpDataFile;
 
 };
