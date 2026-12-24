@@ -55,8 +55,6 @@ const int DIO = 25; //Set the DIO pin connection to the display
 //Segments for line of dashes on display
 //uint8_t segments[] = {64, 64, 64, 64};
 
-extern bool BMP280_active;
-
 class DisplayDevice {
   private:
     void handleHighlight();
@@ -302,7 +300,7 @@ class DisplayDevice {
     void showValues(
       uint16_t sensor1MinDistance, const char* sensor1Location, uint16_t sensor1RawDistance,
       uint16_t sensor2MinDistance, const char* sensor2Location, uint16_t sensor2RawDistance, uint16_t sensor2Distance,
-      uint16_t minDistanceToConfirm, int16_t batteryPercentage, int16_t TemperaturValue,
+      uint16_t minDistanceToConfirm, int16_t batteryPercentage, float temperature,
       int lastMeasurements, boolean insidePrivacyArea, double speed, uint8_t satellites);
 
 

@@ -82,7 +82,7 @@ void DisplayDevice::showValues(
   uint16_t sensor1MinDistance, const char* sensor1Location, uint16_t sensor1RawDistance,
   uint16_t sensor2MinDistance, const char* sensor2Location, uint16_t sensor2RawDistance, uint16_t sensor2Distance,
   uint16_t minDistanceToConfirm,  int16_t batteryPercentage,
-  int16_t TemperaturValue, int lastMeasurements, boolean insidePrivacyArea,
+  float temperature, int lastMeasurements, boolean insidePrivacyArea,
   double speed, uint8_t satellites) {
 
   handleHighlight();
@@ -158,9 +158,8 @@ void DisplayDevice::showValues(
   if (batteryPercentage >= -1) {
     showBatterieValue(batteryPercentage);
   }
-  if (!(config.displayConfig & DisplaySimple)){
-    if(BMP280_active == true)
-      showTemperatureValue(TemperaturValue);
+  if (!(config.displayConfig & DisplaySimple) && isfinite(temperature)) {
+    showTemperatureValue(static_cast<int16_t>(temperature));
   }
 
   m_display->updateDisplay();

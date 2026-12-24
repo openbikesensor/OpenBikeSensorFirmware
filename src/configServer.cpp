@@ -39,6 +39,7 @@
 #include "variant.h"
 #include <WiFi.h>
 #include <WiFiMulti.h>
+#include <Wire.h>
 #include <esp_wifi.h>
 #include <ff.h>
 #include <esp_arduino_version.h>

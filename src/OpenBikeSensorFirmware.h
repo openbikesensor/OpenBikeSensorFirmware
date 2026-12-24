@@ -36,7 +36,6 @@
 #include "pgaSensor.h"
 #include "writer.h"
 
-#include <Adafruit_BMP280.h>
 
 #include "bluetooth/BluetoothManager.h"
 

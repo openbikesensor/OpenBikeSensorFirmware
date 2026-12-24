@@ -28,6 +28,10 @@
 #include "variant.h"
 
 #include "SPIFFS.h"
+#include <Wire.h>
+#ifdef OBS_BMP280
+#include <Adafruit_BMP280.h>
+#endif
 #include <algorithm>
 #include <driver/rtc_io.h>
 #include <esp_attr.h>
@@ -80,13 +84,14 @@ static long lastBluetoothInterval = 0;
 static const long DISPLAY_INTERVAL_MILLIS = 200;
 static long lastDisplayInterval = 0;
 
-float TemperatureValue = -1;
+static float temperature = NAN;
+#ifdef OBS_BMP280
+static Adafruit_BMP280 *bmp280 = nullptr;
+#endif
 
 
 VoltageMeter* voltageMeter;
 
-Adafruit_BMP280 bmp280(&Wire);
-bool BMP280_active = false;
 
 // --- Local variables ---
 unsigned long measureInterval = 1000;
@@ -478,15 +483,15 @@ void setup() {
   }
 
   gps.handle();
-  //##############################################################
-  // Temperature Sensor BMP280
-  //##############################################################
-
-  // On Pro v2.1, the second PGA460 uses GPIO21 in place of I2C SDA.
-  BMP280_active = !pro21 && bmp280.begin(BMP280_ADDRESS_ALT, BMP280_CHIPID);
-  TemperatureValue = 0;
-  if(BMP280_active == true)
-    TemperatureValue = bmp280.readTemperature();
+#ifdef OBS_BMP280
+  if (!pro21) {
+    static Adafruit_BMP280 sensor(&Wire);
+    if (sensor.begin(BMP280_ADDRESS_ALT, BMP280_CHIPID)) {
+      bmp280 = &sensor;
+      temperature = sensor.readTemperature();
+    }
+  }
+#endif
 
   gps.handle();
 
@@ -646,7 +651,7 @@ void loop() {
           sensorManager->reading(RIGHT_SENSOR_ID).minDistance, sensorManager->reading(RIGHT_SENSOR_ID).sensorLocation, sensorManager->reading(RIGHT_SENSOR_ID).rawDistance, sensorManager->reading(RIGHT_SENSOR_ID).distance,
           minDistanceToConfirm,
           voltageMeter->readPercentage(),
-          (int16_t) TemperatureValue,
+          temperature,
           lastMeasurements,
           currentSet->isInsidePrivacyArea,
           gps.getSpeed(),
@@ -679,7 +684,9 @@ void loop() {
     }
 
     // TODO: Add support for temperature reading from PGA460
-    if(BMP280_active == true)  TemperatureValue = bmp280.readTemperature();
+#ifdef OBS_BMP280
+    if (bmp280) temperature = bmp280->readTemperature();
+#endif
 
     gps.handle();
   } // end measureInterval while
