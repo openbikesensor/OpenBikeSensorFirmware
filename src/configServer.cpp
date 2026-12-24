@@ -39,7 +39,6 @@
 #include "variant.h"
 #include <WiFi.h>
 #include <WiFiMulti.h>
-#include <Wire.h>
 #include <esp_wifi.h>
 #include <ff.h>
 #include <esp_arduino_version.h>
@@ -1425,9 +1424,11 @@ static void handleAbout(Request *req, Response *res) {
 
   page += keyValue("Hardware", obsVariantName());
   page += keyValue("Button State", button.read());
-  page += keyValue("Display i2c last error", Wire.getWriteError());
-  page += keyValue("Display i2c speed", Wire.getClock() / 1000, "KHz");
-  page += keyValue("Display i2c timeout", Wire.getTimeOut(), "ms");
+  if (obsVariant() != ObsVariant::Pro21) {
+    page += keyValue("Display i2c last error", obsDisplay->i2cError());
+    page += keyValue("Display i2c speed", DisplayDevice::i2cClockHz / 1000, "KHz");
+    page += keyValue("Display i2c timeout", DisplayDevice::i2cTimeoutMs, "ms");
+  }
 
   page += "<h3>WiFi</h3>";
   page += keyValue("Mode", wifiModeAsString());

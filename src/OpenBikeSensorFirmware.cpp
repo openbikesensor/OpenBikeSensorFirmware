@@ -28,8 +28,8 @@
 #include "variant.h"
 
 #include "SPIFFS.h"
-#include <Wire.h>
 #ifdef OBS_BMP280
+#include <Wire.h>
 #include <Adafruit_BMP280.h>
 #endif
 #include <algorithm>
@@ -316,8 +316,6 @@ static void setupHardware(ObsVariant variant) {
     digitalWrite(POWER_KEY_PIN, LOW);
     pinMode(GPS_POWER_PIN, OUTPUT);
     digitalWrite(GPS_POWER_PIN, HIGH);
-    Wire.begin();
-    Wire.setClock(500000);
   }
   static DisplayDevice display(variant);
   obsDisplay = &display;

@@ -72,7 +72,10 @@ class DisplayDevice {
   public:
     explicit DisplayDevice(ObsVariant variant);
 
-    bool startupAck() const { return mStartupAck; } // Classic only
+    static constexpr uint32_t i2cClockHz = 400000;
+    static constexpr uint16_t i2cTimeoutMs = 50;
+    int i2cError() const;
+    bool startupAck() const { return mStartupAck; }
     uint8_t currentLine() const;
     uint8_t newLine();
     uint8_t scrollUp();
