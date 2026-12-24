@@ -19,7 +19,9 @@ public:
                 const Sink &sink,
                 const String &ifModifiedSince = "");
   esp_http_client_handle_t handle = nullptr;
-  String location, lastModified, error;
+  String location;
+  String lastModified;
+  String error;
   int status = 0;
 private:
   void close();

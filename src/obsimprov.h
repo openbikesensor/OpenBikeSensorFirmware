@@ -58,10 +58,10 @@ class ObsImprov {
      * @param getDeviceUrl if the device wifi is up the url needed to reach
      *                     the device should be returned, a empty string otherwise.
      */
-    ObsImprov(std::function<bool(const std::string & ssid, const std::string & password)> initWifi,
-              std::function<State()> getWifiStatus,
-              std::function<std::string()> getDeviceUrl,
-               Stream* serial) :
+    ObsImprov(const std::function<bool(const std::string &ssid, const std::string &password)> &initWifi,
+              const std::function<State()> &getWifiStatus,
+              const std::function<std::string()> &getDeviceUrl,
+              Stream* serial) :
                 mSerial(serial),
                 mInitWifi(initWifi),
                 mWifiStatus(getWifiStatus),

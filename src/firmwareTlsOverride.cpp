@@ -9,8 +9,12 @@ namespace {
 class FirmwareStream final : public Stream {
 public:
   FirmwareStream(const ObsClient::Sink &sink, size_t limit, size_t expected)
-    : sink(sink), remaining(limit), expected(expected) {}
+    : sink(sink), remaining(limit), expected(expected) {
+    // Arduino Stream normally initializes this only on a timed read.
+    _startMillis = 0;
+  }
 
+  using Stream::write;
   size_t write(const uint8_t *data, size_t count) override {
     if (count > remaining || !sink(data, count, expected)) {
       setWriteError();
@@ -47,8 +51,8 @@ bool Firmware::downloadWithTlsOverride(const String &url, size_t limit, const Ob
     return false;
   }
   FirmwareStream stream(sink, limit, expected > 0 ? expected : 0);
-  const int written = http.writeToStream(&stream);
-  if (written <= 0 || (expected > 0 && written != expected)) {
+  if (const int written = http.writeToStream(&stream);
+      written <= 0 || (expected > 0 && written != expected)) {
     mLastMessage = "incomplete";
     return false;
   }

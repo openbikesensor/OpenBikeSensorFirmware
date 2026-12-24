@@ -52,7 +52,7 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
     File out = SD.open(filename, FILE_WRITE);
     if (!out) { mLastMessage = "storage"; return false; }
     const bool ok = download(url, unsafe, APP_PARTITION_SIZE,
-      [&](const uint8_t *data, size_t n, size_t) { return out.write(data, n) == n; });
+      [&out](const uint8_t *data, size_t n, size_t) { return out.write(data, n) == n; });
     out.close();
     if (ok) return true;
     if (!SD.remove(filename) || mLastMessage == "storage" || mLastMessage == "size") return false;
@@ -98,7 +98,7 @@ bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
   FlashAppWriter writer;
-  auto write = [&](const uint8_t *data, size_t n, size_t total) {
+  auto write = [&writer, &progress](const uint8_t *data, size_t n, size_t total) {
     if (!writer.write(data, n)) return false;
     progress(writer.written(), total ? total : FLASH_APP_PARTITION_SIZE);
     return true;

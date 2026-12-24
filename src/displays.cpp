@@ -22,6 +22,7 @@
  */
 
 #include "displays.h"
+#include <array>
 #ifdef OBS_BMP280
 #include <Wire.h>
 #else
@@ -39,7 +40,7 @@ esp_err_t lastError = ESP_OK;
 
 uint8_t oledTransfer(u8x8_t *, uint8_t message, uint8_t count, void *data) {
   // U8g2 splits SSD1306 data into 24-byte blocks plus a control byte.
-  static uint8_t bytes[32];
+  static std::array<uint8_t, 32> bytes{};
   static size_t length;
   static bool overflow;
   switch (message) {
@@ -51,17 +52,17 @@ uint8_t oledTransfer(u8x8_t *, uint8_t message, uint8_t count, void *data) {
       overflow = false;
       return 1;
     case U8X8_MSG_BYTE_SEND:
-      if (count > sizeof(bytes) - length) {
+      if (count > bytes.size() - length) {
         lastError = ESP_ERR_INVALID_SIZE;
         overflow = true;
         return 0;
       }
-      memcpy(bytes + length, data, count);
+      memcpy(bytes.data() + length, data, count);
       length += count;
       return 1;
     case U8X8_MSG_BYTE_END_TRANSFER:
       if (!oledDevice || length == 0 || overflow) return 0;
-      lastError = i2c_master_transmit(oledDevice, bytes, length, DisplayDevice::i2cTimeoutMs);
+      lastError = i2c_master_transmit(oledDevice, bytes.data(), length, DisplayDevice::i2cTimeoutMs);
       return lastError == ESP_OK;
     default:
       return 0;

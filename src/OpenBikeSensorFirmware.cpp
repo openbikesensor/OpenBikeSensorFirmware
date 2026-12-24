@@ -84,9 +84,11 @@ static long lastBluetoothInterval = 0;
 static const long DISPLAY_INTERVAL_MILLIS = 200;
 static long lastDisplayInterval = 0;
 
-static float temperature = NAN;
 #ifdef OBS_BMP280
+static float temperature = NAN;
 static Adafruit_BMP280 *bmp280 = nullptr;
+#else
+static constexpr float temperature = NAN;
 #endif
 
 
