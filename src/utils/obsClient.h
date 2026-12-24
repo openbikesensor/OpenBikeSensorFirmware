@@ -14,8 +14,9 @@ public:
             const String &ifModifiedSince = "");
   bool headers();
   bool write(const char *data, size_t count);
+  using Sink = std::function<bool(const uint8_t *, size_t, size_t)>;
   bool download(const String &url, const String &agent, size_t limit,
-                const std::function<bool(uint8_t *, size_t, size_t)> &sink,
+                const Sink &sink,
                 const String &ifModifiedSince = "");
   esp_http_client_handle_t handle = nullptr;
   String location, lastModified, error;

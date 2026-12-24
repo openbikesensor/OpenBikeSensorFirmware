@@ -55,7 +55,7 @@ void AlpData::update(DisplayDevice *display) {
   File staged;
   size_t written = 0;
   const bool ok = client.download(ALP_DOWNLOAD_URL, String("openbikesensor.org/") + OBSVersion,
-    SIZE_MAX, [&](uint8_t *data, size_t count, size_t) {
+    SIZE_MAX, [&](const uint8_t *data, size_t count, size_t) {
       if (!staged) staged = SD.open(ALP_NEW_DATA_FILE_NAME, FILE_WRITE);
       if (!staged || staged.write(data, count) != count) return false;
       written += count;

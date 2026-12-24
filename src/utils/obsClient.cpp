@@ -78,7 +78,7 @@ bool ObsClient::write(const char *data, size_t count) {
 }
 
 bool ObsClient::download(const String &url, const String &agent, size_t limit,
-                         const std::function<bool(uint8_t *, size_t, size_t)> &sink,
+                         const Sink &sink,
                          const String &ifModifiedSince) {
   String next = url;
   for (int redirects = 0; redirects <= 5; ++redirects) {
