@@ -1029,6 +1029,10 @@ bool Gps::handle() {
     for (int i = 0; i < bytesAvailable; i++) {
       mSerial.read();
     }
+    // The discarded bytes may have included the rest of a partial UBX or
+    // NMEA frame. Resume at the next sync byte, as after a receiver restart.
+    mReceiverState = GPS_NULL;
+    mGpsBufferBytePos = 0;
     handleStart = millis();
   } else if (bytesAvailable > 250) {
     addStatisticsMessage(String("readGPSData(av: ") + String(bytesAvailable)
