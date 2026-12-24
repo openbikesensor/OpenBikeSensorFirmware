@@ -29,7 +29,8 @@
  *  - refactor as lib?
  */
 
-#include <HardwareSerial.h>
+#include <Stream.h>
+#include <string>
 #include <functional>
 #include <vector>
 
@@ -60,7 +61,7 @@ class ObsImprov {
     ObsImprov(std::function<bool(const std::string & ssid, const std::string & password)> initWifi,
               std::function<State()> getWifiStatus,
               std::function<std::string()> getDeviceUrl,
-               HardwareSerial* serial = &Serial) :
+               Stream* serial) :
                 mSerial(serial),
                 mInitWifi(initWifi),
                 mWifiStatus(getWifiStatus),
@@ -121,7 +122,7 @@ class ObsImprov {
       RPC_DATA_LENGTH = 0x03,
       RPC_DATA_1 = 0x04
     };
-    HardwareSerial* mSerial;
+    Stream* mSerial;
     std::vector<uint8_t> mBuffer;
     uint8_t  mHeaderPos = 0;
     std::string mFirmwareName;
