@@ -246,6 +246,13 @@ def diagnostics(get, failures, certificate):
         print(f"GPS checksum errors {start} -> {end}")
         if end > start:
             report("WARN", f"{end - start} new GPS checksum error(s) in server mode")
+    if "Receive buffer overflows" in before:
+        with test(failures, "GPS UART"):
+            start = before["Receive buffer overflows"]
+            end = after["Receive buffer overflows"]
+            print(f"GPS UART overflows {start} -> {end}")
+            if end > start:
+                report("WARN", f"{end - start} new GPS UART overflow(s) in server mode")
     with test(failures, "TLS heap"):
         tls_memory(rows)
     with test(failures, "heap"):

@@ -98,7 +98,8 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   3.0–4.3 V produce a warning. A USB-powered Classic can report the supply
   voltage, so the bench check uses 5.25 V as its upper warning threshold.
 - After a three-second settling period, require the valid GPS message count
-  to rise. New checksum errors during HTTPS requests produce a warning.
+  to rise. New checksum errors or UART overflows during HTTPS requests
+  produce a warning. Counts already present after startup are reported separately.
 - Compare median free internal heap on requests 2–4 and 8–10. A drop over
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.

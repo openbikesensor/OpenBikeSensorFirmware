@@ -284,7 +284,8 @@ class HttpsTests(unittest.TestCase):
     def test_device_diagnostics(self):
         cert = CertificateCheck("EC")
         cert.observe_boot("ab" * 32)
-        gps = iter([1, 5])
+        gps = iter([1, 5, 6, 9])
+        overflows = iter([2, 2, 2, 4])
 
         def get(path):
             if path == "/api/v1/device?details=1":
@@ -292,14 +293,21 @@ class HttpsTests(unittest.TestCase):
                                    "httpsCertificate": {"Certificate SHA-256": "ab" * 32,
                                                         "Public key": "EC 256 bits"}})
             if path == "/api/v1/gps?log=0":
-                return json.dumps({"Messages": next(gps), "Checksum failures": 0})
+                return json.dumps({"Messages": next(gps), "Checksum failures": 0,
+                                   "Receive buffer overflows": next(overflows)})
             if path == "/api/v1/settings":
                 return b'{"bluetooth":false}'
             self.assertEqual(path, "/api/v1/device")
             return b'{"Internal free":45000,"Battery (V)":4.1,"variant":"OBS Classic"}'
 
         failures = []
-        self.assertEqual(diagnostics(get, failures, cert), "test")
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(diagnostics(get, failures, cert), "test")
+        self.assertIn("GPS UART overflows 2 -> 2", output.getvalue())
+        self.assertNotIn("new GPS UART", output.getvalue())
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            diagnostics(get, failures, cert)
+        self.assertIn("2 new GPS UART overflow(s)", output.getvalue())
         self.assertFalse(failures)
         self.assertTrue(bluetooth_disabled(get))
         with self.assertRaises(ValueError):
