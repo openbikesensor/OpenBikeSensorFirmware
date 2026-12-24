@@ -10,6 +10,7 @@ import io
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
+from datetime import datetime
 import os
 import re
 import socket
@@ -794,6 +795,67 @@ def wait_for_recording(port, event=None, written=0, awaiting_write=False):
     print("Only a partial buffer was written, checking the downloaded track")
 
 
+def check_csv_measurements(fields, rows):
+    """Check OBS format 2 without assuming a moving target or a GPS fix."""
+    check(fields.get("OBSDataFormat") == "2" and fields.get("DataPerMeasurement") == "3",
+          "Expected OBS format 2 with three columns per measurement")
+    capacity = int(fields.get("MaximumMeasurementsPerLine", "0"))
+    max_us = int(fields.get("MaximumValidFlightTimeMicroseconds", "0"))
+    check(0 < capacity <= 255 and max_us > 0, "Invalid CSV measurement limits")
+    # PGA460 uses 343 m/s, while the metadata rounds the conversion to 58 µs/cm.
+    echo_limit = 35000 if fields.get("HardwareType") == "OBSPro" else max_us
+    columns = [f"{name}{i}" for i in range(1, capacity + 1) for name in ("Tms", "Lus", "Rus")]
+    required = {"Date", "Time", "Millis", "Measurements", "Factor", "Left", "Right",
+                "Confirmed", "Latitude", "Longitude", *columns}
+    check(required <= rows[0].keys(), "Missing CSV columns")
+    previous = None
+    samples = fixes = 0
+    for line, row in enumerate(rows, 3):
+        prefix = f"CSV line {line}: "
+        check(None not in row and None not in row.values(), prefix + "wrong number of fields")
+        stamp = datetime.strptime(row["Date"] + " " + row["Time"], "%d.%m.%Y %H:%M:%S")
+        ticks = int(row["Millis"])
+        confirmed = int(row["Confirmed"])
+        if previous:
+            last_stamp, last_ticks, last_confirmed = previous
+            # Multiple confirmed passes can write the same dataset several times.
+            delta = ticks - last_ticks
+            check(delta > 0 or (delta == 0 and confirmed and last_confirmed),
+                  prefix + "non-increasing Millis")
+            check(abs((stamp - last_stamp).total_seconds() * 1000 - delta) < 1000,
+                  prefix + "clock disagrees with Millis")
+        previous = stamp, ticks, confirmed
+
+        if row["Latitude"] or row["Longitude"]:
+            try:
+                lat, lon = float(row["Latitude"]), float(row["Longitude"])
+            except ValueError:
+                raise ValueError(prefix + "invalid GPS coordinates") from None
+            check(-90 <= lat <= 90 and -180 <= lon <= 180, prefix + "invalid GPS coordinates")
+            fixes += 1
+        count = int(row["Measurements"])
+        check(0 <= count <= capacity, prefix + "invalid measurement count")
+        check(0 <= confirmed <= count, prefix + "invalid confirmation index")
+        factor = int(row["Factor"])
+        check(factor > 0, prefix + "invalid distance factor")
+        for side in ("Left", "Right"):
+            if row[side]:
+                check(0 < int(row[side]) * factor <= max_us, prefix + "invalid " + side + " distance")
+        last_offset = 0
+        for i in range(1, count + 1):
+            offset = int(row[f"Tms{i}"])
+            check(last_offset <= offset < 2000, prefix + "invalid sample timing")
+            last_offset = offset
+            # A timeout on one side can leave it blank or report an out-of-range echo.
+            echoes = [int(row[f"{side}us{i}"]) for side in "LR" if row[f"{side}us{i}"]]
+            check(all(echo > 0 for echo in echoes) and any(echo <= echo_limit for echo in echoes),
+                  prefix + f"no plausible echo for sample {i}")
+        check(not any(row[key] for key in columns[3 * count:]), prefix + "data after last measurement")
+        samples += count
+    check(samples > 0, "No measurements recorded")
+    print(f"CSV measurements OK, {samples} samples, {fixes} rows with coordinates")
+
+
 def check_recording(get, before, ble_metadata, button=False):
     check(get, "Missing PIN for CSV download")
     added = tracks(get) - before
@@ -802,8 +864,8 @@ def check_recording(get, before, ble_metadata, button=False):
     check(data.endswith(b"\n"), "Empty or incomplete track download")
     stream = io.StringIO(data.decode())
     metadata = stream.readline()
+    fields = dict(parse_qsl(metadata.strip()))
     if ble_metadata:
-        fields = dict(parse_qsl(metadata.strip()))
         for key, value in ble_metadata.items():
             check(fields.get(key) == value, f"BLE and CSV disagree on {key}")
         print("BLE track ID and left/right offsets match CSV")
@@ -811,9 +873,9 @@ def check_recording(get, before, ble_metadata, button=False):
     if not rows and "AbsolutePrivacy" in metadata:
         raise ValueError("Header only with AbsolutePrivacy enabled. Try outside the privacy zone")
     check(len(rows) >= 3, "Too few data rows in new track")
+    check_csv_measurements(fields, rows)
     elapsed = int(rows[-1]["Millis"] or "") - int(rows[0]["Millis"] or "")
     check(elapsed >= 2000, "Track does not span two seconds")
-    check(any(int(row["Measurements"] or "0") > 0 for row in rows), "No measurements recorded")
     if button:
         check(any(int(row["Confirmed"] or "0") > 0 for row in rows), "No confirmed pass in CSV")
         print("CSV contains a confirmed pass")

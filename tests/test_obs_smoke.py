@@ -14,7 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
 from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
-from obs_smoke import (CertificateCheck, bluetooth_disabled, diagnostics, tracks, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
+from obs_smoke import (CertificateCheck, bluetooth_disabled, diagnostics, tracks, check_measurements, check_csv_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
 
@@ -431,13 +431,32 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             if path == "/api/v1/tracks?path=%2F&offset=0":
                 return b'{"files":[{"name":"test.obsdata.csv","dir":false}],"more":false}'
             self.assertEqual(path, "/sd?path=%2Ftest.obsdata.csv")
-            return (b"TrackId=test&\nMillis;Measurements;Confirmed\n0;1;0\n1000;1;0\n2000;1;" + confirmed)
+            return (b"OBSDataFormat=2&TrackId=test&DataPerMeasurement=3&MaximumMeasurementsPerLine=1&"
+                    b"MaximumValidFlightTimeMicroseconds=18560\n"
+                    b"Date;Time;Millis;Measurements;Confirmed;Factor;Left;Right;Latitude;Longitude;Tms1;Lus1;Rus1\n"
+                    b"24.12.2026;12:00:00;0;1;0;58;100;;;;10;5800;\n"
+                    b"24.12.2026;12:00:01;1000;1;0;58;100;;;;10;5800;\n"
+                    b"24.12.2026;12:00:02;2000;1;" + confirmed + b";58;100;;;;10;5800;\n")
 
-        confirmed = b"0\n"
+        confirmed = b"0"
         with self.assertRaisesRegex(ValueError, "No confirmed pass"):
             check_recording(get, set(), None, button=True)
-        confirmed = b"1\n"
+        confirmed = b"1"
         check_recording(get, set(), None, button=True)
+
+    def test_csv_plausibility(self):
+        fields = dict(OBSDataFormat="2", DataPerMeasurement="3", MaximumMeasurementsPerLine="2",
+                      MaximumValidFlightTimeMicroseconds="34800", HardwareType="OBSPro")
+        row = dict(Date="24.12.2026", Time="12:00:00", Millis="1000", Measurements="2",
+                   Confirmed="1", Factor="58", Left="", Right="120", Latitude="", Longitude="",
+                   Tms1="5", Lus1="", Rus1="6960", Tms2="60", Lus2="65535", Rus2="34900")
+        # A second confirmation may repeat the dataset, including its timestamp.
+        check_csv_measurements(fields, [row, dict(row, Confirmed="2")])
+        for change in (dict(Measurements="3"), dict(Measurements="1"), dict(Tms2="4"),
+                       dict(Rus2=""), dict(Right="601"), dict(Latitude="91", Longitude="1"),
+                       dict(Confirmed="3"), dict(Millis="900"), dict(Time="12:00:03")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_csv_measurements(fields, [row, {**row, **change}])
 
     async def test_complete_windows(self):
         packets = asyncio.Queue()

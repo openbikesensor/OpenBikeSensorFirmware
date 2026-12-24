@@ -490,9 +490,13 @@ minute within that limit. Resetting can discard rows still in RAM.
 
 The script then reboots into server mode, lists the tracks again and
 downloads the single new `.obsdata.csv` file over authenticated HTTPS.
-It checks for at least three rows spanning two seconds and some sensor
-measurements. When BLE data is available, it also compares the track UUID
-and both offsets with the CSV header. Coordinates are optional.
+It requires at least three rows spanning two seconds. It compares the clock
+with elapsed milliseconds, checks measurement counts, sample timing, empty
+padding, distance bounds and confirmation indices, and requires a plausible
+echo on at least one side of each recorded sample. A fixed target and a missing
+echo on one side are fine. Coordinates are optional and checked for range
+when present. When BLE data is available, the test also compares the track
+UUID and both offsets with the CSV header.
 The download stays in memory. The track remains on the SD card and may
 include your location. The OBS stays in server mode after download.
 
