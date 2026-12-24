@@ -1,0 +1,5 @@
+OBSDataFormat=2&OffsetLeft=32&OffsetRight=30&MaximumMeasurementsPerLine=1&MaximumValidFlightTimeMicroseconds=20000
+Date;Time;Millis;Comment;Latitude;Longitude;Altitude;Course;Speed;HDOP;Satellites;BatteryLevel;Left;Right;Confirmed;Marked;Invalid;InsidePrivacyArea;Factor;Measurements;Tms1;Lus1;Rus1
+2026-01-01;12:00:00;1000;;48.76298;9.17140;250;0;16;1;10;4;159;100;0;0;0;0;58;1;0;11078;7540
+2026-01-01;12:00:01;2000;;48.76302;9.17140;250;0;16;1;10;4;82;100;1;0;0;0;58;1;0;6612;7540
+2026-01-01;12:00:02;3000;;48.76306;9.17140;250;0;16;1;10;4;173;100;0;0;0;0;58;1;0;11890;7540

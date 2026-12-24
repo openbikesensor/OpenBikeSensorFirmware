@@ -32,6 +32,26 @@ permissions:
   contents: read
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: web/package-lock.json
+    - run: npm ci
+    - run: npm run lint
+    - run: npx playwright install --with-deps chromium firefox webkit
+    - run: npm test
+
   native-https:
     runs-on: ubuntu-latest
     steps:
@@ -55,6 +75,11 @@ jobs:
           -Itests/https/response_stubs -Isrc/utils tests/https/test_http_response.cpp \
           src/utils/httpResponseBody.cpp -o "$RUNNER_TEMP/http-response"
         "$RUNNER_TEMP/http-response"
+        c++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined \
+          -Itests/https/capture_stubs -Itests/https/response_stubs -Isrc/utils \
+          tests/https/test_gps_capture.cpp -o "$RUNNER_TEMP/gps-capture"
+        "$RUNNER_TEMP/gps-capture"
+        python3 tools/generate_http_assets.py src/utils/httpAssets.inc
         c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc/utils \
           tests/https/test_http_assets.cpp src/utils/httpAssets.cpp -o "$RUNNER_TEMP/http-assets"
         "$RUNNER_TEMP/http-assets"
@@ -170,17 +195,11 @@ jobs:
     - name: Install build dependencies
       run: |
         apt-get update
-        apt-get install -qq -y zip curl python3 python3-cryptography
-
-    - name: Update TLS Truststore
-      run: |
-        cd src/truststore/
-        curl --remote-name https://raw.githubusercontent.com/espressif/arduino-esp32/4.0.0/tools/gen_crt_bundle.py
-        curl --remote-name https://curl.se/ca/cacert.pem
-        /usr/bin/python3 gen_crt_bundle.py --input cacert.pem
+        apt-get install -qq -y zip curl python3
 
     - name: Build firmware
       run: |
+        python3 tools/generate_http_assets.py src/utils/httpAssets.inc
         mkdir sonarqube-out
         ./sonarqube/build-wrapper-linux-x86/build-wrapper-linux-x86-64 --out-dir sonarqube-out \
           platformio ci --environment obs --build-dir ./bin --keep-build-dir --project-conf platformio.ini ./src/
@@ -258,7 +277,7 @@ jobs:
           -Dsonar.organization=openbikesensor \
           -Dsonar.projectKey=openbikesensor_OpenBikeSensorFirmware \
           -Dsonar.coverage.exclusions=**/* \
-          -Dsonar.sources=src \
+          -Dsonar.sources=src,web,tools/obs-track-analyzer.html,tools/ublox-analyzer.html \
           -Dsonar.sourceEncoding=UTF-8 \
           -Dsonar.cfamily.build-wrapper-output=sonarqube-out \
           -Dsonar.projectVersion=${{ env.OBS_MAJOR_VERSION }}

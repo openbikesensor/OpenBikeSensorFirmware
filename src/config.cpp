@@ -87,6 +87,7 @@ bool ObsConfig::loadConfig() {
 }
 
 bool ObsConfig::saveConfig() const {
+  if (jsonData.overflowed()) return false;
   log_d("Saving config to SPIFFS %s space %luk used space %luk",
         CONFIG_FILENAME.c_str(), SPIFFS.totalBytes() / 1024, SPIFFS.usedBytes() / 1024);
   SPIFFS.remove(CONFIG_OLD_FILENAME);
@@ -95,8 +96,10 @@ bool ObsConfig::saveConfig() const {
   File file = SPIFFS.open(CONFIG_FILENAME, FILE_WRITE);
   auto size = serializeJson(jsonData, file);
   file.close();
-  if (size == 0) {
-    log_i("Failed to write configuration 0 bytes written.");
+  if (!size || size != measureJson(jsonData)) {
+    log_e("Incomplete configuration write");
+    SPIFFS.remove(CONFIG_FILENAME);
+    SPIFFS.rename(CONFIG_OLD_FILENAME, CONFIG_FILENAME);
     result = false;
   } else {
     result = true;
@@ -341,7 +344,7 @@ bool ObsConfig::parseJsonFromString(JsonDocument &jsonDocument, const String &js
   jsonDocument.clear();
   DeserializationError error = deserializeJson(jsonDocument, jsonAsString);
   if (error) {
-    log_w("Failed to parse %s, got %s.\n", jsonAsString.c_str(), error.c_str());
+    log_w("Failed to parse configuration: %s", error.c_str());
     jsonDocument.clear();
   } else {
     success = true;
@@ -377,23 +380,29 @@ void ObsConfig::fill(Config &cfg) const {
   }
 }
 
-bool ObsConfig::parseJson(const String &json) {
-  bool result = false;
-  resetJson();
-  // parse also old backups - to be removed in v0.5 or later
-  if (json.indexOf("\"obs\"") == -1) {
-    log_d("Old format detected.");
-    JsonDocument doc;
-    if (parseJsonFromString(doc, json)) {
-      parseOldJsonDocument(doc);
-      result = true;
-    }
+bool ObsConfig::parseJson(const String &json, bool restoring) {
+  JsonDocument doc;
+  if (!parseJsonFromString(doc, json) || !doc.is<JsonObject>()) return false;
+  if (!doc["obs"].isUnbound()) {
+    const auto profile = doc["obs"][0].as<JsonObjectConst>();
+    if (restoring && !profile[PROPERTY_OBS_NAME].is<const char *>() &&
+        !profile[PROPERTY_OFFSET].is<JsonArrayConst>() &&
+        !profile[PROPERTY_DISPLAY_CONFIG].is<int>()) return false;
+    jsonData = std::move(doc);
   } else {
-    log_d("New format detected.");
-    result = parseJsonFromString(jsonData, json);
+    // Default configuration uses {} internally. Do not mistake unrelated JSON
+    // for a legacy backup and replace saved Wi-Fi settings with defaults.
+    if (restoring && doc["numSensors"].isUnbound() && doc["offsetInfo0"].isUnbound() &&
+        doc["ssid"].isUnbound() && doc["obsUserID"].isUnbound() &&
+        doc["displayConfig"].isUnbound() && doc["privacyConfig"].isUnbound()) return false;
+    // Counts drive legacy conversion loops. A backup must contain the corresponding entries.
+    if ((doc["numSensors"] | 0) > int(doc.size()) + 2 ||
+        (doc["numPrivacyAreas"] | 0) > int(doc.size())) return false;
+    resetJson();
+    parseOldJsonDocument(doc);
   }
   makeSureSystemDefaultsAreSet();
-  return result;
+  return !jsonData.overflowed();
 }
 
 void ObsConfig::parseOldJsonDocument(const JsonDocument &doc) {

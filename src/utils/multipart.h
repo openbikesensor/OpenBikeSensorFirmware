@@ -25,7 +25,6 @@
 #define OPENBIKESENSORFIRMWARE_MULTIPART_H
 
 #include <vector>
-#include <HTTPClient.h>
 #include "streams.h"
 
 class MultipartData {
@@ -79,7 +78,8 @@ class MultipartDataStream : public MultipartData {
 
 class MultipartStream : public Stream {
   public:
-    explicit MultipartStream(HTTPClient *client);
+    MultipartStream();
+    String contentType() const { return "multipart/form-data; boundary=" + boundary; }
 
     ~MultipartStream() override;
 
@@ -105,7 +105,6 @@ class MultipartStream : public Stream {
     void setProgressListener(std::function<void(size_t pos)>);
 
   private:
-    HTTPClient *httpClient;
     StreamOfStreams streams;
     std::vector<Stream *> myStreams;
     String boundary;

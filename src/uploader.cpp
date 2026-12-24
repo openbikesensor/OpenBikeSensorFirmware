@@ -22,21 +22,19 @@
  */
 
 #include "uploader.h"
+#include <ArduinoJson.h>
 
 #include "globals.h"
 #include "utils/multipart.h"
 #include "utils/timeutils.h"
 #include "writer.h"
 
-#include "utils/caBundle.h"
-
-static char const *const HTTP_LOCATION_HEADER = "location";
+#include "utils/obsClient.h"
 
 Uploader::Uploader(String portalUrl, String userToken) :
     mPortalUrl(std::move(portalUrl)),
     mPortalUserToken(std::move(userToken)) {
   TimeUtils::setClockByNtpAndWait();
-  setObsCaBundle(mWiFiClient);
 }
 
 /* Upload file as track data to "The Portal" as multipart form data.
@@ -62,56 +60,63 @@ bool Uploader::upload(const String& fileName) {
 }
 
 bool Uploader::uploadFile(File &file) {
-  bool success = false;
-  HTTPClient https;
-  https.setTimeout(30 * 1000); // give the api some time
-  https.setUserAgent(String("OBS/") + String(OBSVersion));
-
-  const char* headers[] = { HTTP_LOCATION_HEADER };
-  https.collectHeaders(headers, 1);
-  if (https.begin(mWiFiClient, mPortalUrl + "/api/tracks")) { // HTTPS
-    https.addHeader("Authorization", "OBSUserId " + mPortalUserToken);
-    https.addHeader("Content-Type", "application/json");
-    const String fileName = file.name();
-    const String displayFileName = ObsUtils::stripCsvFileName(fileName);
-    MultipartStream mp(&https);
-    MultipartDataString title("title", "AutoUpload " + displayFileName);
-    mp.add(title);
-    MultipartDataString description("description", "Uploaded with OpenBikeSensor " + String(OBSVersion));
-    mp.add(description);
-    MultipartDataStream data("body", fileName, &file, "text/csv");
-    mp.add(data);
-    mp.last();
-    const size_t contentLength = mp.predictSize();
-    mp.setProgressListener([contentLength](size_t pos) {
-      obsDisplay->drawProgressBar(5, pos, contentLength);
-    });
-
-    int httpCode = https.sendRequest("POST", &mp, contentLength);
-
-    mLastStatusMessage = String(httpCode) + ": ";
-    if (httpCode < 0) {
-      mLastStatusMessage += HTTPClient::errorToString(httpCode);
-    // This might be a large body, could be any wrong web url configured!
-    } else if (https.getSize() < 1024) {
-      mLastStatusMessage += https.getString();
-    } else {
-      mLastStatusMessage += "Length: " + String(https.getSize());
-    }
-    mLastLocation = https.header(HTTP_LOCATION_HEADER);
-    if (httpCode == 200 || httpCode == 201) {
-      log_v("HTTP OK %s", mLastStatusMessage.c_str());
-      success = true;
-    } else {
-      log_e("HTTP Error %s", mLastStatusMessage.c_str());
-      https.end();
-    }
-  } else {
-    mLastStatusMessage = "[HTTPS] begin to " + mPortalUrl + " failed.";
-    log_e("HTTPS error %s", mLastStatusMessage.c_str());
-    https.end();
+  mLastLocation.clear();
+  const String fileName = file.name();
+  if (fileName.indexOf('"') >= 0 || fileName.indexOf('\r') >= 0 ||
+      fileName.indexOf('\n') >= 0 || mPortalUserToken.indexOf('\r') >= 0 ||
+      mPortalUserToken.indexOf('\n') >= 0) return false;
+  MultipartStream mp;
+  MultipartDataString title("title", "AutoUpload " + ObsUtils::stripCsvFileName(fileName));
+  MultipartDataString description("description", "Uploaded with OpenBikeSensor " + String(OBSVersion));
+  MultipartDataStream data("body", fileName, &file, "text/csv");
+  mp.add(title);
+  mp.add(description);
+  mp.add(data);
+  mp.last();
+  ObsClient client;
+  size_t remaining = mp.predictSize();
+  if (remaining > INT_MAX || !client.open(mPortalUrl + "/api/tracks", String("OBS/") + OBSVersion,
+      30000, remaining, "OBSUserId " + mPortalUserToken, mp.contentType())) {
+    mLastStatusMessage = client.error;
+    return false;
   }
-  return success;
+  char buffer[1024];
+  while (remaining) {
+    size_t n = mp.readBytes(buffer, std::min(sizeof(buffer), remaining));
+    if (!n || !client.write(buffer, n)) {
+      mLastStatusMessage = "incomplete";
+      return false;
+    }
+    remaining -= n;
+    obsDisplay->drawProgressBar(5, mp.predictSize() - remaining, mp.predictSize());
+  }
+  if (!client.headers()) {
+    mLastStatusMessage = client.error;
+    return false;
+  }
+  mLastStatusMessage = "HTTP " + String(client.status);
+  mLastLocation = client.location;
+  if (mLastLocation.startsWith("/")) mLastLocation = mPortalUrl + mLastLocation;
+  if (client.status != 200 && client.status != 201) return false;
+  // Current portals return track.slug in JSON instead of a Location header.
+  // A missing link must never turn an accepted upload into a retry.
+  if (mLastLocation.isEmpty()) {
+    JsonDocument filter, result;
+    filter["track"]["slug"] = true;
+    String body;
+    char chunk[512];
+    while (body.length() < 4096) {
+      const int n = esp_http_client_read(client.handle, chunk, sizeof(chunk));
+      if (n <= 0 || !body.concat(chunk, n)) break;
+    }
+    if (!deserializeJson(result, body, DeserializationOption::Filter(filter))) {
+      String slug = result["track"]["slug"] | "";
+      if (slug.length() && slug.length() <= 128 &&
+          strspn(slug.c_str(), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == slug.length())
+        mLastLocation = mPortalUrl + "/tracks/" + slug;
+    }
+  }
+  return true;
 }
 
 String Uploader::getLastStatusMessage() const {

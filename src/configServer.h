@@ -45,10 +45,11 @@
 void startServer(ObsConfig *pConfig);
 bool configServerWasConnectedViaHttp();
 void uploadTracks(obshttp::Response *res = nullptr);
-void configServerHandle();
+enum class PowerAction { None, Server, Road, Off };
+PowerAction configServerHandle();
 
 void processCertificateAction();
-void processFirmwareDownload();
+void processServerTransfer();
 // Share device state between the Arduino loop and the native server task.
 std::mutex &configServerMutex();
 bool toggleCertificateDisplay();

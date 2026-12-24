@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "scripts": {
+    "lint": "node tests/check.mjs",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1",
+    "eslint": "9.39.5",
+    "globals": "17.15.1",
+    "html-validate": "9.7.2",
+    "prettier": "3.10.3",
+    "stylelint": "16.26.1"
+  }
+}

@@ -33,6 +33,7 @@ class Button {
     void handle(unsigned long millis);
     int read();
     int getState() const;
+    unsigned long lastChangeMillis() const { return mLastStateChangeMillis; }
     bool gotPressed();
     unsigned long getCurrentStateMillis() const;
     unsigned long getPreviousStateMillis() const;

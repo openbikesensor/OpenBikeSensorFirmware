@@ -111,6 +111,7 @@ class ObsConfig {
     bool setProperty(int profile, const String &key, bool const &value);
     bool setProperty(int profile, const String &key, int const &value);
     template<typename T> bool setProperty(int profile, const String &key, T const &value);
+    void setBikePresets(JsonArrayConst presets) { getProfile(0)["bikePresets"].set(presets); }
     bool setOffsets(int profile, std::vector<int> const &value);
 
     bool setPrivacyArea(int profile, int paId, PrivacyArea const &pa);
@@ -135,7 +136,7 @@ class ObsConfig {
     /* free memory allocated by json document. */
     void releaseJson();
     String asJsonString() const;
-    bool parseJson(const String &json);
+    bool parseJson(const String &json, bool restoring = false);
 
     static const String PROPERTY_OBS_NAME;
     static const String PROPERTY_NAME;

@@ -94,6 +94,7 @@ class Gps {
     uint32_t getUptime() const;
 
     uint32_t getBaudRate();
+    uint32_t configuredBaudRate() const { return mConfiguredBaudRate; }
 
     void pollStatistics();
     void superviseAcquisition();
@@ -119,7 +120,11 @@ class Gps {
     uint32_t getNumberOfAlpBytesSent() const;
     uint32_t getUnexpectedCharReceivedCount() const;
 
-    void coldStartGps();
+    bool softResetGps();
+    bool coldStartGps();
+    String receiverModel() const { return moduleIdentified() ? hw() : String("—"); }
+    String receiverVersion() const { return mSwVersionShort; }
+    uint32_t firstFixMs = 0;
 
     bool factoryReset();
 
@@ -646,6 +651,11 @@ class Gps {
     uint32_t mMessageStarted = 0;
     uint32_t mGpsUptime = 0;
     uint32_t mFoundBaudRate = 0;
+    uint32_t mConfiguredBaudRate = 0;
+    void setSerialBaud(uint32_t baud) {
+      mSerial.updateBaudRate(baud);
+      mConfiguredBaudRate = baud;
+    }
     uint8_t mUbxChA = 0;
     uint8_t mUbxChB = 0;
     std::vector<String> mMessages;
@@ -779,7 +789,7 @@ class Gps {
      */
     void prepareGpsData(uint32_t tow, uint32_t messageStartedMillisTicks);
 
-    void softResetGps();
+
 
     void handleUbxNavSvInfo();
     void handleUbxCfgValget();

@@ -8,6 +8,11 @@ namespace obshttp {
 #include "httpAssets.inc"
 
 const Asset *findAsset(const char *path, size_t length) {
+  // Keep old bookmarks and the root on the same bytes and ETag.
+  if (length == 1 && path[0] == '/') {
+    path = "/ui/";
+    length = strlen(path);
+  }
   for (const Asset &asset : assets) {
     if (strlen(asset.path) == length && !memcmp(asset.path, path, length)) return &asset;
   }

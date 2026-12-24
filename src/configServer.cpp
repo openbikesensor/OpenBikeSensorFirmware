@@ -40,6 +40,7 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <esp_wifi.h>
+#include <ff.h>
 #include <esp_arduino_version.h>
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
@@ -57,6 +58,8 @@
 #include <esp_idf_version.h>
 #include <mbedtls/platform_util.h>
 #include "utils/httpAssets.h"
+#include "utils/obsClient.h"
+#include "utils/gpsCapture.h"
 #include "utils/httpsSpiffsStorage.h"
 #include "utils/httpsValidity.h"
 
@@ -78,10 +81,15 @@ static bool httpOptIn;
 static const IPAddress obsApAddress(172, 20, 0, 1);
 enum class CertificateAction { None, Renew, Replace, Format };
 static CertificateAction pendingAction;
+static PowerAction pendingPower;
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
 static constexpr auto internalHeap = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+// Boot low-water marks, sampled once per listener start. The first TLS
+// handshake is usually the PIN challenge, before the first API request.
+static size_t preHttpsMinimum;
+static size_t firstTlsMinimum;
 static size_t listenerFreeBytes;
 // One socket, owned by the HTTPS server task. Reset on each TLS handshake.
 static constexpr unsigned maxHttpsRequests = 4;
@@ -90,6 +98,7 @@ static size_t tlsFreeBytes;
 static void sampleTlsHeap(esp_https_server_user_cb_arg_t *event) {
   if (event->user_cb_state == HTTPD_SSL_USER_CB_SESS_CREATE) {
     httpsRequests = 0;
+    if (firstTlsMinimum == SIZE_MAX) firstTlsMinimum = heap_caps_get_minimum_free_size(internalHeap);
     tlsFreeBytes = heap_caps_get_free_size(internalHeap);
   }
 }
@@ -100,6 +109,7 @@ struct FirmwareDownload {
 };
 static FirmwareDownload pendingFirmwareDownload;
 static String firmwareDownloadStatus;
+static bool firmwareDownloadFailed;
 static String OBS_ID;
 static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
@@ -150,7 +160,7 @@ static const char* const header =
   "</script></head><body>"
   ""
   "<form action='{action}' method='POST'>"
-  "<h1><a href='/'>OpenBikeSensor</a></h1>"
+  "<h1><a href='/legacy/'>OpenBikeSensor</a></h1>"
   "<h2>{subtitle}</h2>"
   "<p>Firmware version: {version}</p>"
   "<a href=\"javascript:history.back()\" class='previous'>&#8249;</a>";
@@ -236,6 +246,7 @@ static const char* const xhrUpload =
 // #########################################
 
 static const char* const navigationIndex =
+  "<a class=btn href='/'>Open new interface</a>"
   "<input type=button onclick=\"window.location.href='/upload'\" class=btn value='Upload Tracks'>"
   "<h3>Settings</h3>"
   "<input type=button onclick=\"window.location.href='/settings/general'\" class=btn value='General'>"
@@ -510,13 +521,14 @@ static void handleColdStartGPS(Request * req, Response * res);
 static void handleFactoryResetGPS(Request *, Response * res);
 static void handleBackup(Request * req, Response * res);
 static void handleBackupDownload(Request * req, Response * res);
-static void handleBackupRestore(Request * req, Response * res);
+template<bool jsonReply> static void handleBackupRestore(Request * req, Response * res);
 static void handleWifi(Request * req, Response * res);
 static void handleWifiDeleteAction(Request * req, Response * res);
 static void handleWifiSave(Request * req, Response * res);
 static void handleConfig(Request * req, Response * res);
 static void handleConfigSave(Request * req, Response * res);
 static void handleFirmwareUpdateSd(Request * req, Response * res);
+static void queueFirmwareDownload(Request *, Response *, bool flashApp, bool json = false);
 static void handleFirmwareUpdateSdAction(Request * req, Response * res);
 static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res);
 static void handleFirmwareDownloadStatus(Request *, Response * res);
@@ -535,7 +547,7 @@ static void handlePrivacyDeleteAction(Request *req, Response *res);
 static void handleSd(Request *req, Response *res);
 static void handleDeleteFiles(Request *req, Response *res);
 static void handleDelete(Request *req, Response *res);
-static void handleDeleteAction(Request *req, Response *res);
+template<bool jsonReply> static void handleDeleteAction(Request *req, Response *res);
 static void handleDownloadCert(Request *req, Response * res);
 static void handleSettingSecurity(Request *, Response * res);
 static void handleSettingSecurityAction(Request * req, Response * res);
@@ -549,7 +561,7 @@ bool wifiNetworkIsTrusted = false;
 static void tryWiFiConnect();
 static uint16_t countFilesInRoot();
 static String ensureSdIsAvailable();
-static void moveToUploaded(const String &fileName);
+static bool moveToUploaded(const String &fileName);
 
 String getIp() {
   if (WiFi.status() != WL_CONNECTED) {
@@ -636,18 +648,144 @@ struct Route {
   Body body = {Body::None, 0};
 };
 
+static const char *sdCardTypeName() {
+  switch (SD.cardType()) {
+    case CARD_NONE: return "NONE";
+    case CARD_MMC: return "MMC";
+    case CARD_SD: return "SD";
+    case CARD_SDHC: return "SDHC";
+    default: return "UNKNOWN";
+  }
+}
+static String appVersion(const esp_partition_t *partition);
+static String wifiModeAsString();
+static String wifiSatusAsString();
+static String chipId() {
+  // Preserve the byte order and formatting used by /about.
+  const uint64_t mac = ESP.getEfuseMac();
+  String id = String(uint32_t(mac), HEX) + String(uint32_t(mac >> 32), HEX);
+  id.toUpperCase();
+  return id;
+}
+
+static void certificateDetails(JsonObject info);
+#include "configApi.inc"
+
+// Keep legacy bookmarks safe to open. Only a submitted form may change state.
+static void confirmAction(Response *res, const char *path, const String &question,
+                          const String &index = "");
+static bool confirmed(Request *req, Response *res) {
+  if (getParameter(req->fields, "confirm") == "yes") return true;
+  res->error(400);
+  return false;
+}
+
 static const Route routes[] = {
-  {"/", HTTP_GET, handleIndex},
+  {"/api/v1/status", HTTP_GET, api::status},
+  {"/api/v1/update/status", HTTP_GET, api::update},
+  {"/api/v1/sensors", HTTP_GET, api::sensors},
+  {"/api/v1/selftest", HTTP_GET, api::selfTest},
+  {"/api/v1/wifi/scan", HTTP_POST, api::scan},
+  {"/api/v1/device", HTTP_GET, api::diagnostics},
+  {"/api/v1/settings", HTTP_GET, api::settings},
+  {"/api/v1/gps", HTTP_GET, api::receiver},
+  {"/api/v1/gps/restart", HTTP_POST, [](Request *, Response *r) {
+    if (gps.softResetGps()) api::ok(r); else api::fail(r, "receiver", 503);
+  }},
+  {"/api/v1/gps/cold", HTTP_POST, [](Request *, Response *r) {
+    if (gps.coldStartGps()) api::ok(r); else api::fail(r, "receiver", 503);
+  }},
+  {"/api/v1/gps/statistics", HTTP_POST, [](Request *, Response *r) {
+    gps.pollStatistics();
+    api::ok(r);
+  }},
+  {"/api/v1/gps/capture/start", HTTP_POST, [](Request *q, Response *r) {
+    const String seconds = getParameter(q->fields, "seconds", "60");
+    const bool visible = seconds == "visible";
+    if (!visible && !api::number(seconds, 1, 300)) return api::fail(r, "invalid");
+    if (gpsCapture.start(visible ? 0 : seconds.toInt())) api::ok(r); else api::fail(r, "memory", 503);
+  }, form},
+  {"/api/v1/gps/capture", HTTP_GET, [](Request *, Response *r) {
+    if (!gpsCapture.active()) return api::fail(r, "stopped", 409);
+    r->setHeader("Content-Type", "application/octet-stream");
+    gpsCapture.drain(*r);
+  }},
+  {"/api/v1/gps/capture/stop", HTTP_POST, [](Request *, Response *r) {
+    gpsCapture.stop();
+    api::ok(r);
+  }},
+  {"/api/v1/gps/factory", HTTP_POST, [](Request *, Response *r) {
+    if (gps.factoryReset()) api::ok(r); else api::fail(r, "receiver", 503);
+  }},
+  {"/api/v1/power", HTTP_POST, [](Request *q, Response *r) {
+    if (q->fields.size() != 1) return api::fail(r, "invalid");
+    const String mode = getParameter(q->fields, "mode");
+    if (mode == "server") pendingPower = PowerAction::Server;
+    else if (mode == "road") pendingPower = PowerAction::Road;
+    else if (mode == "off" && obsVariant() == ObsVariant::Pro21) pendingPower = PowerAction::Off;
+    else return api::fail(r, "invalid");
+    // The main loop takes over once dispatch has finished the response and released the lock.
+    nativeHttpsReady = false;
+    r->setStatusCode(202);
+    api::ok(r);
+  }, {Body::Form, 32}},
+  {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
+    r->setStatusCode(202);
+    api::ok(r);
+    r->finalize();
+    delay(1000);
+    ESP.restart();
+  }},
+  {"/api/v1/certificate/renew", HTTP_POST, [](Request *, Response *r) {
+    pendingAction = CertificateAction::Renew;
+    r->setStatusCode(202);
+    api::ok(r);
+  }},
+  {"/api/v1/update/firmware", HTTP_POST, [](Request *q, Response *r) {
+    queueFirmwareDownload(q, r, false, true);
+  }, form},
+  {"/api/v1/update/flash", HTTP_POST, [](Request *q, Response *r) {
+    queueFirmwareDownload(q, r, true, true);
+  }, form},
+  {"/api/v1/tracks/counts", HTTP_GET, api::trackCounts},
+  {"/api/v1/portal/check", HTTP_POST, [](Request *, Response *r) { api::queuePortal(r); }},
+  {"/api/v1/portal/result", HTTP_GET, api::portalStatus},
+  {"/api/v1/tracks", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, true); }},
+  {"/api/v1/files", HTTP_GET, [](Request *q, Response *r) { api::files(q, r, false); }},
+  {"/api/v1/tracks/upload", HTTP_POST, [](Request *q, Response *r) { api::fileAction(q, r, true); }, form},
+  {"/api/v1/files/action", HTTP_POST, [](Request *q, Response *r) { api::fileAction(q, r, false); }, form},
+  {"/api/v1/settings/restore", HTTP_POST, handleBackupRestore<true>, {Body::Multipart, 16384}},
+  {"/api/v1/settings/reset", HTTP_POST, handleDeleteAction<true>, form},
+  {"/api/v1/settings/portal", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "portal"); }, form},
+  {"/api/v1/settings/wifi", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "wifi"); }, form},
+  {"/api/v1/settings/bike", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "bike"); }, form},
+  {"/api/v1/settings/privacy", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "privacy"); }, form},
+  {"/api/v1/settings/zone", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "zone"); }, form},
+  {"/api/v1/settings/display", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "display"); }, form},
+  {"/api/v1/settings/bluetooth", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "bluetooth"); }, form},
+  {"/api/v1/settings/security", HTTP_POST, [](Request *q, Response *r) { api::save(q, r, "security"); }, form},
+  {"/legacy/", HTTP_GET, handleIndex},
   {"/about", HTTP_GET, handleAbout},
-  {"/reboot", HTTP_GET, handleReboot},
-  {"/cold", HTTP_GET, handleColdStartGPS},
+  {"/reboot", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/reboot", "Reboot the OBS?");
+  }},
+  {"/reboot", HTTP_POST, handleReboot, form},
+  {"/cold", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/cold", "Cold-start the GPS receiver?");
+  }},
+  {"/cold", HTTP_POST, handleColdStartGPS, form},
   {"/gps/factory", HTTP_POST, handleFactoryResetGPS, {Body::None, 0}},
   {"/settings/backup", HTTP_GET, handleBackup},
   {"/settings/backup.json", HTTP_GET, handleBackupDownload},
-  {"/settings/restore", HTTP_POST, handleBackupRestore, {Body::Multipart, 16384}},
+  {"/settings/restore", HTTP_POST, handleBackupRestore<false>, {Body::Multipart, 16384}},
   {"/settings/wifi", HTTP_GET, handleWifi},
   {"/settings/wifi/action", HTTP_POST, handleWifiSave, form},
-  {"/settings/wifi/delete", HTTP_GET, handleWifiDeleteAction},
+  {"/settings/wifi/delete", HTTP_GET, [](Request *q, Response *r) {
+    const String index = q->query("erase", "");
+    if (!api::number(index, 0, theObsConfig->getNumberOfWifiConfigs() - 1)) return api::fail(r, "invalid");
+    confirmAction(r, "/settings/wifi/delete", "Delete WiFi network #" + String(index.toInt() + 1) + "?", index);
+  }},
+  {"/settings/wifi/delete", HTTP_POST, handleWifiDeleteAction, form},
   {"/settings/general", HTTP_GET, handleConfig},
   {"/settings/general/action", HTTP_POST, handleConfigSave, form},
   {"/updateFlash", HTTP_GET, handleFlashUpdate},
@@ -658,12 +796,20 @@ static const Route routes[] = {
   {"/updateSdUrl", HTTP_POST, handleFirmwareUpdateSdUrlAction, form},
   {"/updateStatus", HTTP_GET, handleFirmwareDownloadStatus},
   {"/delete", HTTP_GET, handleDelete},
-  {"/delete", HTTP_POST, handleDeleteAction, form},
+  {"/delete", HTTP_POST, handleDeleteAction<false>, form},
   {"/privacy_action", HTTP_POST, handlePrivacyAction, form},
   {"/gps", HTTP_GET, handleGps},
-  {"/upload", HTTP_GET, handleUpload},
+  {"/upload", HTTP_GET, [](Request *, Response *r) {
+    confirmAction(r, "/upload", "Upload all new tracks to the configured portal?");
+  }},
+  {"/upload", HTTP_POST, handleUpload, form},
   {"/settings/privacy", HTTP_GET, handlePrivacy},
-  {"/privacy_delete", HTTP_GET, handlePrivacyDeleteAction},
+  {"/privacy_delete", HTTP_GET, [](Request *q, Response *r) {
+    const String index = q->query("erase", "");
+    if (!api::number(index, 0, theObsConfig->getNumberOfPrivacyAreas(0) - 1)) return api::fail(r, "invalid");
+    confirmAction(r, "/privacy_delete", "Delete privacy zone #" + String(index.toInt() + 1) + "?", index);
+  }},
+  {"/privacy_delete", HTTP_POST, handlePrivacyDeleteAction, form},
   {"/sd", HTTP_GET, handleSd},
   {"/deleteFiles", HTTP_POST, handleDeleteFiles, form},
   {"/cert", HTTP_GET, handleDownloadCert},
@@ -740,7 +886,7 @@ static void handleNotFound(Request * req, Response * res) {
   res->setHeader("Content-Type", "text/html");
   res->print(pageHeader("Not Found"));
   res->println("<h3>404 Not Found</h3><p>The requested resource was not found on this server.</p>");
-  res->println("<input type=button onclick=\"window.location.href='/'\" class='btn' value='Home' />");
+  res->println("<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='Home' />");
   res->print(footer);
 }
 
@@ -1095,23 +1241,15 @@ static const char *certificateStatus(const mbedtls_x509_crt &cert) {
   return "Unknown";
 }
 
-static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) {
-  res->print("<h3>HTTPS certificate</h3>");
-  if (!der || !length) {
-    res->print("No certificate loaded.");
+static void certificateDetails(JsonObject info) {
+  if (!nativeCertLength) {
+    info["Status"] = "No certificate loaded";
     return;
   }
-
-  uint8_t digest[32];
-  if (mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), der, length, digest) == 0) {
-    res->print("<div style='overflow-wrap:anywhere'>");
-    res->print(keyValue("Certificate SHA-256", ObsUtils::sha256ToString(digest)));
-    res->print("</div>");
-  }
-
+  info["Certificate SHA-256"] = activeFingerprint;
   mbedtls_x509_crt cert;
   mbedtls_x509_crt_init(&cert);
-  if (mbedtls_x509_crt_parse_der_nocopy(&cert, der, length) == 0) {
+  if (mbedtls_x509_crt_parse_der_nocopy(&cert, nativeCert, nativeCertLength) == 0) {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
     const auto keyType = mbedtls_pk_get_key_type(&cert.pk);
     const bool isEc = PSA_KEY_TYPE_IS_ECC(keyType);
@@ -1120,18 +1258,25 @@ static void printCertificateInfo(Print *res, const uint8_t *der, size_t length) 
     const bool isEc = mbedtls_pk_can_do(&cert.pk, MBEDTLS_PK_ECKEY);
     const char *keyName = mbedtls_pk_get_name(&cert.pk);
 #endif
-    res->print(keyValue("Public key", String(keyName) + " " +
-                        String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits"));
-    res->print(keyValue("Valid from", certificateTime(cert.valid_from)));
-    res->print(keyValue("Valid until", certificateTime(cert.valid_to)));
-    if (isEc) {
-      res->print(keyValue("Validity by device clock", certificateStatus(cert)));
-    }
+    info["Public key"] = String(keyName) + " " + String(mbedtls_pk_get_bitlen(&cert.pk)) + " bits";
+    info["Valid from"] = certificateTime(cert.valid_from);
+    info["Valid until"] = certificateTime(cert.valid_to);
+    if (isEc) info["Validity by device clock"] = certificateStatus(cert);
   } else {
-    res->print("Certificate details unavailable.<br />");
+    info["Status"] = "Certificate details unavailable";
   }
   mbedtls_x509_crt_free(&cert);
-  res->print("<a href='/cert'>Download certificate</a>");
+}
+
+static void printCertificateInfo(Print *res) {
+  JsonDocument info;
+  certificateDetails(info.to<JsonObject>());
+  res->print("<h3>HTTPS certificate</h3><div style='overflow-wrap:anywhere'>");
+  for (JsonPair entry : info.as<JsonObject>()) {
+    res->print(keyValue(entry.key().c_str(), entry.value().as<String>()));
+  }
+  res->print("</div>");
+  if (nativeCertLength) res->print("<a href='/cert'>Download certificate</a>");
 }
 
 static void handleAbout(Request *req, Response *res) {
@@ -1160,9 +1305,7 @@ static void handleAbout(Request *req, Response *res) {
   res->print(keyValue("Free internal bytes", String(heap_caps_get_free_size(internalHeap))));
   res->print(keyValue("Largest internal block", String(heap_caps_get_largest_free_block(internalHeap))));
   res->print(keyValue("Server stack low water (bytes)", String(uxTaskGetStackHighWaterMark(nullptr))));
-  String chipId = String((uint32_t) ESP.getEfuseMac(), HEX) + String((uint32_t) (ESP.getEfuseMac() >> 32), HEX);
-  chipId.toUpperCase();
-  res->print(keyValue("Chip id", chipId));
+  res->print(keyValue("Chip id", chipId()));
   res->print(keyValue("FlashApp Version", Firmware::getFlashAppVersion()));
   res->print(keyValue("IDF Version", esp_get_idf_version()));
   res->print(keyValue("Arduino Version", ESP_ARDUINO_VERSION_MAJOR + String(".") +
@@ -1238,16 +1381,7 @@ static void handleAbout(Request *req, Response *res) {
   page += "<h3>SD Card</h3>";
   page += keyValue("SD card size", ObsUtils::toScaledByteString(SD.cardSize()));
 
-  String sdCardType;
-  switch (SD.cardType()) {
-    case CARD_NONE: sdCardType = "NONE"; break;
-    case CARD_MMC:  sdCardType = "MMC"; break;
-    case CARD_SD:   sdCardType = "SD"; break;
-    case CARD_SDHC: sdCardType = "SDHC"; break;
-    default:        sdCardType = "UNKNOWN"; break;
-  }
-
-  page += keyValue("SD card type", sdCardType);
+  page += keyValue("SD card type", sdCardTypeName());
   page += keyValue("SD fs size", ObsUtils::toScaledByteString(SD.totalBytes()));
   page += keyValue("SD fs used", ObsUtils::toScaledByteString(SD.usedBytes()));
 
@@ -1278,7 +1412,8 @@ static void handleAbout(Request *req, Response *res) {
   page += keyValue("GPS noise level", gps.getLastNoiseLevel());
   page += keyValue("GPS Antenna Gain", gps.getLastAntennaGain());
   page += keyValue("GPS Jamming Level", gps.getLastJamInd());
-  page += keyValue("GPS baud rate", gps.getBaudRate());
+  page += keyValue("GPS baud rate", gps.configuredBaudRate());
+  page += keyValue("UART readback", gps.getBaudRate());
   page += keyValue("GPS ALP bytes", gps.getNumberOfAlpBytesSent());
   if (gps.is_neo6()) {
     page += keyValue("Backup at startup", gps.getStartupBackupSummary());
@@ -1326,11 +1461,22 @@ static void handleAbout(Request *req, Response *res) {
 
   res->print(page);
   page.clear();
-  printCertificateInfo(res, nativeCert, nativeCertLength);
+  printCertificateInfo(res);
   res->print(footer);
 }
 
-static void handleReboot(Request *, Response * res) {
+static void confirmAction(Response *res, const char *path, const String &question, const String &index) {
+  String content;
+  if (index.length()) content = "<input type=hidden name=erase value='" + index + "'>";
+  content += "<button class=btn type=submit name=confirm value=yes>Confirm</button>"
+             "<a class=btn href='/legacy/'>Cancel</a>";
+  String html = createPage(content);
+  replaceDefault(html, question, path);
+  sendHtml(res, html);
+}
+
+static void handleReboot(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   String html = createPage(rebootIndex);
   replaceDefault(html, "Reboot");
   sendHtml(res, html);
@@ -1339,7 +1485,8 @@ static void handleReboot(Request *, Response * res) {
   ESP.restart();
 }
 
-static void handleColdStartGPS(Request *, Response * res) {
+static void handleColdStartGPS(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   String html = createPage(gpsColdIndex);
   replaceDefault(html, "Navigation");
   sendHtml(res, html);
@@ -1347,7 +1494,7 @@ static void handleColdStartGPS(Request *, Response * res) {
   res->finalize();
 }
 
-/* No UI link on purpose, used by tools/gps_module_test.py. */
+/* Plain-text compatibility endpoint for USB/GPS tools. */
 static void handleFactoryResetGPS(Request *, Response * res) {
   const bool cleared = gps.factoryReset();
   res->setStatusCode(cleared ? 200 : 500);
@@ -1371,12 +1518,11 @@ static void handleBackupDownload(Request *, Response * res) {
                  (String("attachment; filename=\"") + fileName + ".json\"").c_str());
   res->setHeader("Content-Type", "application/json");
   log_d("Sending config for backup %s:", fileName.c_str());
-  theObsConfig->printConfig();
   String data = theObsConfig->asJsonString();
   res->send(data.c_str(), data.length());
 }
 
-static void handleBackupRestore(Request *req, Response *res) {
+template<bool jsonReply> static void handleBackupRestore(Request *req, Response *res) {
   String json;
   bool invalid = false;
   const int uploadError = req->upload([&json, &invalid](const uint8_t *bytes, size_t count) {
@@ -1384,19 +1530,25 @@ static void handleBackupRestore(Request *req, Response *res) {
     return !invalid && json.concat(reinterpret_cast<const char *>(bytes), count);
   });
   if (uploadError || json.isEmpty()) {
-    res->error(invalid || !uploadError ? 400 : uploadError);
+    const int status = invalid || !uploadError ? 400 : uploadError;
+    if (jsonReply) return api::fail(res, "invalidBackup", status);
+    res->error(status);
     return;
   }
   sensorManager->detachInterrupts();
   const String previous = theObsConfig->asJsonString();
   int status = 500;
   if (previous.length()) {
-    if (!theObsConfig->parseJson(json)) status = 400;
+    if (!theObsConfig->parseJson(json, true)) status = 400;
     else if (theObsConfig->saveConfig()) status = 200;
     if (status == 200) theObsConfig->fill(config);
     else theObsConfig->parseJson(previous);
   }
   sensorManager->attachInterrupts();
+  if (jsonReply) {
+    if (status == 200) return api::ok(res);
+    return api::fail(res, status == 400 ? "invalidBackup" : "storage", status);
+  }
   if (status == 200) sendPlainText(res, "OK");
   else res->error(status);
 }
@@ -1432,8 +1584,10 @@ static void handleWifi(Request *, Response * res) {
 }
 
 static void handleWifiDeleteAction(Request *req, Response *res) {
-  String erase = getParameter(req, "erase");
-  if (erase != "" && theObsConfig->removeWifiConfig(atoi(erase.c_str()))) {
+  if (!confirmed(req, res)) return;
+  const String erase = getParameter(req->fields, "erase");
+  if (!api::number(erase, 0, theObsConfig->getNumberOfWifiConfigs() - 1)) return api::fail(res, "invalid");
+  if (theObsConfig->removeWifiConfig(erase.toInt())) {
     theObsConfig->saveConfig();
   }
   sendRedirect(res, "/settings/wifi");
@@ -1496,7 +1650,7 @@ static void handleWifiSave(Request *req, Response *res) {
     theObsConfig->saveConfig();
     sendRedirect(res, "/settings/wifi");
   } else {
-    sendRedirect(res, "/");
+    sendRedirect(res, "/legacy/");
   }
 }
 
@@ -1655,7 +1809,7 @@ void uploadTracks(Response *res) {
       html += "</div><h3>API Key not set</h3/>";
       html += "See <a href='https://www.openbikesensor.org/benutzer-anleitung/konfiguration.html'>";
       html += "configuration</a>.</div>";
-      html += "<input type=button onclick=\"window.location.href='/'\" class='btn' value='OK' />";
+      html += "<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='OK' />";
       html += footer;
       res->print(html);
     }
@@ -1721,24 +1875,24 @@ void uploadTracks(Response *res) {
     html += "</div><h3>...all files done</h3/>";
     html += keyValue("OK", okCount);
     html += keyValue("Failed", failedCount);
-    html += "<input type=button onclick=\"window.location.href='/'\" class='btn' value='OK' />";
+    html += "<input type=button onclick=\"window.location.href='/legacy/'\" class='btn' value='OK' />";
     html += footer;
     res->print(html);
   }
 }
 
-static void moveToUploaded(const String &fileName) {
-  int i = 0;
-  while (!SDFileSystem.rename(
-    fileName, String("/uploaded") + fileName + (i == 0 ? "" : String(i)))) {
-    i++;
-    if (i > 100) {
-      break;
-    }
+static bool moveToUploaded(const String &fileName) {
+  const String name = fileName.substring(fileName.lastIndexOf('/') + 1);
+  const String base = "/uploaded/" + name.substring(0, name.length() - CSVFileWriter::EXTENSION.length());
+  for (int i = 0; i <= 100; ++i) {
+    String target = base + (i ? "-" + String(i) : String()) + CSVFileWriter::EXTENSION;
+    if (!SDFileSystem.exists(target)) return SDFileSystem.rename(fileName, target);
   }
+  return false;
 }
 
-static void handleUpload(Request *, Response * res) {
+static void handleUpload(Request *req, Response * res) {
+  if (!confirmed(req, res)) return;
   uploadTracks(res);
 }
 
@@ -1792,11 +1946,11 @@ static void handlePrivacy(Request *, Response *res) {
 }
 
 static void handlePrivacyDeleteAction(Request *req, Response *res) {
-  String erase = getParameter(req, "erase");
-  if (erase != "") {
-    theObsConfig->removePrivacyArea(0, atoi(erase.c_str()));
-    theObsConfig->saveConfig();
-  }
+  if (!confirmed(req, res)) return;
+  const String erase = getParameter(req->fields, "erase");
+  if (!api::number(erase, 0, theObsConfig->getNumberOfPrivacyAreas(0) - 1)) return api::fail(res, "invalid");
+  theObsConfig->removePrivacyArea(0, erase.toInt());
+  theObsConfig->saveConfig();
   sendRedirect(res, "/settings/privacy");
 }
 
@@ -1874,7 +2028,7 @@ static void handlePrivacyAction(Request *req, Response *res) {
     theObsConfig->saveConfig();
     sendRedirect(res, "/settings/privacy");
   } else {
-    sendRedirect(res, "/");
+    sendRedirect(res, "/legacy/");
   }
 }
 
@@ -1905,15 +2059,27 @@ void updateProgress(size_t pos, size_t all) {
   obsDisplay->drawProgressBar(4, pos, all);
 }
 
-static void queueFirmwareDownload(Request *req, Response *res, bool flashApp) {
+static void queueFirmwareDownload(Request *req, Response *res, bool flashApp, bool json) {
   auto url = getParameter(req->fields, "downloadUrl");
+  if (json && (!url.startsWith("https://") || !api::clean(url, 2048))) return api::fail(res, "invalid");
+  // A stale browser may still offer Classic firmware from before the unified release.
+  const char *releases = "https://github.com/openbikesensor/OpenBikeSensorFirmware/releases/download/";
+  if (!flashApp && isObsPro() && url.startsWith(releases) && url.endsWith("/firmware.bin")) {
+    unsigned major = 0, minor = 0, build = 0;
+    if (sscanf(url.c_str() + strlen(releases), "v%u.%u.%u", &major, &minor, &build) != 3 ||
+        (!major && (minor < 24 || (minor == 24 && build < 1072))))
+      return api::fail(res, "proFirmware");
+  }
   if (url.isEmpty()) {
     res->setStatusCode(400);
     sendPlainText(res, "Missing firmware download URL.");
     return;
   }
   res->setStatusCode(202);
-  sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
+  firmwareDownloadStatus.clear();
+  firmwareDownloadFailed = false;
+  if (json || req->header("Accept") == "application/json") api::ok(res);
+  else sendHtml(res, R"HTML(<!doctype html><meta charset="utf-8"><title>Firmware update</title>
 <p id="status" role="status">Downloading firmware. Wait for the sensor to finish before checking the result.</p>
 <p><button id="check-status" type="button">Check update status</button></p>
 <p><a href="/about">About</a> · <a href="/updatesd">Update Firmware</a></p>
@@ -1940,7 +2106,6 @@ checkStatus.addEventListener('click', function() {
 }
 
 static void handleFirmwareDownloadStatus(Request *, Response *res) {
-  res->setHeader("Cache-Control", "no-store");
   sendPlainText(res, firmwareDownloadStatus.isEmpty()
                      ? "The device is online. Open About to check the running firmware version."
                      : firmwareDownloadStatus);
@@ -1952,22 +2117,26 @@ static void handleFlashUpdateUrlAction(Request *req, Response *res) {
 
 static void handleFlashFileUpdateAction(Request *req, Response *res) {
   sensorManager->detachInterrupts();
-  Update.onProgress([](size_t pos, size_t all) {
-    obsDisplay->drawProgressBar(4, pos, all);
+  firmwareDownloadStatus.clear();
+  firmwareDownloadFailed = false;
+  FlashAppWriter writer;
+  const int uploadError = req->upload([&writer](const uint8_t *data, size_t count) {
+    if (!writer.write(data, count)) return false;
+    obsDisplay->drawWaitBar(4, writer.written() / 4096);
+    return true;
   });
-  bool started = false;
-  const int uploadError = req->upload([&started](const uint8_t *data, size_t count) {
-    if (!started) started = Update.begin();
-    return started && Update.write(const_cast<uint8_t *>(data), count) == count;
-  });
-  const auto *running = esp_ota_get_running_partition();
-  if (!uploadError && started && Update.end(true) && esp_ota_set_boot_partition(running) == ESP_OK) {
-    sendHtml(res, "Flash App update successful!");
+  const bool json = req->header("Accept") == "application/json";
+  if (!uploadError && writer.finish()) {
+    if (json) api::ok(res);
+    else sendHtml(res, "Flash App update successful!");
     obsDisplay->showTextOnGrid(0, 3, "Success...");
   } else {
-    if (Update.isRunning()) Update.abort();
-    res->setStatusCode(uploadError ? uploadError : 500);
-    res->print("Flash App update failed.");
+    const int status = uploadError == 413 ? 413 : !writer.acceptedHeader() ? 400 : 500;
+    if (json) api::fail(res, writer.acceptedHeader() ? "flashInterrupted" : "badFlash", status);
+    else {
+      res->setStatusCode(status);
+      res->print("Flash App update failed.");
+    }
     obsDisplay->showTextOnGrid(0, 3, "Error");
   }
   sensorManager->attachInterrupts();
@@ -2045,6 +2214,7 @@ static void handleDeleteFiles(Request *req, Response * res) {
 static void handleSd(Request *req, Response *res) {
   String path = getParameter(req, "path", "/");
 
+  if (!api::pathValid(path)) return api::fail(res, "invalid");
   File file = SDFileSystem.open(path);
 
   if (!file) {
@@ -2125,7 +2295,7 @@ static void handleSd(Request *req, Response *res) {
       html += "<input type=button onclick=\"window.location.href='/sd?path="
               + ObsUtils::encodeForUrl(back) + "'\" class='btn' value='Up' />";
     } else {
-      html += "<input type=button onclick=\"window.location.href='/'\" "
+      html += "<input type=button onclick=\"window.location.href='/legacy/'\" "
               "class='btn' value='Home' />";
     }
 
@@ -2181,6 +2351,8 @@ static void handleSd(Request *req, Response *res) {
     res->setHeader("Content-Type", dataType.c_str());
   }
 
+  // The body is chunked. Give the SPA a total without changing HTTP framing.
+  res->setHeader("X-File-Size", String(file.size()));
   res->unbuffered();
   uint8_t buffer[HTTP_UPLOAD_BUFLEN];
   size_t read;
@@ -2286,7 +2458,8 @@ static void handleHttpAction(Request *req, Response *res) {
   sendRedirect(res, "/");
 }
 
-void configServerHandle() {
+PowerAction configServerHandle() {
+  if (pendingPower != PowerAction::None) return pendingPower;
   if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
   if (dnsServer) {
     dnsServer->processNextRequest();
@@ -2294,6 +2467,7 @@ void configServerHandle() {
   if (obsImprov) {
     obsImprov->handle();
   }
+  return PowerAction::None;
 }
 
 static void handleFirmwareUpdateSd(Request *, Response * res) {
@@ -2336,12 +2510,13 @@ static bool mkSdFlashDir() {
 static constexpr auto stagedFirmware = "/sdflash/obsnew.tmp";
 static constexpr auto flashAppRequired = "Flash App missing or invalid. Reinstall it from Update Flash App.";
 
-static String activateSdFirmware(bool received) {
+static String activateSdFirmware(bool received, bool *invalid = nullptr) {
   // FatFS cannot rename over an existing file. Keep the previous image
   // until the new one has passed validation and the boot switch succeeds.
   constexpr auto target = "/sdflash/app.bin";
   constexpr auto previous = "/sdflash/obsold.tmp";
   String error = received ? Firmware::checkSdFirmware(stagedFirmware) : String("SD transfer failed.");
+  if (invalid) *invalid = received && !error.isEmpty();
   if (error.isEmpty() && Firmware::getFlashAppVersion().isEmpty()) error = flashAppRequired;
   const bool replace = SD.exists(target);
   if (error.isEmpty() && replace && (SD.exists(previous) || !SD.rename(target, previous))) {
@@ -2367,7 +2542,9 @@ static void handleFirmwareUpdateSdUrlAction(Request * req, Response * res) {
 }
 
 static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
+  const bool json = req->header("Accept") == "application/json";
   if (Firmware::getFlashAppVersion().isEmpty()) {
+    if (json) return api::fail(res, "repair", 409);
     res->setStatusCode(409);
     sendPlainText(res, flashAppRequired);
     return;
@@ -2375,6 +2552,7 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   if (!mkSdFlashDir() || SD.exists(stagedFirmware)) {
     obsDisplay->showTextOnGrid(0, 3, "Error");
     obsDisplay->showTextOnGrid(0, 4, "SD staging unavailable");
+    if (json) return api::fail(res, "staging", 503);
     res->setStatusCode(500);
     sendHtml(res, "SD staging unavailable");
     return;
@@ -2403,7 +2581,8 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   if (!uploadError && written) {
     log_i("Firmware file received (%u bytes). Validating staged image.", unsigned(written));
   }
-  const String error = activateSdFirmware(!uploadError && written);
+  bool invalid = false;
+  const String error = activateSdFirmware(!uploadError && written, &invalid);
   if (error.isEmpty()) {
     log_i("Firmware validated. Rebooting into the Flash App.");
     sendPlainText(res, "Firmware verified. The sensor will reboot into the Flash App to install it.");
@@ -2413,7 +2592,12 @@ static void handleFirmwareUpdateSdAction(Request * req, Response * res) {
   } else {
     const String message = sdWriteFailed ? String("SD write failed.") : error;
     log_w("Firmware file update failed after %u bytes: %s", unsigned(written), message.c_str());
-    res->setStatusCode(uploadError ? uploadError : 500);
+    const int status = uploadError ? uploadError : invalid ? 400 : 500;
+    if (json) {
+      if (invalid || status == 413) return api::fail(res, "badFirmware", status);
+      if (uploadError) return api::fail(res, status == 400 ? "incomplete" : "storage", status);
+    }
+    res->setStatusCode(status);
     sendPlainText(res, message);
   }
 }
@@ -2485,7 +2669,7 @@ bool authenticate(httpd_req_t *request, const Request &req, Response &res, bool 
 }
 
 esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, Response &res) {
-  // Never run an existing GET handler for HEAD. Some GETs change device state.
+  // Dynamic handlers can be expensive. Only static assets support HEAD.
   bool get = false;
   bool post = false;
   for (const Route &route : routes) {
@@ -2507,7 +2691,7 @@ esp_err_t dispatchRoute(httpd_req_t *request, size_t pathLength, Request &req, R
 
 esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   std::lock_guard<std::mutex> lock(serverStateMutex);
-  if (!nativeHttpsReady || pendingAction != CertificateAction::None ||
+  if (!nativeHttpsReady || pendingAction != CertificateAction::None || api::portalPending ||
       !pendingFirmwareDownload.url.isEmpty()) return ESP_FAIL;
   Response res(request);
   const char *uri = request->uri;
@@ -2530,6 +2714,7 @@ esp_err_t dispatch(httpd_req_t *request, Request &req, bool &reuse) {
   if (const auto *asset = obshttp::findAsset(uri, pathLength)) {
     return serveAsset(*asset, request, req, res);
   }
+  res.setHeader("Cache-Control", "no-store");
   return dispatchRoute(request, pathLength, req, res);
 }
 
@@ -2591,11 +2776,12 @@ static void stopListeners() {
   showingFingerprint = false;
 }
 
-void processFirmwareDownload() {
+void processServerTransfer() {
   FirmwareDownload download;
   {
     std::lock_guard<std::mutex> lock(serverStateMutex);
-    if (pendingFirmwareDownload.url.isEmpty()) return;
+    if (pendingFirmwareDownload.url.isEmpty() && !api::portalPending) return;
+    api::portalPending = false;
     download = std::move(pendingFirmwareDownload);
     pendingFirmwareDownload = {};
     nativeHttpsReady = false;
@@ -2603,6 +2789,11 @@ void processFirmwareDownload() {
   // Stop from the Arduino loop, where no HTTP request owns this task.
   // Reclaim server memory and prevent new handshakes during the download.
   stopListeners();
+  if (download.url.isEmpty()) {
+    api::runPortal();
+    createNativeHttpsServer();
+    return;
+  }
   obsDisplay->showTextOnGrid(0, 3, "Downloading...");
   log_i("Firmware download started, free heap %u, largest internal block %u",
         unsigned(ESP.getFreeHeap()), unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
@@ -2613,6 +2804,7 @@ void processFirmwareDownload() {
     sensorManager->detachInterrupts();
     if (!firmware.downloadToFlash(download.url, updateProgress, download.unsafe)) {
       error = firmware.getLastMessage();
+      if (error.isEmpty()) error = "Flash App download failed";
     }
     sensorManager->attachInterrupts();
     obsDisplay->clearProgressBar(4);
@@ -2621,7 +2813,9 @@ void processFirmwareDownload() {
   } else if (Firmware::getFlashAppVersion().isEmpty()) {
     error = flashAppRequired;
   } else {
-    error = activateSdFirmware(firmware.downloadToSd(download.url, stagedFirmware, download.unsafe));
+    bool received = firmware.downloadToSd(download.url, stagedFirmware, download.unsafe);
+    error = activateSdFirmware(received);
+    if (!received && firmware.getLastMessage().length()) error = firmware.getLastMessage();
     if (error.isEmpty()) {
       obsDisplay->showTextOnGrid(0, 3, "Success...");
       delay(1000);
@@ -2633,6 +2827,7 @@ void processFirmwareDownload() {
     firmwareDownloadStatus = "Flash App update successful.";
   } else {
     log_e("Firmware update failed: %s", error.c_str());
+    firmwareDownloadFailed = true;
     firmwareDownloadStatus = "Update failed. " + error;
   }
   createNativeHttpsServer();
@@ -2731,6 +2926,8 @@ static void createNativeHttpsServer() {
   plain.max_open_sockets = 2;
   plain.lru_purge_enable = true;
 
+  preHttpsMinimum = heap_caps_get_minimum_free_size(internalHeap);
+  firstTlsMinimum = SIZE_MAX;
   esp_err_t result = obshttp::startTimeouts(plain, config.httpd);
   if (result == ESP_OK) result = httpd_ssl_start(&secureServer, &config);
   if (result == ESP_OK) result = httpd_start(&plainServer, &plain);
@@ -2776,88 +2973,69 @@ static void handleDelete(Request *, Response * res) {
   sendHtml(res, html);
 }
 
-static void deleteFilesFromDirectory(File dir) {
-  File entry =  dir.openNextFile();
-  while (entry) {
-    if (!entry.isDirectory()) {
-      String fileName = entry.name();
-      entry.close();
-      log_i("Will delete %s", fileName.c_str());
-      SD.remove(fileName);
-    }
-    entry = dir.openNextFile();
-  }
-}
-
-static void deleteFilesFromDirectory(String dirName) {
-  File dir = SD.open(dirName);
-  if (dir.isDirectory()) {
-    deleteFilesFromDirectory(dir);
+static bool clearSdDirectory(const char *path, bool tracksOnly = false) {
+  if (!SD.exists(path)) return !tracksOnly;
+  File dir = SD.open(path);
+  if (!dir || !dir.isDirectory()) return false;
+  bool ok = true;
+  while (auto entry = dir.openNextFile()) {
+    if (entry.isDirectory()) continue;
+    String name = entry.path();
+    entry.close();
+    if (!tracksOnly || name.endsWith("obsdata.csv")) ok &= SD.remove(name);
   }
   dir.close();
+  if (!tracksOnly) ok &= SD.rmdir(path);
+  return ok;
 }
 
-static void deleteObsdataFiles() {
-  File dir = SD.open("/");
-  if (dir.isDirectory()) {
-    File entry =  dir.openNextFile();
-    while (entry) {
-      if (!entry.isDirectory()) {
-        String fileName = entry.name();
-        entry.close();
-        if (fileName.endsWith("obsdata.csv")) {
-          log_d("Will delete %s", fileName.c_str());
-          SD.remove(fileName);
-        }
-      }
-      entry = dir.openNextFile();
-    }
+static bool deleteAllFromSd() {
+  if (ensureSdIsAvailable().length()) return false;
+  bool ok = clearSdDirectory("/", true);
+  for (const char *dir : {"/trash", "/uploaded", "/sdflash"}) ok &= clearSdDirectory(dir);
+  const String files[] = {"/tracknumber.txt", "/aid_ini.ubx", LAST_MODIFIED_HEADER_FILE_NAME,
+                          ALP_DATA_FILE_NAME, ALP_NEW_DATA_FILE_NAME};
+  for (const auto &name : files) {
+    if (SD.exists(name)) ok &= SD.remove(name);
   }
-  dir.close();
+  return ok;
 }
 
-static void deleteAllFromSd() {
-  // ald_ini.ubx, tracknumber.txt, current_14d.*, *.obsdata.csv, sdflash/*, trash/*, uploaded/*
-  deleteFilesFromDirectory("/trash");
-  SD.rmdir("/trash");
-  deleteFilesFromDirectory("/uploaded");
-  SD.rmdir("/uploaded");
-  deleteFilesFromDirectory("/sdflash");
-  SD.rmdir("/sdflash");
-  SD.remove("/tracknumber.txt");
-  SD.remove("/aid_ini.ubx");
-  SD.remove(LAST_MODIFIED_HEADER_FILE_NAME);
-  SD.remove(ALP_DATA_FILE_NAME);
-  SD.remove(ALP_NEW_DATA_FILE_NAME);
-  deleteObsdataFiles();
-}
-
-static void handleDeleteAction(Request *req, Response * res) {
-  // TODO: Result page with status!
-  const auto &params = req->fields;
-
-  if (getParameter(params, "flash") == "on") {
+template<bool jsonReply> static void handleDeleteAction(Request *req, Response *res) {
+  auto selected = [&](const char *key) { return getParameter(req->fields, key) == "on"; };
+  JsonDocument result;
+  if (selected("flash")) {
     pendingAction = CertificateAction::Format;
+    result["flash"] = "queued";
   } else {
-    if (getParameter(params, "flashConfig") == "on") {
-      theObsConfig->removeConfig();
-    }
-    if (getParameter(params, "flashCert") == "on") {
+    if (selected("flashConfig")) result["flashConfig"] = theObsConfig->removeConfig() ? "done" : "failed";
+    if (selected("flashCert")) {
       pendingAction = CertificateAction::Replace;
+      result["flashCert"] = "queued";
     }
   }
-  if (getParameter(params, "config") == "on") {
+  if (selected("config")) {
+    // An empty PIN makes checkHttpPin() generate one and persist the entire
+    // configuration on the next request, defeating a memory-only reset.
+    const String pin = theObsConfig->getProperty<String>(ObsConfig::PROPERTY_HTTP_PIN);
 #ifdef CUSTOM_OBS_DEFAULT_CONFIG
-    theObsConfig->parseJson(CUSTOM_OBS_DEFAULT_CONFIG);
+    bool ok = theObsConfig->parseJson(CUSTOM_OBS_DEFAULT_CONFIG);
 #else
-    theObsConfig->parseJson("{}");
+    bool ok = theObsConfig->parseJson("{}");
 #endif
-    theObsConfig->fill(config);
+    if (ok && !selected("flashConfig") && !selected("flash"))
+      ok = theObsConfig->setProperty(0, ObsConfig::PROPERTY_HTTP_PIN, pin);
+    if (ok) theObsConfig->fill(config);
+    result["config"] = ok ? "done" : "failed";
   }
-  if (getParameter(params, "sdcard") == "on") {
-    deleteAllFromSd();
+  if (selected("sdcard")) result["sdcard"] = deleteAllFromSd() ? "done" : "failed";
+  if (jsonReply) {
+    if (!result.size()) return api::fail(res, "invalid");
+    if (selected("flash") || selected("flashCert")) res->setStatusCode(202);
+    return api::reply(res, result);
   }
-  sendRedirect(res, "/");
+  if (req->header("Accept") == "application/json") return api::ok(res);
+  sendRedirect(res, "/legacy/");
 }
 
 static void handleSettingSecurity(Request *, Response * res) {
@@ -2876,6 +3054,7 @@ static void handleSettingSecurityAction(Request * req, Response * res) {
     theObsConfig->saveConfig();
   }
   if (getParameter(params, "renewCert") == "on") pendingAction = CertificateAction::Renew;
+  if (req->header("Accept") == "application/json") return api::ok(res);
   sendRedirect(res, "/settings/security");
 }
 

@@ -25,7 +25,6 @@
 #define UPLOADER_H
 
 #include <Arduino.h>
-#include <WiFiClientSecure.h>
 #include <FS.h>
 
 class Uploader {
@@ -41,7 +40,6 @@ class Uploader {
   private:
     const String mPortalUrl;
     const String mPortalUserToken;
-    WiFiClientSecure mWiFiClient;
     String mLastLocation = "";
     String mLastStatusMessage = "NO UPLOAD";
 

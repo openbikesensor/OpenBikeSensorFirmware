@@ -22,6 +22,7 @@
  */
 
 #include "displays.h"
+#include <Wire.h>
 
 #include "fonts/logos.h"
 
@@ -31,6 +32,11 @@ DisplayDevice::DisplayDevice(ObsVariant variant) {
     static U8G2_ST7567_JLX12864_F_4W_HW_SPI lcd(U8G2_R0, 12, 27, 4);
     m_display = &lcd;
   } else {
+    if (variant == ObsVariant::Classic) {
+      Wire.beginTransmission(0x3c);
+      mStartupAck = Wire.endTransmission() == 0;
+      if (!mStartupAck) log_w("Display not found");
+    }
     static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
     m_display = &oled;
   }

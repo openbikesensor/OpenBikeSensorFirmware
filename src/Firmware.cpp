@@ -25,13 +25,13 @@
 #include <algorithm>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <SD.h>
-#include <Update.h>
 #include <esp_image_format.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/md.h>
 
-#include "utils/caBundle.h"
+#include "utils/obsClient.h"
 
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
 static const int SHA256_HASH_LEN = 32;
@@ -44,9 +44,22 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
       while (WiFi.status() != WL_CONNECTED && millis() - started < 10000) delay(100);
     }
 
+    if (!unsafe) {
+      ObsClient client;
+      File out = SD.open(filename, FILE_WRITE);
+      if (!out) { mLastMessage = "storage"; return false; }
+      const bool ok = client.download(url, mUserAgent, APP_PARTITION_SIZE,
+        [&](uint8_t *data, size_t n, size_t) { return out.write(data, n) == n; });
+      out.close();
+      mLastMessage = client.error;
+      if (ok) return true;
+      if (!SD.remove(filename) || client.error == "storage" || client.error == "size") return false;
+      continue;
+    }
+    // ESP-IDF is built without CONFIG_ESP_TLS_INSECURE. Only the explicit
+    // legacy override uses Arduino. Never retry a verified transfer here.
     WiFiClientSecure client;
-    if (!unsafe) setObsCaBundle(client);
-    else client.setInsecure();
+    client.setInsecure();
     HTTPClient http;
     http.setUserAgent(mUserAgent);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
@@ -72,71 +85,81 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
   return false;
 }
 
+bool FlashAppWriter::write(const uint8_t *data, size_t count) {
+  if (count > Firmware::FLASH_APP_PARTITION_SIZE - received) return false;
+  if (!handle) {
+    // Check the image type before erasing the existing Flash App, even when
+    // the multipart parser delivers only a few bytes in its first chunk.
+    size_t take = std::min(count, sizeof(header) - received);
+    memcpy(header + received, data, take);
+    received += take;
+    if (received < sizeof(header)) return true;
+    data += take;
+    count -= take;
+    esp_app_desc_t desc;
+    memcpy(&desc, header + sizeof(header) - sizeof(desc), sizeof(desc));
+    if (header[0] != ESP_IMAGE_HEADER_MAGIC || desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
+        strncmp(desc.project_name, OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME.c_str(), sizeof(desc.project_name))) {
+      return false;
+    }
+    validHeader = true;
+    const auto *target = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+    if (!target || target == esp_ota_get_running_partition() ||
+        esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK ||
+        esp_ota_write(handle, header, sizeof(header)) != ESP_OK) return false;
+  }
+  received += count;
+  return !count || esp_ota_write(handle, data, count) == ESP_OK;
+}
+
+bool FlashAppWriter::finish() {
+  if (!handle) return false;
+  esp_err_t result = esp_ota_end(handle);
+  handle = 0;
+  return result == ESP_OK && !Firmware::getFlashAppVersion().isEmpty();
+}
+
 bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
-  constexpr uint16_t idleTimeoutMs = 10000;
-  WiFiClientSecure client;
-  if (!unsafe) setObsCaBundle(client);
-  else client.setInsecure();
-  HTTPClient http;
-  http.setUserAgent(mUserAgent);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  // Read the binary body directly, without HTTP/1.1 chunk framing.
-  http.useHTTP10(true);
-  http.setTimeout(idleTimeoutMs);
-  progress(0, 999);
-  const int status = http.begin(client, url) ? http.GET() : HTTPC_ERROR_NOT_CONNECTED;
-  log_i("Flash App download got HTTP result %d", status);
-  if (status != HTTP_CODE_OK) {
-    http.end();
-    mLastMessage = "Flash App download failed (HTTP result " + String(status) + ")";
-    return false;
-  }
-
-  const int expected = http.getSize();
-  if (expected == 0 || !Update.begin(expected > 0 ? size_t(expected) : UPDATE_SIZE_UNKNOWN)) {
-    http.end();
-    mLastMessage = expected == 0 ? "Flash App download was empty"
-                                 : (Update.hasError() ? Update.errorString() : "Could not start Flash App write");
-    return false;
-  }
-
-  Update.onProgress(progress);
-  uint8_t buffer[1024];
-  size_t written = 0;
-  uint32_t lastData = millis();
-  auto &stream = http.getStream();
-  while (expected < 0 || written < size_t(expected)) {
-    const int available = stream.available();
-    if (available <= 0) {
-      if (!stream.connected() || millis() - lastData >= idleTimeoutMs) break;
-      delay(2);
-      continue;
+  FlashAppWriter writer;
+  auto write = [&](uint8_t *data, size_t n, size_t total) {
+    if (!writer.write(data, n)) return false;
+    progress(writer.written(), total ? total : FLASH_APP_PARTITION_SIZE);
+    return true;
+  };
+  if (!unsafe) {
+    ObsClient client;
+    if (!client.download(url, mUserAgent, FLASH_APP_PARTITION_SIZE, write)) {
+      mLastMessage = client.error;
+      return false;
     }
-    size_t wanted = std::min(sizeof(buffer), size_t(available));
-    if (expected >= 0) wanted = std::min(wanted, size_t(expected) - written);
-    const int count = stream.read(buffer, wanted);
-    if (count <= 0 || Update.write(buffer, size_t(count)) != size_t(count)) break;
-    written += size_t(count);
-    lastData = millis();
+  } else {
+    // Compatibility for explicit TLS override on IDF builds without insecure TLS.
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setUserAgent(mUserAgent);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.useHTTP10(true);
+    http.setTimeout(10000);
+    mLastMessage = "Flash App download failed";
+    if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) return false;
+    int expected = http.getSize();
+    if (!expected || expected > int(FLASH_APP_PARTITION_SIZE)) return false;
+    auto &stream = http.getStream();
+    uint8_t bytes[1024];
+    while (expected < 0 || writer.written() < size_t(expected)) {
+      size_t n = stream.readBytes(bytes, sizeof(bytes));
+      if (!n) break;
+      if (!write(bytes, n, expected > 0 ? expected : 0)) return false;
+    }
+    if (expected > 0 && writer.written() != size_t(expected)) return false;
   }
-  const bool complete = written && (expected >= 0 ? written == size_t(expected) : !stream.connected());
-  http.end();
-  log_i("Flash App download wrote %u bytes, expected %d", unsigned(written), expected);
-
-  // Installing the helper must leave OBS selected for the next boot.
-  if (!complete || !Update.end(expected < 0)) {
-    mLastMessage = Update.hasError() ? Update.errorString()
-                   : "Incomplete Flash App download after " + String(written) + " bytes";
-    if (Update.isRunning()) Update.abort();
+  if (!writer.finish()) {
+    mLastMessage = "Flash App validation failed";
     return false;
   }
-  if (esp_ota_set_boot_partition(esp_ota_get_running_partition()) != ESP_OK) {
-    mLastMessage = "Boot selection failed";
-    return false;
-  }
-  mLastMessage = "Success";
   return true;
 }
 
@@ -164,7 +187,24 @@ const esp_partition_t* Firmware::findEspFlashAppPartition() {
   return nullptr;
 }
 
-String Firmware::getFlashAppVersion() {
+static String buildId(const esp_app_desc_t &desc) {
+  const char hex[] = "0123456789abcdef";
+  String id;
+  id.reserve(64);
+  for (uint8_t b : desc.app_elf_sha256) {
+    id += hex[b >> 4];
+    id += hex[b & 15];
+  }
+  return id;
+}
+
+String Firmware::runningBuild() {
+  esp_app_desc_t desc;
+  if (esp_ota_get_partition_description(esp_ota_get_running_partition(), &desc) != ESP_OK) return {};
+  return buildId(desc);
+}
+
+String Firmware::getFlashAppVersion(String *build) {
   const esp_partition_t *part = findEspFlashAppPartition();
   if (!part) return {};
   esp_app_desc_t app_desc;
@@ -172,6 +212,7 @@ String Firmware::getFlashAppVersion() {
   String version;
   if (ret == ESP_OK) {
     version = app_desc.version;
+    if (build) *build = buildId(app_desc);
   }
   return version;
 }
@@ -200,8 +241,16 @@ String Firmware::checkSdFirmware(const char *filename) {
     return error;
   }
   const size_t fileSize = f.size();
-  if (fileSize <= SHA256_HASH_LEN || fileSize > APP_PARTITION_SIZE) {
+  esp_app_desc_t desc;
+  const size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+  if (fileSize < offset + sizeof(desc) + SHA256_HASH_LEN || fileSize > APP_PARTITION_SIZE) {
     error = "Invalid firmware size.";
+  } else if (f.read() != ESP_IMAGE_HEADER_MAGIC || !f.seek(offset) ||
+             f.read(reinterpret_cast<uint8_t *>(&desc), sizeof(desc)) != sizeof(desc) ||
+             desc.magic_word != ESP_APP_DESC_MAGIC_WORD || !f.seek(0)) {
+    error = "Invalid ESP application.";
+  } else if (!strncmp(desc.project_name, OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME.c_str(), sizeof(desc.project_name))) {
+    error = "Use the Flash App installer for this image.";
   } else {
     uint8_t shaResult[SHA256_HASH_LEN];
     if (!calculateSha256(f, shaResult, fileSize - SHA256_HASH_LEN)) return "Read failed.";

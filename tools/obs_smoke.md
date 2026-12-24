@@ -86,8 +86,12 @@ OBS_PIN="$pin" python3 tools/obs_smoke.py /dev/ttyUSB0
 unset pin
 ```
 
-The script starts with ten sequential authenticated HTTPS requests to About. Without a PIN
-it skips those requests and the default recording check fails. For firmware
+The current script requires firmware with the device details JSON API.
+Use the matching smoke-test revision for earlier firmware.
+The script reads device details once and compares GPS counters before and
+after ten sequential authenticated requests to `/api/v1/device`. The requests
+use fresh connections for comparable heap samples. Without a PIN the script
+skips these requests and the default recording check fails. For firmware
 without PIN logging, supply `OBS_PIN` or use `--no-csv`.
 
 - Check the SD card type and a positive battery reading. Readings outside
@@ -99,27 +103,164 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
 
-### HTTPS routes and static assets
+### Web UI and repeated HTTPS sessions
 
-The optional page at `/ui-demo/` uses the normal PIN and leaves the settings
-page at `/` unchanged. The HTML revalidates on each visit. The script URL
-includes a content hash and allows a private cache to reuse it for a year.
-Both files are stored as gzip bytes in flash. Regenerate the checked-in
-`src/utils/httpAssets.inc` with `python3 tools/generate_http_assets.py` after
-editing the demo in that script.
-
-Run with a PIN to check the authenticated demo and its linked script.
+Use the separate UI test on a bench unit built from this checkout, with a working
+SD card and the same Python and gzip toolchain as the build. It boots directly
+into server mode, verifies the certificate fingerprint and PIN, then leaves the
+server running. No recording, portal transfer or firmware write is performed.
+The optional scan briefly uses the Wi-Fi radio without changing saved networks.
 
 ```sh
-python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-routes
+python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 20 --scan
+python3 tools/obs_ui_smoke.py /dev/ttyUSB1 --expect 'OBS Pro v2.1' --rounds 20 --scan
 ```
+
+The test compares every gzip asset to the local package. It reads `selftest`
+and `device?details=1` once before the loop. It checks display type, partition
+and connection fields, build information and SPIFFS metadata. It compares
+the certificate fingerprint with the one from USB. Keep these details local.
+Classic reports whether the OLED acknowledged address 0x3c during startup.
+The I²C values describe the bus, including the last write error. Pro v2.1
+uses SPI and omits I²C readings. Check display legibility separately.
+
+For a sustained run with a recovery measurement, leave other clients disconnected.
+
+```sh
+python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 100 --idle-seconds 125
+```
+
+The device saves the boot minimum just before starting the listeners and
+at the first successful TLS handshake. Look under Technical details → HTTP.
+The test samples heap before and after the assets, after diagnostics and
+after SD listings. ESP-IDF sums region minima that can occur at different
+times. A reading below 4 KiB triggers a warning.
+
+Each round waits 500 ms for the previous connection to expire, then reads
+GPS, sensors, settings and device data sequentially. Compare the free heap
+and largest contiguous block across rounds. From 20 rounds onward the test
+compares the first and last ten-round medians. With `--idle-seconds`, it
+repeats the same four requests after the pause and reports the change from
+the final round. The 125 s example exceeds the current lwIP TIME_WAIT
+interval of twice the 60 s maximum segment lifetime.
+
+The test times all root directory and track pages. It checks names, sizes,
+folder flags, pagination and visible track counts. Use the existing HTTPS reuse test
+for handshake counts and recovery. Run browser flows against synthetic data
+with `cd web && npm test`, including simulated update verification.
+
+### SD file conflicts on a bench device
+
+The default smoke test only reads the listings. For a manual test, use a spare
+card with two disposable tracks of the same unique name, one in the root and
+one in /trash. Give them different contents and keep copies for comparison.
+
+1. Try moving the root copy to the trash, then restoring the trash copy.
+   Both requests to `POST /api/v1/files/action` should return 409 with
+   `collision`. Download both copies and compare their contents.
+2. Cancel permanent deletion and check that no request is sent. Then delete
+   only the disposable trash copy. Direct deletion from the root must return 400.
+3. Move the root copy to the trash and restore it. Check its contents again.
+   Move it back to the trash and delete it. Refresh each listing and compare
+   the remaining names and sizes with the initial inventory.
+
+### Opt-in browser update cycle
+
+This writes flash and stages firmware on SD. Use stable power, a verified recovery
+backup and trusted OBS images. The test boots the selected board in server mode.
+Install Chromium once with `cd web && npm ci && npx playwright install chromium`.
+Run from the repository root with the usual smoke-test Python environment.
+
+```sh
+python3 tools/obs_ui_update.py /dev/ttyUSB0 --expect 'OBS Classic' --install \
+  --firmware .pio/build/obs/firmware.bin --flash /path/to/flash.bin
+```
+
+Omit `--flash` to update only the main application. Do this first on older
+previews that lack build identifiers. With an existing /sdflash directory, add
+`--interrupt` to disconnect during firmware staging before the full cycle.
+The driver checks the installed state and staging file names and sizes after
+disconnecting. It never interrupts a direct Flash App write.
+
+The driver checks the USB-reported TLS
+fingerprint, uses the PIN in memory and runs the actual file installer in Chromium.
+It verifies the ELF identifiers from the ESP image descriptors after each upload.
+The USB monitor requests server mode when the application boots. Do not disconnect
+or reset during installation. If the browser times out, check the board and
+installed build before attempting another upload. This test never runs in CI.
+
+Expect one Flash App start and one firmware boot per main firmware install.
+The monitor timestamps known USB messages relative to the browser launch.
+If the Flash App starts again, keep the last SD or partition marker, the ROM
+reset code (rst) and the Flash App reset reason from each boot. These codes
+come from different interfaces. A matching build alone cannot prove a clean
+update, especially when reinstalling the same image. Avoid sharing raw USB
+logs since they may contain credentials.
+
+Flash App v0.5.142 reports SD validation, erase, write and verification stages
+over USB. Percentages restart for each pass. The monitor accepts the combined
+version and reset message as well as the older two-line format. A reported
+fallback fails the test even if the previous image matches the target.
+Classic and Pro v2.2/v2.3 use the SSD1306 OLED. The Pro v2.1 SPI panel may
+stay blank while the Flash App runs. Keep power connected. The browser
+verifies the installed build after reconnection.
+
+### Native GitHub download check
+
+Run the two-install round trip on a bench OBS with internet access, a working
+SD card, a verified backup and a local preview image. Keep power connected.
+
+```sh
+python3 tools/obs_ui_update.py /dev/ttyUSB0 --expect 'OBS Classic' \
+  --github v0.24.1072 --firmware .pio/build/obs/firmware.bin --install
+```
+
+Chromium selects the exact unified release in the SPA. The ESP downloads
+firmware.bin with certificate verification enabled. The test checks HTTP 202,
+the installed tag after reboot (including the legacy Server header fallback),
+then uses the original /updatesd form to restore the local image and compare
+its ELF identifier. USB must report two Flash App starts and two application
+boots. Only use a compatible v0.24.N tag offered by the release picker.
+If the test stops after the first install, restore the preview via /updatesd.
+
+This opt-in test excludes --flash and --interrupt. It runs outside CI.
+Check native Flash App downloads separately. For an independent check of
+downloaded bytes, compare /sdflash/app.bin with the release SHA-256 before
+restoring the preview manually.
+
+### HTTPS routes and static assets
+
+The SPA at `/` and `/ui/` uses the normal PIN. Both paths serve the same
+embedded gzip image with revalidation. Scripts and analyzers keep their
+fingerprinted URLs under `/ui/`. Use `/legacy/` on the device to reach the
+previous navigation, including the manual installer. The HTTP certificate
+bootstrap and explicit HTTP opt-in still run before asset lookup.
+
+Run `python3 tools/generate_http_assets.py` to check the size budget.
+From `web/`, run `npm test` for the root or `OBS_UI_ROOT=0 npm test` for
+the compatibility path. Both runs cover direct links on both paths.
+
+With a PIN, check both SPA addresses, the authenticated legacy fallback,
+the script and the analyzers on a board.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --ui-root
+```
+
+`--https-routes` and `--ui-root` run the same checks. Neither flag is
+needed for routine JSON diagnostics.
 
 The check verifies compressed lengths, gzip decoding, HEAD, ETags, 304
 responses and private caching. It exercises missing credentials, unknown
 paths, disallowed methods, unsupported encodings and invalid forms.
 The form checks supply no update URL, settings or firmware. HEAD is
-supported on static assets only. An existing dynamic GET may change device
-state and is never invoked by HEAD.
+supported on static assets only. The test checks the Allow header for the
+five legacy actions without invoking them. On the new firmware, GET shows a
+confirmation page. To automate an action, POST URL-encoded `confirm=yes` to
+`/reboot`, `/cold` or `/upload`. For `/settings/wifi/delete` and `/privacy_delete`,
+also send `erase` as a zero-based index in the body. Prefer the SPA for uploads
+so the OBS can close its HTTPS listener during the portal transfer.
+Older builds may execute an action immediately on GET.
 
 Form routes accept up to 8192 URL-encoded bytes. The file limits are 16 KiB
 for settings, 256 KiB for the Flash App and 3584 KiB for OBS firmware. Each
@@ -129,8 +270,7 @@ for ESP-IDF to dispatch the request. Both routes must return 413 without
 waiting for the remaining bytes.
 
 On 2026-12-22 both Classic and Pro v2.1 passed `--https-routes --https-reuse
---https-burst 6 --no-ble --no-csv`. The two demo responses contained 252
-and 106 compressed bytes. The boot low-water mark on Classic dropped to
+--https-burst 6 --no-ble --no-csv`. The boot low-water mark on Classic dropped to
 7456 bytes during the burst. Pro recorded 29056 bytes. These values cover
 the entire run and do not measure asset delivery in isolation.
 
@@ -143,9 +283,9 @@ python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-reuse --https-
 ```
 
 With a PIN available, the test checks the index page's Content-Length and
-the final HTML tags of the chunked About and 404 responses. It reports the number of
-About chunks, then counts TLS handshakes across four consecutive
-authenticated About requests. It expects one handshake and a close on the
+the chunked device details JSON. It also checks the end of the 404 response.
+It counts TLS handshakes across four consecutive authenticated device
+requests. It expects one handshake and a close on the
 fourth response. On a new connection it omits credentials on the second
 request and requires a 401. Finally it leaves a session idle while a second
 client connects, checks for EOF on the idle socket and allows three seconds
@@ -153,13 +293,13 @@ for the second handshake including network latency.
 
 The recovery checks open a second connection before and after the TLS
 handshake, stall or slowly send headers and form data, interrupt a dummy
-multipart upload, then interrupt or stop reading an About download.
+multipart upload, then interrupt or stop reading a compressed SPA download.
 The upload contains invalid JSON with no closing boundary. No firmware or
 settings are submitted for installation. Each case requires a fresh pinned,
-authenticated About response ending in `</html>` within ten seconds
+authenticated device JSON response within ten seconds
 (fourteen for the trickled form), without retries. The stalled download
 uses a small receive buffer. Whether it fills depends on the system and
-the size of the About page.
+the size of the compressed SPA.
 
 The server allows up to four requests per TLS session. After an authenticated
 GET without a body it waits up to 300 ms for socket readability outside the
@@ -248,13 +388,13 @@ the ESP-IDF TLS session creation callback from free internal RAM when both
 listeners have registered their routes. This includes other changes since
 startup, such as Wi-Fi activity. Handshake scratch allocations may already
 have been released. The minimum free internal heap covers the whole boot.
-The smallest observed largest contiguous block comes from About rendering.
+The test reports the smallest observed largest contiguous block during sampling.
 Older firmware without the new samples produces a warning.
 
 By default, two authenticated requests start together. The device still
 serves one HTTPS socket at a time. Each duration includes queueing, TLS and
-the full About response. Results print in completion order with the free
-heap at session creation, largest block during About and boot low-water
+the device JSON response. Results print in completion order with the free
+heap at session creation, largest block during sampling and boot low-water
 mark in bytes. A failed request fails the test, and a fresh
 request checks recovery even after a timeout. The CSV test also checks a
 fresh HTTPS connection after downloading the track.
@@ -269,6 +409,25 @@ python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --https-burst 6
 The script warns below a 4 KiB internal heap low-water mark. This is a
 bench heuristic. ESP-IDF sums region minima that may occur at different
 times, so the value can be lower than the free heap at any single instant.
+
+#### Classic UI memory check (2026-12-23)
+
+The Classic with an EC certificate completed 100 rounds (400 API reads)
+on build `5eef2b886279`. The boot minimum was 115,128 bytes before starting
+HTTPS, 43,344 after the first handshake and 32,308 by the end of the run.
+Free internal heap settled after the first ten rounds.
+
+| Sample | Free internal heap (bytes) |
+|---|---:|
+| Rounds 1–10, median | 49,632 |
+| Rounds 11–20, median | 48,144 |
+| Rounds 91–100, median | 48,176 |
+| Round 100 | 48,196 |
+| One round after 125 seconds idle | 52,092 |
+
+The recovery is consistent with temporary network allocations. The test
+does not identify the allocation sites. An earlier isolated boot minimum of
+1,028 bytes did not recur in this run or five starts of the previous build.
 
 #### Single-socket baseline (2026-12-22)
 
@@ -306,7 +465,7 @@ the repository root with the usual USB port and a PIN available.
 python3 tools/obs_smoke.py /dev/ttyUSB0 --expect-cert RSA --no-ble
 ```
 
-The test checks the authenticated About page for an RSA public key and
+The test checks the authenticated device details for an RSA public key and
 compares its SHA-256 certificate fingerprint with the USB fingerprint used
 to pin HTTPS. Every server boot in the run must present the same fingerprint,
 including retries and the CSV download boot. Leave CSV enabled to cover the
@@ -319,7 +478,7 @@ or renew certificates, or exercise browser trust and cached credentials.
 
 ## Recording check
 
-The script lists the SD root before normal boot. Let the OBS acquire GPS
+The script lists root tracks in pages of 64 via `/api/v1/tracks` before normal boot. Let the OBS acquire GPS
 or briefly press the button when the display says **Wait for GPS**. A fix
 is optional. The OBS can record while the host scans for BLE advertisements.
 Without the recording check, the script monitors boot for ten seconds after
@@ -329,7 +488,7 @@ The script watches the serial log for up to 150 seconds for a full track
 buffer write (about 10 KB). After a smaller write it waits up to another
 minute within that limit. Resetting can discard rows still in RAM.
 
-The script then reboots into server mode, lists the SD root again and
+The script then reboots into server mode, lists the tracks again and
 downloads the single new `.obsdata.csv` file over authenticated HTTPS.
 It checks for at least three rows spanning two seconds and some sensor
 measurements. When BLE data is available, it also compares the track UUID
@@ -343,7 +502,7 @@ cannot verify any measurements. Run outside the zone to test data generation.
 
 ## Bluetooth scan and subscription
 
-The default run checks the Bluetooth checkbox in General settings. If it
+The default run reads the Bluetooth flag from `/api/v1/settings`. If it
 is off, the script prints INFO and skips the scan. A missing Bleak library
 produces a warning and skips the scan. A missing advertisement from an
 enabled device fails the check. To confirm BLE coverage, look for
@@ -367,8 +526,8 @@ The script connects and checks the following values.
 
 Run `python3 tests/test_obs_smoke.py` for hardware-free packet checks.
 
-The default target is the ESP32 station MAC from About plus
-two. If About is unavailable, the script asks the USB Improv service for
+The default target is the ESP32 station MAC from device details plus
+two. If the MAC is unavailable, the script asks the USB Improv service for
 the device ID before leaving server mode. Some IDs omit leading zeros
 and cannot be decoded unambiguously.
 Use `--ble AA:BB:CC:DD:EE:FF` with the actual Bluetooth address to
