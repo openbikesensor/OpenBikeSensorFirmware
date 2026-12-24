@@ -334,7 +334,6 @@ static void waitForGpsFix(bool pro21) {
     currentTimeMillis = millis();
     gps.handle();
     gps.superviseAcquisition();
-    sensorManager->pollDistancesAlternating();
     reportBluetooth();
     if (pro21) {
       button.handle();
