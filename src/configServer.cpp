@@ -1055,6 +1055,12 @@ void startServer(ObsConfig *obsConfig) {
 
   tryWiFiConnect();
 
+  // WiFiMulti can block for several navigation bursts. Open UART2 only
+  // afterwards, before the connected actions check the receiver for ALP.
+  obsDisplay->showTextOnGrid(0, 3, "Start GPS...");
+  gps.begin();
+  gps.setStatisticsIntervalInSeconds(2);
+
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
     WiFi.setHostname("obs");
