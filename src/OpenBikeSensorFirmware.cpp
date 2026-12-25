@@ -26,6 +26,7 @@
 #include <utils/timeutils.h>
 #include "OpenBikeSensorFirmware.h"
 #include "variant.h"
+#include "bluetooth/PassMeasurement.h"
 
 #include "SPIFFS.h"
 #include <algorithm>
@@ -150,14 +151,13 @@ static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdenti
   if (cfg.getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH)) {
     obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Bluetooth ..");
     bluetoothManager = new BluetoothManager;
-    bluetoothManager->init(
+    const bool started = bluetoothManager->init(
       cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME),
       config.sensorOffsets[LEFT_SENSOR_ID],
       config.sensorOffsets[RIGHT_SENSOR_ID],
       batteryPercentage,
       trackUniqueIdentifier);
-    bluetoothManager->activateBluetooth();
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Bluetooth up");
+    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), started ? "Bluetooth up" : "Bluetooth failed");
   } else {
     bluetoothManager = nullptr;
     ESP_ERROR_CHECK_WITHOUT_ABORT(
@@ -176,32 +176,18 @@ static void reportBluetooth() {
   }
 }
 
-static void buttonBluetooth(const DataSet *dataSet, uint16_t measureIndex) {
-  if (bluetoothManager && bluetoothManager->hasConnectedClients()) {
-    const int maximumDuration = maxMeasurementDurationUs();
-    uint16_t left = dataSet->readDurationsLeftInMicroseconds[measureIndex];
-    if (left >= maximumDuration && measureIndex > 0) {
-      measureIndex--;
-      left = dataSet->readDurationsLeftInMicroseconds[measureIndex];
-    }
-    uint16_t right = dataSet->readDurationsRightInMicroseconds[measureIndex];
-    if (right >= maximumDuration && measureIndex > 0) {
-      right = dataSet->readDurationsLeftInMicroseconds[measureIndex - 1];
-    }
-    if (left > maximumDuration || left == 0) {
-      left = MAX_SENSOR_VALUE;
-    } else {
-      left /= MICRO_SEC_TO_CM_DIVIDER;
-    }
-    if (right > maximumDuration || right == 0) {
-      right = MAX_SENSOR_VALUE;
-    } else {
-      right /= MICRO_SEC_TO_CM_DIVIDER;
-    }
-    bluetoothManager->newPassEvent(
-      dataSet->millis + (uint32_t) dataSet->startOffsetMilliseconds[measureIndex],
-      left, right);
+static void buttonBluetooth(const DataSet &dataSet, uint16_t index, bool live) {
+  if (!bluetoothManager || !bluetoothManager->hasConnectedClients()) {
+    return;
   }
+  // The current interval is copied into its DataSet only after the polling loop.
+  const auto event = passMeasurement(
+    dataSet.millis, index, live ? sensorManager->lastReadingCount : dataSet.measurements,
+    live ? sensorManager->startOffsetMilliseconds : dataSet.startOffsetMilliseconds,
+    live ? sensorManager->reading(LEFT_SENSOR_ID).echoDurationMicroseconds : dataSet.readDurationsLeftInMicroseconds,
+    live ? sensorManager->reading(RIGHT_SENSOR_ID).echoDurationMicroseconds : dataSet.readDurationsRightInMicroseconds,
+    maxMeasurementDurationUs());
+  bluetoothManager->newPassEvent(event.timestamp, event.left, event.right);
 }
 
 constexpr uint32_t PRO21_SHUTDOWN_HOLD_MS = 5000;
@@ -666,13 +652,13 @@ void loop() {
       if (datasetToConfirm != nullptr) {
         datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
         datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
-        buttonBluetooth(datasetToConfirm, minDistanceToConfirmIndex);
+        buttonBluetooth(*datasetToConfirm, minDistanceToConfirmIndex, datasetToConfirm == currentSet.get());
         datasetToConfirm = nullptr;
       } else { // confirming an overtake without left measure
         currentSet->confirmedDistances.push_back(MAX_SENSOR_VALUE);
         currentSet->confirmedDistancesIndex.push_back(
           sensorManager->getCurrentMeasureIndex());
-        buttonBluetooth(currentSet.get(), sensorManager->getCurrentMeasureIndex());
+        buttonBluetooth(*currentSet, sensorManager->getCurrentMeasureIndex(), true);
       }
       minDistanceToConfirm = MAX_SENSOR_VALUE; // ready for next confirmation
     }

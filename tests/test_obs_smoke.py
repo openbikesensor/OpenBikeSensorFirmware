@@ -14,9 +14,23 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
 from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
-from obs_smoke import (CertificateCheck, bluetooth_disabled, diagnostics, tracks, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
+from obs_smoke import (CertificateCheck, check_ble_advertisement, bluetooth_disabled, diagnostics, tracks, check_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button)
+
+
+class BleAdvertisementTests(unittest.TestCase):
+    def test_simra_discovery(self):
+        adv = Mock(local_name="OpenBikeSensor-" + "ä" * 7,
+                   service_uuids=["1fe7faf9-ce63-4236-0004-000000000000",
+                                  "0000180d-0000-1000-8000-00805f9b34fb"])
+        check_ble_advertisement(adv)
+        for name in (None, "MyBike", "openbikesensor-bike", adv.local_name + "x"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check_ble_advertisement(Mock(local_name=name, service_uuids=adv.service_uuids))
+        adv.service_uuids.pop(0)
+        with self.assertRaisesRegex(ValueError, "Missing services"):
+            check_ble_advertisement(adv)
 
 
 class HttpsTests(unittest.TestCase):

@@ -23,25 +23,16 @@
 
 #include "DeviceInfoService.h"
 
-const BLEUUID DeviceInfoService::SERVICE_UUID = BLEUUID((uint16_t)0x180a);
-const BLEUUID DeviceInfoService::FIRMWARE_VERSION_CHARACTERISTIC_UUID = BLEUUID((uint16_t)0x2a26);
-const BLEUUID DeviceInfoService::MANUFACTURER_NAME_CHARACTERISTIC_UUID = BLEUUID((uint16_t)0x2a29);
+const NimBLEUUID DeviceInfoService::SERVICE_UUID = NimBLEUUID((uint16_t)0x180a);
+const NimBLEUUID DeviceInfoService::FIRMWARE_VERSION_CHARACTERISTIC_UUID = NimBLEUUID((uint16_t)0x2a26);
+const NimBLEUUID DeviceInfoService::MANUFACTURER_NAME_CHARACTERISTIC_UUID = NimBLEUUID((uint16_t)0x2a29);
 
-
-void DeviceInfoService::setup(BLEServer &server) {
-  mService = server.createService(SERVICE_UUID);
-  mService.createCharacteristic(
-    FIRMWARE_VERSION_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
-  ).setValue(String(OBSVersion));
-  mService.createCharacteristic(
-    MANUFACTURER_NAME_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
-  ).setValue(String("openbikesensor.org"));
-}
-
-bool DeviceInfoService::shouldAdvertise() {
-  return false;
-}
-
-BLEService DeviceInfoService::getService() const {
-  return mService;
+void DeviceInfoService::setup(NimBLEServer &server) {
+  auto *service = server.createService(SERVICE_UUID);
+  service->createCharacteristic(
+    FIRMWARE_VERSION_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ
+  )->setValue(OBSVersion);
+  service->createCharacteristic(
+    MANUFACTURER_NAME_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ
+  )->setValue("openbikesensor.org");
 }

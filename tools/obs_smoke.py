@@ -69,7 +69,8 @@ def boot(port, failures, normal=False, recording=False):
         if normal:
             check(not re.search(r"start in server mode|tryWiFiConnect|Adding wifi SID|Native HTTPS|Initialize SoftAP", line),
                   "Unexpected server mode")
-            check("BLE advertising failed" not in line, "BLE advertising failed")
+            check(not re.search(r"BLE (initialization|server creation|server startup|advertising(?: payload)?) failed", line),
+                  f"BLE startup failed: {line.strip()}")
             if "Requesting NAV-TIMEGPS" in line:
                 normal_since = normal_since or time.monotonic()
                 if recording:
@@ -340,6 +341,14 @@ async def wait_for_button(packets, timeout=60):
     return timestamp
 
 
+def check_ble_advertisement(adv):
+    check(adv.local_name and adv.local_name.startswith("OpenBikeSensor-"),
+          f"Missing OpenBikeSensor- prefix in BLE name {adv.local_name!r}")
+    check(len(adv.local_name.encode("utf-8")) <= 29, "BLE name exceeds scan response capacity")
+    required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
+    check(required <= set(adv.service_uuids), f"Missing services {required - set(adv.service_uuids)}")
+
+
 def check_ble(mac, version, button=False):
     try:
         from bleak import BleakClient, BleakScanner
@@ -348,8 +357,6 @@ def check_ble(mac, version, button=False):
         report("WARN", "BLE skipped, install python3-bleak or pip install bleak")
         return None, None
     check(mac, "Could not identify the device, supply --ble ADDRESS")
-    required = {"1fe7faf9-ce63-4236-0004-000000000000", "0000180d-0000-1000-8000-00805f9b34fb"}
-
     stage = "scanning for advertisements"
 
     async def probe():
@@ -360,8 +367,7 @@ def check_ble(mac, version, button=False):
                 break
         else:
             raise ValueError(f"No advertisement from {mac}, check Bluetooth is enabled on the OBS")
-        check(adv.local_name, "No BLE name in scan response")
-        check(required <= set(adv.service_uuids), f"Missing services {required - set(adv.service_uuids)}")
+        check_ble_advertisement(adv)
         print(f"BLE {adv.local_name} ({mac}), OBS and Heart Rate services OK")
 
         def obs(index):
@@ -394,6 +400,12 @@ def check_ble(mac, version, button=False):
             packets = asyncio.Queue()
             for uuid, kind in ((obs(3), "button"), (obs(2), "distance"), (standard(0x2a37), "heart")):
                 stage = f"subscribing to {kind} notifications"
+
+                characteristic = client.services.get_characteristic(uuid)
+                check(characteristic and "notify" in characteristic.properties,
+                      f"Missing BLE notify property for {kind}")
+                check(characteristic.get_descriptor(standard(0x2902)) is not None,
+                      f"Missing BLE notification descriptor for {kind}")
 
                 def enqueue(_, data, kind=kind):
                     packets.put_nowait((kind, bytes(data)))

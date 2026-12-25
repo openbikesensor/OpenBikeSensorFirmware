@@ -21,6 +21,17 @@ and a powered Bluetooth adapter. For `--no-ble` runs you can omit Bleak
 and BlueZ. Use the same interpreter for installation and testing. If a
 virtual environment hides the apt packages, use `/usr/bin/python3` below.
 
+If Linux reports an `EOFError` in `dbus_fast` during `BleakClient.disconnect()`,
+repeat the test with Bleak 3.1.0 in an isolated environment. On the Classic
+bench unit, Bleak 2.1.1 sometimes raised this error after the measurement
+checks passed. Confirm that disconnect and subsequent discovery both succeed.
+
+```sh
+python3 -m venv .venv-obs
+.venv-obs/bin/python -m pip install pyserial urllib3 bleak==3.1.0
+.venv-obs/bin/python tools/obs_smoke.py /dev/ttyUSB0
+```
+
 ## Run the test
 
 List the ports first, then choose the command for your board. BLE and CSV

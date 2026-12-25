@@ -27,19 +27,17 @@
 #include "_IBluetoothService.h"
 #include <functional>
 
-class BatteryService : public IBluetoothService {
+class BatteryService : public IBluetoothService, private NimBLECharacteristicCallbacks {
   public:
     explicit BatteryService(std::function<uint8_t()> getLevel) : mGetLevel(std::move(getLevel)) {}
-    void setup(BLEServer &server) override;
-    bool shouldAdvertise() override;
-    BLEService getService() const override;
+    void setup(NimBLEServer &server) override;
 
   private:
-    BLEService mService;
+    void onRead(NimBLECharacteristic *characteristic, NimBLEConnInfo &) override;
     const std::function<uint8_t()> mGetLevel;
 
-    static const BLEUUID BATTERY_SERVICE_UUID;
-    static const BLEUUID BATTERY_LEVEL_CHARACTERISTIC_UUID;
+    static const NimBLEUUID BATTERY_SERVICE_UUID;
+    static const NimBLEUUID BATTERY_LEVEL_CHARACTERISTIC_UUID;
 };
 
 

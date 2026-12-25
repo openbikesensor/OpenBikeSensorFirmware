@@ -25,7 +25,7 @@
 #define OBS_BLUETOOTH_IBLUETOOTHSERVICE_H
 
 #include <Arduino.h>
-#include <BLE.h>
+#include <NimBLEDevice.h>
 #include "globals.h"
 
 /**
@@ -38,20 +38,10 @@ class IBluetoothService {
 
     /**
      * This method initializes the class and expects the instance to create its
-     * own BLEService and its characteristics.
+     * own NimBLEService and its characteristics.
      * @param server the bluetooth server
      */
-    virtual void setup(BLEServer &server) = 0;
-
-    /**
-     * Whether this bluetooth service should be advertised or not.
-     */
-    virtual bool shouldAdvertise() = 0;
-
-    /**
-     * Gets the only BLEService that was created in setup().
-     */
-    virtual BLEService getService() const = 0;
+    virtual void setup(NimBLEServer &server) = 0;
 
     /**
      * Processes new sensor values from both sides.

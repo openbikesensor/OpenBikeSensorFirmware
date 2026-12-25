@@ -25,24 +25,16 @@
 
 const unsigned long measurementInterval = 500;
 
-const BLEUUID HeartRateService::SERVICE_UUID = BLEUUID((uint16_t)0x180d);
+const NimBLEUUID HeartRateService::SERVICE_UUID = NimBLEUUID((uint16_t)0x180d);
 
-void HeartRateService::setup(BLEServer &server) {
-  mService = server.createService(SERVICE_UUID);
-  mHeartRateMeasurement = mService.createCharacteristic(
-    BLEUUID((uint16_t)0x2a37), BLEProperty::Notify, BLEPermission::None);
+void HeartRateService::setup(NimBLEServer &server) {
+  auto *service = server.createService(SERVICE_UUID);
+  mHeartRateMeasurement = service->createCharacteristic(
+    NimBLEUUID((uint16_t)0x2a37), NIMBLE_PROPERTY::NOTIFY);
   mValue[0] = mValue[1] = mValue[2] = 0;
-  mHeartRateMeasurement.setValue(mValue, 2);
+  mHeartRateMeasurement->setValue(mValue, 2);
 
   mCollectionStartTime = millis();
-}
-
-bool HeartRateService::shouldAdvertise() {
-  return true;
-}
-
-BLEService HeartRateService::getService() const {
-  return mService;
 }
 
 void HeartRateService::newSensorValues(
@@ -54,13 +46,11 @@ void HeartRateService::newSensorValues(
     return;
   }
 
-  if (mHeartRateMeasurement.getSubscribedCount() != 0) {
-    mValue[0] = mMinimumDistance <= UINT8_MAX ? 0 : 1; // 8/16 bit data no other flags set;
-    mValue[1] = mMinimumDistance & 0xFFu;
-    mValue[2] = mMinimumDistance >> 8u;
-    mHeartRateMeasurement.setValue(mValue, mMinimumDistance <= UINT8_MAX ? 2 : 3);
-    mHeartRateMeasurement.notify();
-  }
+  mValue[0] = mMinimumDistance <= UINT8_MAX ? 0 : 1; // 8/16 bit data no other flags set;
+  mValue[1] = mMinimumDistance & 0xFFu;
+  mValue[2] = mMinimumDistance >> 8u;
+  mHeartRateMeasurement->setValue(mValue, mMinimumDistance <= UINT8_MAX ? 2 : 3);
+  mHeartRateMeasurement->notify();
 
   // Reset values
   mMinimumDistance = MAX_SENSOR_VALUE;

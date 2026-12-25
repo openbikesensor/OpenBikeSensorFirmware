@@ -35,32 +35,15 @@
 #include "BatteryService.h"
 #include "ObsService.h"
 
-class BluetoothManager {
+class BluetoothManager : private NimBLEServerCallbacks {
   public:
     /**
      * Initializes all defined services and starts the bluetooth server.
      */
-    void init(const String &obsName,
+    bool init(const String &obsName,
               uint16_t leftOffset, uint16_t rightOffset,
               std::function<uint8_t()> batteryPercentage,
               const String &trackId);
-
-    /**
-     * Starts advertising all services that internally implement shouldAdvertise()
-     * with `true`. The bluetooth server needs to be started before this method.
-     */
-    void activateBluetooth();
-
-    /**
-     * Stops advertising the bluetooth services. The bluetooth server will not be
-     * stopped.
-     */
-    void deactivateBluetooth() const;
-
-    /**
-     * Disconnects the currently connected device/client.
-     */
-    void disconnectDevice() const;
 
     /**
      * Processes new sensor values by calling each services with the values.
@@ -82,7 +65,9 @@ class BluetoothManager {
     bool hasConnectedClients();
 
   private:
-    BLEServer server;
+    NimBLEServer *server = nullptr;
+    void onConnect(NimBLEServer *, NimBLEConnInfo &) override;
+    void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int) override;
     std::list<std::unique_ptr<IBluetoothService>> services;
     void setFastAdvertising();
     void setSlowAdvertising();

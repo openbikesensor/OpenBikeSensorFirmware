@@ -31,15 +31,12 @@
  */
 class DeviceInfoService : public IBluetoothService {
   public:
-    void setup(BLEServer &server) override;
-    bool shouldAdvertise() override;
-    BLEService getService() const override;
+    void setup(NimBLEServer &server) override;
 
   private:
-    BLEService mService;
-    static const BLEUUID SERVICE_UUID;
-    static const BLEUUID FIRMWARE_VERSION_CHARACTERISTIC_UUID;
-    static const BLEUUID MANUFACTURER_NAME_CHARACTERISTIC_UUID;
+    static const NimBLEUUID SERVICE_UUID;
+    static const NimBLEUUID FIRMWARE_VERSION_CHARACTERISTIC_UUID;
+    static const NimBLEUUID MANUFACTURER_NAME_CHARACTERISTIC_UUID;
 };
 
 #endif
