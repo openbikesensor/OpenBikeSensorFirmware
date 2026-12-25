@@ -25,6 +25,7 @@
 
 
 #include <functional>
+#include "utils/obsClient.h"
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
 
@@ -62,6 +63,8 @@ class Firmware {
     static bool switchToFlashApp();
 
   private:
+    bool download(const String &url, bool unsafe, size_t limit, const ObsClient::Sink &sink);
+    bool downloadWithTlsOverride(const String &url, size_t limit, const ObsClient::Sink &sink);
     String mLastMessage;
     String mUserAgent;
     static const esp_partition_t *findEspFlashAppPartition();

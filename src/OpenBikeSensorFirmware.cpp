@@ -29,6 +29,10 @@
 #include "bluetooth/PassMeasurement.h"
 
 #include "SPIFFS.h"
+#ifdef OBS_BMP280
+#include <Wire.h>
+#include <Adafruit_BMP280.h>
+#endif
 #include <algorithm>
 #include <driver/rtc_io.h>
 #include <esp_attr.h>
@@ -81,13 +85,16 @@ static long lastBluetoothInterval = 0;
 static const long DISPLAY_INTERVAL_MILLIS = 200;
 static long lastDisplayInterval = 0;
 
-float TemperatureValue = -1;
+#ifdef OBS_BMP280
+static float temperature = NAN;
+static Adafruit_BMP280 *bmp280 = nullptr;
+#else
+static constexpr float temperature = NAN;
+#endif
 
 
 VoltageMeter* voltageMeter;
 
-Adafruit_BMP280 bmp280(&Wire);
-bool BMP280_active = false;
 
 // --- Local variables ---
 unsigned long measureInterval = 1000;
@@ -297,8 +304,6 @@ static void setupHardware(ObsVariant variant) {
     digitalWrite(POWER_KEY_PIN, LOW);
     pinMode(GPS_POWER_PIN, OUTPUT);
     digitalWrite(GPS_POWER_PIN, HIGH);
-    Wire.begin();
-    Wire.setClock(500000);
   }
   static DisplayDevice display(variant);
   obsDisplay = &display;
@@ -426,9 +431,6 @@ void setup() {
       esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
 
     delay(200);
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Start GPS...");
-    gps.begin();
-    gps.setStatisticsIntervalInSeconds(2); // ??
     startServer(&cfg);
     while (true) {
       yield();
@@ -463,15 +465,15 @@ void setup() {
   }
 
   gps.handle();
-  //##############################################################
-  // Temperature Sensor BMP280
-  //##############################################################
-
-  // On Pro v2.1, the second PGA460 uses GPIO21 in place of I2C SDA.
-  BMP280_active = !pro21 && bmp280.begin(BMP280_ADDRESS_ALT, BMP280_CHIPID);
-  TemperatureValue = 0;
-  if(BMP280_active == true)
-    TemperatureValue = bmp280.readTemperature();
+#ifdef OBS_BMP280
+  if (!pro21) {
+    static Adafruit_BMP280 sensor(&Wire);
+    if (sensor.begin(BMP280_ADDRESS_ALT, BMP280_CHIPID)) {
+      bmp280 = &sensor;
+      temperature = sensor.readTemperature();
+    }
+  }
+#endif
 
   gps.handle();
 
@@ -631,7 +633,7 @@ void loop() {
           sensorManager->reading(RIGHT_SENSOR_ID).minDistance, sensorManager->reading(RIGHT_SENSOR_ID).sensorLocation, sensorManager->reading(RIGHT_SENSOR_ID).rawDistance, sensorManager->reading(RIGHT_SENSOR_ID).distance,
           minDistanceToConfirm,
           voltageMeter->readPercentage(),
-          (int16_t) TemperatureValue,
+          temperature,
           lastMeasurements,
           currentSet->isInsidePrivacyArea,
           gps.getSpeed(),
@@ -664,7 +666,9 @@ void loop() {
     }
 
     // TODO: Add support for temperature reading from PGA460
-    if(BMP280_active == true)  TemperatureValue = bmp280.readTemperature();
+#ifdef OBS_BMP280
+    if (bmp280) temperature = bmp280->readTemperature();
+#endif
 
     gps.handle();
   } // end measureInterval while

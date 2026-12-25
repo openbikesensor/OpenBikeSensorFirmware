@@ -76,6 +76,10 @@ String Gps::hw() const {
 }
 
 void Gps::begin() {
+  if (!mSerial.begin(GPS_RX_PIN, GPS_TX_PIN)) {
+    log_e("GPS UART initialization failed");
+    return;
+  }
   setBaud();
   if (is_neo6()) {
     checkBackupData();
@@ -117,21 +121,6 @@ void Gps::begin() {
   if (usesRecoveryLadder()) {
     loadRecoveryState();
   }
-
-  //Serial.updateBaudRate(9600);
-  //mSerial.begin(9600, SERIAL_8N1);
-  // Debug - forward gps serial to normal serial
-  /*
-  log_e("--------_STARTING LOOP");
-  while(1)
-  {
-    int val = mSerial.read();
-    if(val >= 0)
-      Serial.write(val);
-    val = Serial.read();
-    if(val >= 0)
-      mSerial.write(val);
-  }*/
 }
 
 void Gps::sendUbx(UBX_MSG ubxMsgId, const uint8_t payload[], uint16_t length) {
@@ -849,19 +838,6 @@ bool Gps::setMessageInterval(UBX_CFG_KEY_ID msgId, uint8_t seconds, bool waitFor
  * otherwise it is assumed that we have already configured the module.
  */
 bool Gps::setBaud() {
-  mSerial.end();
-  // RX ring buffer of the UART driver, lives in heap. The burst at the start
-  // of each second is ~300 bytes (M8) to ~500 bytes (Neo6 incl. NAV-SVINFO),
-  // 1024 holds two bursts. More is useless, handle() drops data > 600ms old.
-  mSerial.setRxBufferSize(1024);
-
-  mSerial.begin(115200, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
-  // end() removes the callback, so it must be set again after begin().
-  mSerial.onReceiveError([this](hardwareSerial_error_t error) {
-    if (error == UART_BUFFER_FULL_ERROR || error == UART_FIFO_OVF_ERROR) {
-      mRxOverflowCount++;
-    }
-  });
   while(mSerial.read() >= 0) ;
 
   const uint32_t baudRates[] = {115200, 38400, 9600};
@@ -1053,6 +1029,10 @@ bool Gps::handle() {
     for (int i = 0; i < bytesAvailable; i++) {
       mSerial.read();
     }
+    // The discarded bytes may have included the rest of a partial UBX or
+    // NMEA frame. Resume at the next sync byte, as after a receiver restart.
+    mReceiverState = GPS_NULL;
+    mGpsBufferBytePos = 0;
     handleStart = millis();
   } else if (bytesAvailable > 250) {
     addStatisticsMessage(String("readGPSData(av: ") + String(bytesAvailable)
@@ -1064,8 +1044,10 @@ bool Gps::handle() {
   int data;
 #ifdef GPS_TRANSPARENT_UART
   // Redicrect data to GPS
-  while((data = Serial.read()) >= 0)
-    mSerial.write(data);
+  while ((data = Serial.read()) >= 0) {
+    const uint8_t byte = data;
+    mSerial.write(&byte, 1);
+  }
 #endif
   while ((data = mSerial.read()) >= 0) {
     if (capture) gpsCapture.push(data);
@@ -1255,7 +1237,7 @@ int32_t Gps::getMessagesWithFailedCrcCount() const {
 }
 
 uint32_t Gps::getRxOverflowCount() const {
-  return mRxOverflowCount;
+  return mSerial.overflows();
 }
 
 void Gps::showWaitStatus(DisplayDevice const * display) const {

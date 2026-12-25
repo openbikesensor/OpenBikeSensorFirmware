@@ -109,7 +109,8 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
   3.0–4.3 V produce a warning. A USB-powered Classic can report the supply
   voltage, so the bench check uses 5.25 V as its upper warning threshold.
 - After a three-second settling period, require the valid GPS message count
-  to rise. New checksum errors during HTTPS requests produce a warning.
+  to rise. New checksum errors or UART overflows during HTTPS requests
+  produce a warning. Counts already present after startup are reported separately.
 - Compare median free internal heap on requests 2–4 and 8–10. A drop over
   4096 bytes prints a warning and all nine samples after warm-up. These
   readings include transient allocations during HTTPS handling.
@@ -501,9 +502,13 @@ minute within that limit. Resetting can discard rows still in RAM.
 
 The script then reboots into server mode, lists the tracks again and
 downloads the single new `.obsdata.csv` file over authenticated HTTPS.
-It checks for at least three rows spanning two seconds and some sensor
-measurements. When BLE data is available, it also compares the track UUID
-and both offsets with the CSV header. Coordinates are optional.
+It requires at least three rows spanning two seconds. It compares the clock
+with elapsed milliseconds, checks measurement counts, sample timing, empty
+padding, distance bounds and confirmation indices, and requires a plausible
+echo on at least one side of each recorded sample. A fixed target and a missing
+echo on one side are fine. Coordinates are optional and checked for range
+when present. When BLE data is available, the test also compares the track
+UUID and both offsets with the CSV header.
 The download stays in memory. The track remains on the SD card and may
 include your location. The OBS stays in server mode after download.
 
