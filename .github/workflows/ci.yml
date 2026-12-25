@@ -91,6 +91,13 @@ jobs:
           tests/gpsrecord/test_gpsrecord.cpp src/gpsrecord.cpp -o "$RUNNER_TEMP/gpsrecord"
         "$RUNNER_TEMP/gpsrecord"
 
+    - name: Test Bluetooth names, offsets and pass measurements without a device
+      run: |
+        c++ -std=c++17 -O2 -Wall -Wextra -Wconversion -Werror -pedantic \
+          -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc \
+          tests/bluetooth/test_bluetooth.cpp -o "$RUNNER_TEMP/bluetooth"
+        "$RUNNER_TEMP/bluetooth"
+
     - name: Test OBS smoke tool without a device
       run: |
         python -m pip install pyserial==3.5 urllib3==2.6.3
@@ -225,17 +232,18 @@ jobs:
         cp ../bin/.pio/build/obs/firmware.bin firmware.bin
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
         cp ../LICENSE LICENSE
-        wget --no-verbose -O COPYRIGHT-ESP.html https://docs.espressif.com/projects/esp-idf/en/latest/esp32/COPYRIGHT.html
-        wget --no-verbose -O LICENSE-ARDUINO-ESP32.md https://github.com/espressif/arduino-esp32/raw/master/LICENSE.md
+        # Match the ESP-IDF and Arduino versions bundled with espressif32 9.0.0.
+        curl -fsSL --retry 3 -o COPYRIGHT-ESP.txt https://raw.githubusercontent.com/espressif/esp-idf/v6.1.1/docs/en/COPYRIGHT.rst
+        curl -fsSL --retry 3 -o LICENSE-ARDUINO-ESP32.md https://raw.githubusercontent.com/espressif/arduino-esp32/4.0.0/LICENSE.md
         zip --junk-paths ../obs-${{ env.OBS_VERSION }}-initial-flash.zip \
           0x*.bin \
-          COPYRIGHT-ESP.html \
+          COPYRIGHT-ESP.txt \
           LICENSE-ARDUINO-ESP32.md \
           LICENSE-OpenSans.txt \
           LICENSE
         zip --junk-paths ../obs-${{ env.OBS_VERSION }}.zip \
           firmware.bin \
-          COPYRIGHT-ESP.html \
+          COPYRIGHT-ESP.txt \
           LICENSE-ARDUINO-ESP32.md \
           LICENSE-OpenSans.txt \
           LICENSE
@@ -288,7 +296,7 @@ jobs:
         name: obs-${{ env.OBS_VERSION }}
         path: |
           obs-firmware/firmware.bin
-          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/COPYRIGHT-ESP.txt
           obs-firmware/LICENSE-ARDUINO-ESP32.md
           obs-firmware/LICENSE-OpenSans.txt
           obs-firmware/LICENSE
@@ -300,7 +308,7 @@ jobs:
         name: obs-${{ env.OBS_VERSION }}-initial-flash
         path: |
           obs-firmware/0x*.bin
-          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/COPYRIGHT-ESP.txt
           obs-firmware/LICENSE-ARDUINO-ESP32.md
           obs-firmware/LICENSE-OpenSans.txt
           obs-firmware/LICENSE
@@ -313,7 +321,7 @@ jobs:
         name: obspro-${{ env.OBS_VERSION }}
         path: |
           obs-firmware/firmware.bin
-          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/COPYRIGHT-ESP.txt
           obs-firmware/LICENSE-ARDUINO-ESP32.md
           obs-firmware/LICENSE-OpenSans.txt
           obs-firmware/LICENSE
@@ -325,7 +333,7 @@ jobs:
         name: obspro-${{ env.OBS_VERSION }}-initial-flash
         path: |
           obs-firmware/0x*.bin
-          obs-firmware/COPYRIGHT-ESP.html
+          obs-firmware/COPYRIGHT-ESP.txt
           obs-firmware/LICENSE-ARDUINO-ESP32.md
           obs-firmware/LICENSE-OpenSans.txt
           obs-firmware/LICENSE

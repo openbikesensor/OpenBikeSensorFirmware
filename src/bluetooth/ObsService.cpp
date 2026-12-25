@@ -23,58 +23,50 @@
 
 #include "ObsService.h"
 
-const BLEUUID ObsService::OBS_SERVICE_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000000");
-const BLEUUID ObsService::OBS_TIME_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000001");
-const BLEUUID ObsService::OBS_DISTANCE_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000002");
-const BLEUUID ObsService::OBS_BUTTON_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000003");
-const BLEUUID ObsService::OBS_OFFSET_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000004");
-const BLEUUID ObsService::OBS_TRACK_ID_CHARACTERISTIC_UUID = BLEUUID("1FE7FAF9-CE63-4236-0004-000000000005");
+const NimBLEUUID ObsService::OBS_SERVICE_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000000");
+const NimBLEUUID ObsService::OBS_TIME_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000001");
+const NimBLEUUID ObsService::OBS_DISTANCE_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000002");
+const NimBLEUUID ObsService::OBS_BUTTON_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000003");
+const NimBLEUUID ObsService::OBS_OFFSET_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000004");
+const NimBLEUUID ObsService::OBS_TRACK_ID_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000005");
 
 ObsService::ObsService(uint16_t leftOffset, uint16_t rightOffset, const String &trackId)
-  : mOffsets{leftOffset, rightOffset}, mTrackId(trackId) {}
+  : mOffsets(encodeObsOffsets(leftOffset, rightOffset)), mTrackId(trackId) {}
 
-void ObsService::setup(BLEServer &server) {
-  mService = server.createService(OBS_SERVICE_UUID);
-
-  auto time = mService.createCharacteristic(
-    OBS_TIME_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
-  time.onRead([](BLECharacteristic &characteristic, const BLEConnInfo &) {
-    characteristic.setValue(static_cast<uint32_t>(millis()));
-  });
-
-  mDistanceCharacteristic = mService.createCharacteristic(
-    OBS_DISTANCE_CHARACTERISTIC_UUID, BLEProperty::Notify, BLEPermission::None);
-  mButtonCharacteristic = mService.createCharacteristic(
-    OBS_BUTTON_CHARACTERISTIC_UUID, BLEProperty::Notify, BLEPermission::None);
-
-  auto offset = mService.createCharacteristic(
-    OBS_OFFSET_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
-  offset.setValue(reinterpret_cast<const uint8_t *>(mOffsets), sizeof(mOffsets));
-
-  mService.createCharacteristic(
-    OBS_TRACK_ID_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen
-  ).setValue(mTrackId);
+void ObsService::onRead(NimBLECharacteristic *characteristic, NimBLEConnInfo &) {
+  characteristic->setValue(static_cast<uint32_t>(millis()));
 }
 
-bool ObsService::shouldAdvertise() {
-  return true;
-}
+void ObsService::setup(NimBLEServer &server) {
+  auto *service = server.createService(OBS_SERVICE_UUID);
 
-BLEService ObsService::getService() const {
-  return mService;
+  auto time = service->createCharacteristic(
+    OBS_TIME_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ);
+  time->setCallbacks(this);
+
+  mDistanceCharacteristic = service->createCharacteristic(
+    OBS_DISTANCE_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::NOTIFY);
+  mButtonCharacteristic = service->createCharacteristic(
+    OBS_BUTTON_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::NOTIFY);
+
+  auto offset = service->createCharacteristic(
+    OBS_OFFSET_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ);
+  offset->setValue(mOffsets.data(), mOffsets.size());
+
+  service->createCharacteristic(
+    OBS_TRACK_ID_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ
+  )->setValue(mTrackId.c_str());
 }
 
 void ObsService::newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
-  if (mDistanceCharacteristic.getSubscribedCount() != 0) {
-    sendEventData(mDistanceCharacteristic, millis, leftValue, rightValue);
-  }
+  sendEventData(*mDistanceCharacteristic, millis, leftValue, rightValue);
 }
 
 void ObsService::newPassEvent(uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
-  sendEventData(mButtonCharacteristic, millis, leftValue, rightValue);
+  sendEventData(*mButtonCharacteristic, millis, leftValue, rightValue);
 }
 
-void ObsService::sendEventData(BLECharacteristic &characteristic, uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
+void ObsService::sendEventData(NimBLECharacteristic &characteristic, uint32_t millis, uint16_t leftValue, uint16_t rightValue) {
   uint8_t event[8];
   memcpy(event, &millis, sizeof(millis));
   if (leftValue == MAX_SENSOR_VALUE) {

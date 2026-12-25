@@ -18,7 +18,7 @@ from obs_smoke import CertificateCheck, check, server
 
 def flash_start(line):
     # v0.5.142 combines version and reset reason in one log entry.
-    return bool(re.search(rb"OpenBikeSensorFlash (?:version |v?\d+\.\d+\.\d+, reset reason )", line))
+    return bool(re.search(rb"OpenBikeSensorFlash (?:version |v?\d+\.\d+(?:\.\d+|-dev), reset reason )", line))
 
 
 def flash_marker(line):

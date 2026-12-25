@@ -5,7 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 from threading import Barrier, get_ident
 import struct
 import sys
@@ -14,15 +14,56 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from obs_ui_smoke import exercise
 from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
-from obs_smoke import (CertificateCheck, bluetooth_disabled, diagnostics, tracks, check_measurements, check_csv_measurements, check_recording, check_recovery, check_reuse, check_voltage,
+from obs_smoke import (CertificateCheck, check_ble_advertisement, bluetooth_disabled, diagnostics, tracks, check_measurements, check_csv_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
-                       wait_for_usb_button)
+                       wait_for_usb_button, ble_sessions, check_ble, monitor_ble, recording_line)
+
+
+class BleAdvertisementTests(unittest.TestCase):
+    def test_simra_discovery(self):
+        adv = Mock(local_name="OpenBikeSensor-" + "ä" * 7,
+                   service_uuids=["1fe7faf9-ce63-4236-0004-000000000000",
+                                  "0000180d-0000-1000-8000-00805f9b34fb"])
+        check_ble_advertisement(adv)
+        for name in (None, "MyBike", "openbikesensor-bike", adv.local_name + "x"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check_ble_advertisement(Mock(local_name=name, service_uuids=adv.service_uuids))
+        adv.service_uuids.pop(0)
+        with self.assertRaisesRegex(ValueError, "Missing services"):
+            check_ble_advertisement(adv)
+
+
+class BleLogTests(unittest.TestCase):
+    def test_connection_messages(self):
+        messages = ["BTLE connected!", "BTLE disconnected!",
+                    "BTLE connected, free heap 133392 bytes", "BTLE disconnected: 531"]
+        with patch("builtins.print") as output:
+            for message in messages + ["BTLE connection failed", "notBTLE connected!"]:
+                line = f"I (42) obs: {message}\x1b[0m\r\n".encode()
+                self.assertEqual(recording_line(io.BytesIO(line)), line)
+        self.assertEqual(output.call_args_list, [call("USB log:", message) for message in messages])
+
+    def test_monitor_counts_writes_and_detects_reboots(self):
+        port = io.BytesIO(b"Writing 120 bytes to concrete file done\nBTLE disconnected: 531\n"
+                          b"Writing 10000 bytes to concrete file done\nGuru Meditation\n")
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, False, True, False, True]
+        self.assertEqual(monitor_ble(port, stop), 10120)
+        with self.assertRaisesRegex(ValueError, "crash"):
+            monitor_ble(port, stop)
+
+    def test_explicit_reconnect_cannot_skip_missing_bleak(self):
+        with patch.dict(sys.modules, {"bleak": None}):
+            self.assertEqual(check_ble("address", "version"), (None, None))
+            with self.assertRaisesRegex(ValueError, "require Bleak"):
+                check_ble("address", "version", reconnects=1)
 
 
 class HttpsTests(unittest.TestCase):
     def test_flash_feedback_versions(self):
         startup = b"I (90) flash-sd: OpenBikeSensorFlash v0.5.142, reset reason 0x3\x1b[0m"
         self.assertTrue(flash_start(startup))
+        self.assertTrue(flash_start(b"I (90) flash-sd: OpenBikeSensorFlash v0.5-dev, reset reason 0x3"))
         self.assertTrue(flash_start(b"OpenBikeSensorFlash version v0.4.135."))
         self.assertFalse(flash_start(b"App 'OpenBikeSensorFlash', Version: 'v0.5.142'"))
         self.assertEqual(flash_marker(startup), "Reset reason 0x3")
@@ -371,6 +412,51 @@ class CertificateTests(unittest.TestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    def test_reconnect_arguments(self):
+        self.assertEqual(parse_args(["port"]).ble_reconnects, 0)
+        args = parse_args(["port", "--serial-only", "--ble", "AA:BB:CC:DD:EE:FF", "--ble-reconnects", "2"])
+        self.assertEqual(args.ble_reconnects, 2)
+        for options in (["-1"], ["1", "--no-ble"], ["1", "--serial-only"]):
+            with self.subTest(options=options), patch("sys.stderr"), self.assertRaises(SystemExit):
+                parse_args(["port", "--ble-reconnects", *options])
+
+    async def test_default_single_session(self):
+        probe = AsyncMock(return_value=({}, 42))
+        with patch("obs_smoke.asyncio.sleep") as sleep:
+            self.assertEqual(await ble_sessions(probe, 0, True), ({}, 42))
+            sleep.assert_not_awaited()
+        probe.assert_awaited_once_with(True)
+
+    async def test_reconnect_schedule_and_button(self):
+        metadata = {"TrackId": "track", "OffsetLeft": "34", "OffsetRight": "33"}
+        probe = AsyncMock(side_effect=[(metadata, None), (metadata.copy(), None), (metadata.copy(), 42)])
+        with patch("obs_smoke.asyncio.sleep") as sleep:
+            self.assertEqual(await ble_sessions(probe, 2, True), (metadata, 42))
+            self.assertEqual(sleep.await_args_list, [call(1), call(65)])
+        self.assertEqual(probe.await_args_list, [call(False), call(False), call(True)])
+
+    async def test_reconnect_rejects_changed_metadata(self):
+        metadata = {"TrackId": "track", "OffsetLeft": "34", "OffsetRight": "33"}
+        for key in metadata:
+            probe = AsyncMock(side_effect=[(metadata, None), ({**metadata, key: "changed"}, None)])
+            with self.subTest(key=key), patch("obs_smoke.asyncio.sleep"), self.assertRaisesRegex(ValueError, key):
+                await ble_sessions(probe, 1, False)
+
+    async def test_stale_first_distance(self):
+        packets = asyncio.Queue()
+        packets.put_nowait(("distance", struct.pack("<IHH", 999, 30, 42)))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            await asyncio.wait_for(check_measurements(packets, since=1000), 1)
+
+    async def test_sample_gaps_across_rollover(self):
+        packets = asyncio.Queue()
+        for timestamp in (0xffffff00, 0xffffff64, 44, 144):
+            packets.put_nowait(("heart", bytes([0, 30])))
+            packets.put_nowait(("distance", struct.pack("<IHH", timestamp, 30, 42)))
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            await asyncio.wait_for(check_measurements(packets, since=0xfffffeff), 1)
+        self.assertIn("mean 133.3 ms, longest gap 200 ms, estimated missing samples 1", output.getvalue())
+
     async def test_button_ignores_stale_event(self):
         packets = asyncio.Queue()
         packets.put_nowait(("button", bytes(8)))

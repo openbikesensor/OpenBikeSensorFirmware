@@ -23,25 +23,17 @@
 
 #include "BatteryService.h"
 
-const BLEUUID BatteryService::BATTERY_SERVICE_UUID = BLEUUID((uint16_t)0x180f);
-const BLEUUID BatteryService::BATTERY_LEVEL_CHARACTERISTIC_UUID = BLEUUID((uint16_t)0x2a19);
+const NimBLEUUID BatteryService::BATTERY_SERVICE_UUID = NimBLEUUID((uint16_t)0x180f);
+const NimBLEUUID BatteryService::BATTERY_LEVEL_CHARACTERISTIC_UUID = NimBLEUUID((uint16_t)0x2a19);
 
-
-void BatteryService::setup(BLEServer &server) {
-  mService = server.createService(BATTERY_SERVICE_UUID);
-
-  auto level = mService.createCharacteristic(
-    BATTERY_LEVEL_CHARACTERISTIC_UUID, BLEProperty::Read, BLEPermission::ReadOpen);
-  level.onRead([this](BLECharacteristic &characteristic, const BLEConnInfo &) {
-    const uint8_t value = mGetLevel();
-    characteristic.setValue(&value, sizeof(value));
-  });
+void BatteryService::onRead(NimBLECharacteristic *characteristic, NimBLEConnInfo &) {
+  characteristic->setValue(mGetLevel());
 }
 
-bool BatteryService::shouldAdvertise() {
-  return false;
-}
+void BatteryService::setup(NimBLEServer &server) {
+  auto *service = server.createService(BATTERY_SERVICE_UUID);
 
-BLEService BatteryService::getService() const {
-  return mService;
+  auto level = service->createCharacteristic(
+    BATTERY_LEVEL_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ);
+  level->setCallbacks(this);
 }

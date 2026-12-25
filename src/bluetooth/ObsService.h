@@ -25,32 +25,31 @@
 #define OPENBIKESENSORFIRMWARE_OBSSERVICE_H
 
 #include "_IBluetoothService.h"
+#include "ObsOffsets.h"
 
 
-class ObsService : public IBluetoothService {
+class ObsService : public IBluetoothService, private NimBLECharacteristicCallbacks {
   public:
+    static const NimBLEUUID OBS_SERVICE_UUID;
     ObsService(uint16_t leftOffset, uint16_t rightOffset, const String &trackId);
-    void setup(BLEServer &server) override;
-    bool shouldAdvertise() override;
-    BLEService getService() const override;
+    void setup(NimBLEServer &server) override;
     void newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
     void newPassEvent(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
 
   private:
-    BLEService mService;
+    void onRead(NimBLECharacteristic *characteristic, NimBLEConnInfo &) override;
 
-    BLECharacteristic mDistanceCharacteristic;
-    BLECharacteristic mButtonCharacteristic;
-    const uint16_t mOffsets[2];
+    NimBLECharacteristic *mDistanceCharacteristic;
+    NimBLECharacteristic *mButtonCharacteristic;
+    const std::array<uint8_t, 4> mOffsets;
     const String mTrackId;
 
-    static const BLEUUID OBS_SERVICE_UUID;
-    static const BLEUUID OBS_TIME_CHARACTERISTIC_UUID;
-    static const BLEUUID OBS_DISTANCE_CHARACTERISTIC_UUID;
-    static const BLEUUID OBS_BUTTON_CHARACTERISTIC_UUID;
-    static const BLEUUID OBS_OFFSET_CHARACTERISTIC_UUID;
-    static const BLEUUID OBS_TRACK_ID_CHARACTERISTIC_UUID;
-    static void sendEventData(BLECharacteristic &characteristic,
+    static const NimBLEUUID OBS_TIME_CHARACTERISTIC_UUID;
+    static const NimBLEUUID OBS_DISTANCE_CHARACTERISTIC_UUID;
+    static const NimBLEUUID OBS_BUTTON_CHARACTERISTIC_UUID;
+    static const NimBLEUUID OBS_OFFSET_CHARACTERISTIC_UUID;
+    static const NimBLEUUID OBS_TRACK_ID_CHARACTERISTIC_UUID;
+    static void sendEventData(NimBLECharacteristic &characteristic,
                               uint32_t millis, uint16_t leftValue, uint16_t rightValue);
 
 };

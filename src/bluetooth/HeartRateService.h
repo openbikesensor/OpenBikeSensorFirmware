@@ -28,19 +28,16 @@
 
 class HeartRateService : public IBluetoothService {
   public:
-    void setup(BLEServer &server) override;
-    bool shouldAdvertise() override;
-    BLEService getService() const override;
+    static const NimBLEUUID SERVICE_UUID;
+    void setup(NimBLEServer &server) override;
     void newSensorValues(uint32_t millis, uint16_t leftValue, uint16_t rightValue) override;
 
   private:
-    BLEService mService;
-    BLECharacteristic mHeartRateMeasurement;
+    NimBLECharacteristic *mHeartRateMeasurement;
     unsigned long mCollectionStartTime = 0;
     uint16_t mMinimumDistance = MAX_SENSOR_VALUE;
     uint8_t mValue[4];
 
-    static const BLEUUID SERVICE_UUID;
 };
 
 #endif

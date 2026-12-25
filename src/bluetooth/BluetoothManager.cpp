@@ -22,37 +22,28 @@
  */
 
 #include "BluetoothManager.h"
-#include <esp_bt.h>
+#include "BleName.h"
 
 const uint32_t BluetoothManager::HIGH_ADVERTISEMENT_TIME_MS = 60 * 1000;
 
-void BluetoothManager::init(
+bool BluetoothManager::init(
   const String &obsName,
   const uint16_t leftOffset, const uint16_t rightOffset,
   std::function<uint8_t()> batteryPercentage,
   const String &trackId) {
 
-  ESP_ERROR_CHECK_WITHOUT_ABORT(
-    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT));
-  auto status = BLE.begin(obsName);
-  if (!status) {
-    log_e("BLE initialization failed: %s", status.toString());
-    return;
+  const auto heapBefore = ESP.getFreeHeap();
+  const auto name = bleName(obsName.c_str());
+  if (!NimBLEDevice::init(name)) {
+    log_e("BLE initialization failed");
+    return false;
   }
-  server = BLE.createServer();
+  server = NimBLEDevice::createServer();
   if (!server) {
     log_e("BLE server creation failed");
-    return;
+    return false;
   }
-
-  server.onConnect([](BLEServer &, const BLEConnInfo &) {
-    log_i("BTLE connected!");
-  });
-  server.onDisconnect([this](BLEServer &, const BLEConnInfo &, uint8_t) {
-    log_i("BTLE disconnected!");
-    lastDisconnected = millis();
-    setFastAdvertising();
-  });
+  server->setCallbacks(this, false);
 
   services.push_back(std::make_unique<DeviceInfoService>());
   services.push_back(std::make_unique<HeartRateService>());
@@ -60,55 +51,47 @@ void BluetoothManager::init(
   services.push_back(std::make_unique<ObsService>(leftOffset, rightOffset, trackId));
 
   for (auto &service : services) {
-    service->setup(server);
+    service->setup(*server);
   }
-  status = server.start();
-  if (!status) {
-    log_e("BLE server startup failed: %s", status.toString());
-    return;
+  if (!server->start()) {
+    log_e("BLE server startup failed");
+    return false;
   }
 
-  auto advertising = server.getAdvertising();
-  advertising.setName(obsName);
-  // The service UUIDs and connection interval fill the legacy payload.
-  advertising.setScanResponse(true);
-  for (auto &service : services) {
-    if (service->shouldAdvertise()) {
-      advertising.addServiceUUID(service->getService().getUUID());
-    }
+  // Legacy ADV: flags (3), OBS (18), Heart Rate (4), interval hint (6).
+  // Heart Rate is only a partial list because Battery and Device Info are omitted.
+  NimBLEAdvertisementData primary;
+  NimBLEAdvertisementData response;
+  auto *advertising = server->getAdvertising();
+  advertising->enableScanResponse(true);
+  if (!primary.setFlags(BLE_HS_ADV_F_DISC_GEN) ||
+      !primary.setCompleteServices(ObsService::OBS_SERVICE_UUID) ||
+      !primary.setPartialServices(HeartRateService::SERVICE_UUID) ||
+      !primary.setPreferredParams(12, 24) || // 15–30 ms in 1.25 ms units
+      !response.setName(name) ||
+      !advertising->setAdvertisementData(primary) ||
+      !advertising->setScanResponseData(response)) {
+    log_e("BLE advertising payload failed");
+    return false;
   }
-  advertising.setMinPreferred(0x06);
-  advertising.setMaxPreferred(0x12);
-}
-
-void BluetoothManager::activateBluetooth() {
-  if (!server || !server.isStarted()) {
-    return;
-  }
-  lastDisconnected = millis();
+  server->advertiseOnDisconnect(true);
   setFastAdvertising();
-  server.advertiseOnDisconnect(true);
-  auto status = server.startAdvertising();
-  if (!status) {
-    log_e("BLE advertising failed: %s", status.toString());
+  if (!advertising->start()) {
+    log_e("BLE advertising failed");
+    return false;
   }
+  log_i("BLE started, free heap %u -> %u bytes, largest block %u bytes",
+        heapBefore, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  return true;
 }
 
-void BluetoothManager::deactivateBluetooth() const {
-  if (server) {
-    auto activeServer = server;
-    activeServer.advertiseOnDisconnect(false);
-    activeServer.stopAdvertising();
-  }
+void BluetoothManager::onConnect(NimBLEServer *, NimBLEConnInfo &) {
+  log_i("BTLE connected, free heap %u bytes", ESP.getFreeHeap());
 }
 
-void BluetoothManager::disconnectDevice() const {
-  if (server) {
-    auto activeServer = server;
-    for (const auto &connection : activeServer.getConnections()) {
-      activeServer.disconnect(connection.getHandle());
-    }
-  }
+void BluetoothManager::onDisconnect(NimBLEServer *, NimBLEConnInfo &, int reason) {
+  log_i("BTLE disconnected: %d", reason);
+  setFastAdvertising();
 }
 
 void BluetoothManager::newSensorValues(const uint32_t millis, const uint16_t leftValues, const uint16_t rightValues) {
@@ -132,24 +115,27 @@ void BluetoothManager::newPassEvent(const uint32_t millis, const uint16_t leftVa
 }
 
 bool BluetoothManager::hasConnectedClients() {
-  return server && server.getConnectedCount() != 0;
+  return server && server->getConnectedCount() != 0;
 }
 
 void BluetoothManager::setFastAdvertising() {
-  server.getAdvertising().setInterval(30, 50);
+  lastDisconnected = millis();
+  server->getAdvertising()->setAdvertisingInterval(32); // 20 ms in 0.625 ms units
   fastAdvertising = true;
 }
 
 void BluetoothManager::setSlowAdvertising() {
-  if (fastAdvertising) {
-    auto advertising = server.getAdvertising();
-    if (!advertising.isAdvertising()) {
-      return;
-    }
-    log_i("Decreasing BTLE advertisement interval.");
-    advertising.stop();
-    advertising.setInterval(500, 800);
-    advertising.start();
-    fastAdvertising = false;
+  if (!fastAdvertising) {
+    return;
   }
+  auto *advertising = server->getAdvertising();
+  if (!advertising->isAdvertising() || !advertising->stop()) {
+    return;
+  }
+  advertising->setAdvertisingInterval(1216); // 760 ms in 0.625 ms units
+  if (!advertising->start()) {
+    log_e("BLE advertising failed");
+    return;
+  }
+  fastAdvertising = false;
 }
