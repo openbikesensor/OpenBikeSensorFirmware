@@ -63,6 +63,7 @@ class HttpsTests(unittest.TestCase):
     def test_flash_feedback_versions(self):
         startup = b"I (90) flash-sd: OpenBikeSensorFlash v0.5.142, reset reason 0x3\x1b[0m"
         self.assertTrue(flash_start(startup))
+        self.assertTrue(flash_start(b"I (90) flash-sd: OpenBikeSensorFlash v0.5-dev, reset reason 0x3"))
         self.assertTrue(flash_start(b"OpenBikeSensorFlash version v0.4.135."))
         self.assertFalse(flash_start(b"App 'OpenBikeSensorFlash', Version: 'v0.5.142'"))
         self.assertEqual(flash_marker(startup), "Reset reason 0x3")
