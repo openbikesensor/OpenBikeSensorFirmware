@@ -82,7 +82,7 @@
 #define PGA_REG_P2_GAIN_CTRL  0x2a
 #define PGA_REG_EE_CRC  0x2b
 #define PGA_REG_EE_CNTRL  0x40
-#define PGA_EE_RLOAD 0x02
+constexpr uint8_t PGA_EE_RLOAD = 0x02;
 #define PGA_DATADUMP_EN(val) ((val&0x01) << 7)
 
 #define PGA_REG_BPF_A2_MSB  0x41
@@ -98,8 +98,8 @@
 
 #define PGA_REG_TEST_MUX  0x4b
 #define PGA_REG_DEV_STAT0  0x4c
-#define PGA_EE_CRC_ERR 0x02
-#define PGA_THR_CRC_ERR 0x04
+constexpr uint8_t PGA_EE_CRC_ERR = 0x02;
+constexpr uint8_t PGA_THR_CRC_ERR = 0x04;
 #define PGA_REG_DEV_STAT1  0x4d
 
 #define PGA_REG_P1_THR_0  0x5f
@@ -306,7 +306,7 @@ private:
   bool responds(uint8_t sensorId);
   static void beginBus(PgaPins pins);
   bool reloadEeprom(uint8_t sensorId);
-  void setupSensor(int sensorId);
+  void setupSensor(uint8_t sensorId);
 
   void safe_usleep(unsigned long us);
 

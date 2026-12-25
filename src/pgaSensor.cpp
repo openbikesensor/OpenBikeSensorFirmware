@@ -170,7 +170,7 @@ bool PGASensorManager::reloadEeprom(uint8_t sensorId)
   return false;
 }
 
-void PGASensorManager::setupSensor(int sensorId)
+void PGASensorManager::setupSensor(uint8_t sensorId)
 {
   PGASensorInfo &sensorInfo = m_sensors[sensorId];
 
