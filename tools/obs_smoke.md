@@ -519,8 +519,9 @@ produces a warning and skips the scan. A missing advertisement from an
 enabled device fails the check. To confirm BLE coverage, look for
 `BLE distance and heart rate OK` in the output.
 
-The ten-second scan checks a nonempty name and both the OBS and Heart Rate
-service UUIDs. Disconnect other BLE clients before running the test.
+The ten-second scan checks the `OpenBikeSensor-` name prefix, a maximum
+of 29 UTF-8 bytes for the name and both the OBS and Heart Rate service
+UUIDs. Disconnect other BLE clients before running the test.
 The script connects and checks the following values.
 
 - Manufacturer, firmware version against USB, battery level (0–100%), an
@@ -544,6 +545,34 @@ and cannot be decoded unambiguously.
 Use `--ble AA:BB:CC:DD:EE:FF` with the actual Bluetooth address to
 override it or to scan with `--serial-only`. The script never pairs or
 changes settings.
+
+### Optional reconnect test
+
+Use `--ble-reconnects N` to run N additional sessions after the initial
+connection. The default is zero. For example, to test five quick reconnects
+and one after the fast advertising window, run
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --ble-reconnects 6
+```
+
+Each session starts a new ten-second scan, connects, reads the device
+information and subscribes again to all three notifications. The track ID
+and both offsets must remain unchanged. The first distance timestamp must
+be at least as recent as the device clock read before subscription, allowing
+for 32-bit rollover. With `--button`, only the final session prompts for a press.
+
+The script waits one second before each quick scan and 65 seconds before
+the final scan, even with `--ble-reconnects 1`. This checks rediscovery after
+the 60-second fast advertising window without measuring the radio interval.
+The USB log shows connection heap and disconnect reason when available.
+Disabled Bluetooth or missing Bleak fails an explicitly requested reconnect
+test. With `--serial-only`, supply `--ble ADDRESS` as well.
+
+Each session reports the mean and longest gap between device timestamps.
+The missing sample estimate assumes a 100 ms cadence and excludes time
+spent disconnected. A gap alone cannot distinguish a sampling delay from
+a lost notification.
 
 ## Optional button check
 

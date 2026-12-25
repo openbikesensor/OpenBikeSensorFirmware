@@ -16,7 +16,7 @@ import socket
 import struct
 from statistics import median
 import sys
-from threading import Barrier
+from threading import Barrier, Event
 import time
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID
@@ -280,13 +280,14 @@ def bluetooth_disabled(get):
     return not enabled
 
 
-async def check_measurements(packets):
+async def check_measurements(packets, since=None):
     # HeartRateService notifies immediately BEFORE the OBS distance for
     # the closing sample. Ignore the first (partially observed) window.
     previous = pending = None
     synced = False
     samples = []
     verified = []
+    gaps = []
     while len(verified) < 3:
         kind, packet = await packets.get()
         if kind == "heart":
@@ -300,9 +301,13 @@ async def check_measurements(packets):
         if kind == "button":
             continue
         check(left and right, f"Zero raw BLE distance {left}/{right}, expected cm or 65535")
+        if previous is None and since is not None:
+            check((timestamp - since) % (1 << 32) < 30000,
+                  "First BLE distance predates the subscription or is stale")
         if previous is not None:
-            check(0 < (timestamp - previous) % (1 << 32) < (1 << 31),
-                  "BLE distance timestamps did not advance")
+            gap = (timestamp - previous) % (1 << 32)
+            check(0 < gap < (1 << 31), "BLE distance timestamps did not advance")
+            gaps.append(gap)
         previous = timestamp
         samples.append(999 if left == 65535 else left)
         if pending is not None:
@@ -313,6 +318,10 @@ async def check_measurements(packets):
             pending = None
             samples.clear()
     print(f"BLE distance and heart rate OK, last left/right {left}/{right}, left minima {verified}")
+    # Sensor timestamps reflect firmware sampling, not host notification arrival.
+    missed = sum(max(0, (gap + 50) // 100 - 1) for gap in gaps)
+    print(f"BLE {len(gaps) + 1} samples, mean {sum(gaps) / len(gaps):.1f} ms, "
+          f"longest gap {max(gaps)} ms, estimated missing samples {missed}")
 
 
 def prompt_button(timeout):
@@ -349,18 +358,37 @@ def check_ble_advertisement(adv):
     check(required <= set(adv.service_uuids), f"Missing services {required - set(adv.service_uuids)}")
 
 
-def check_ble(mac, version, button=False):
+async def ble_sessions(probe, reconnects, button):
+    baseline = None
+    for index in range(reconnects + 1):
+        if index:
+            delay = 65 if index == reconnects else 1
+            print(f"BLE reconnect {index}/{reconnects}, scanning again in {delay}s", flush=True)
+            await asyncio.sleep(delay)
+        metadata, event = await probe(button and index == reconnects)
+        if index == 0:
+            baseline = metadata
+        else:
+            for key in ("TrackId", "OffsetLeft", "OffsetRight"):
+                check(metadata[key] == baseline[key], f"BLE {key} changed on reconnect {index}")
+            print(f"BLE reconnect {index}/{reconnects} OK", flush=True)
+    return baseline, event
+
+
+def check_ble(mac, version, button=False, reconnects=0, before_button=None):
     try:
         from bleak import BleakClient, BleakScanner
         from bleak.exc import BleakError
     except ImportError:
+        check(not reconnects, "BLE reconnect tests require Bleak")
         report("WARN", "BLE skipped, install python3-bleak or pip install bleak")
         return None, None
     check(mac, "Could not identify the device, supply --ble ADDRESS")
     stage = "scanning for advertisements"
 
-    async def probe():
+    async def probe(wait_for_press):
         nonlocal stage
+        stage = "scanning for advertisements"
         devices = await BleakScanner.discover(timeout=10, return_adv=True)
         for device, adv in devices.values():
             if device.address.upper() == mac.upper():
@@ -397,6 +425,7 @@ def check_ble(mac, version, button=False):
             check(str(UUID(track)) == track.lower(), "Malformed BLE track ID")
             print(f"BLE device info OK, battery {battery}%, offsets {offsets}, track UUID OK")
 
+            start = int.from_bytes(await read(obs(1), "clock", 4), "little")
             packets = asyncio.Queue()
             for uuid, kind in ((obs(3), "button"), (obs(2), "distance"), (standard(0x2a37), "heart")):
                 stage = f"subscribing to {kind} notifications"
@@ -411,22 +440,23 @@ def check_ble(mac, version, button=False):
                     packets.put_nowait((kind, bytes(data)))
 
                 await asyncio.wait_for(client.start_notify(uuid, enqueue), timeout=15)
-            start = int.from_bytes(await read(obs(1), "clock", 4), "little")
             stage = "waiting for distance and Heart Rate notifications"
             print("BLE subscriptions active, waiting for measurements", flush=True)
-            await asyncio.wait_for(check_measurements(packets), timeout=15)
+            await asyncio.wait_for(check_measurements(packets, start), timeout=15)
             end = int.from_bytes(await read(obs(1), "clock", 4), "little")
             check(0 < (end - start) % (1 << 32) < 30000, "BLE clock did not advance normally")
             metadata = {"TrackId": track, "OffsetLeft": str(offsets[0]), "OffsetRight": str(offsets[1])}
-            event = await wait_for_button(packets) if button else None
+            if wait_for_press and before_button:
+                await asyncio.to_thread(before_button)
+            event = await wait_for_button(packets) if wait_for_press else None
             stage = "disconnecting"
             return metadata, event
 
     try:
-        return asyncio.run(probe())
+        return asyncio.run(ble_sessions(probe, reconnects, button))
     except asyncio.TimeoutError as error:
         raise ValueError(f"Timed out while {stage}") from error
-    except BleakError as error:
+    except (BleakError, EOFError) as error:
         raise ValueError(f"Error while {stage}: {error}") from error
 
 
@@ -745,12 +775,23 @@ def tracks(get):
 
 def recording_line(port):
     line = port.readline()
-    for message in (b"BTLE connected!", b"BTLE disconnected!"):
-        if message in line:
-            print("USB log:", message.decode())
+    message = re.search(rb"\bBTLE (?:connected(?:!|, free heap \d+ bytes)|disconnected(?:!|: -?\d+))", line)
+    if message:
+        print("USB log:", message[0].decode())
     check(not re.search(rb"openbikesensor.org - OBS/|Guru Meditation|tryWiFiConnect|Native HTTPS", line),
           "Reboot, crash or server startup during recording")
     return line
+
+
+def monitor_ble(port, stop):
+    # Long reconnect runs can fill the USB buffer before the CSV check starts.
+    written = 0
+    while not stop.is_set():
+        line = recording_line(port)
+        match = re.search(rb"Writing (\d+) bytes to concrete file done", line)
+        if match:
+            written += int(match[1])
+    return written
 
 
 def wait_for_usb_button(port, csv_enabled, timeout=60):
@@ -855,6 +896,8 @@ def parse_args(argv):
     ble.add_argument("--ble", nargs="?", const="auto", metavar="ADDRESS",
                      help="scan for OBS services (default on), optionally specifying the BLE address")
     ble.add_argument("--no-ble", dest="ble", action="store_const", const=False, help="skip BLE scan")
+    parser.add_argument("--ble-reconnects", type=int, default=0, metavar="N",
+                        help="run N additional BLE sessions, waiting 65 s before the last scan")
     # argparse otherwise consumes the positional port in '--ble /dev/ttyUSB0'.
     argv = list(argv)
     for i, arg in enumerate(argv[:-1]):
@@ -877,6 +920,10 @@ def parse_args(argv):
         args.csv = not args.serial_only
     if args.ble is None and not args.serial_only:
         args.ble = "auto"
+    if args.ble_reconnects < 0:
+        parser.error("--ble-reconnects must be non-negative")
+    if args.ble_reconnects and not args.ble:
+        parser.error("--ble-reconnects requires BLE (supply --ble ADDRESS with --serial-only)")
     return args
 
 
@@ -903,6 +950,7 @@ def main():
                         with test(failures, "Bluetooth settings"):
                             if bluetooth_disabled(get):
                                 ble_target = None
+                                check(not args.ble_reconnects, "BLE reconnects requested but Bluetooth is disabled on the OBS")
                                 report("INFO", "BLE skipped, Bluetooth is disabled on the OBS")
                 else:
                     check(not args.https_routes, "--https-routes requires a PIN")
@@ -928,15 +976,33 @@ def main():
             with test(failures, "GPS tap"):
                 check_tap(args.gps_port)
         usb_button = args.button and not ble_target
+        written, awaiting_write = 0, False
         if ble_target and ready:
             with test(failures, "BLE"):
                 address = ble_target
                 if address == "auto":
                     # ESP32 assigns the public BT address two above station Wi-Fi.
                     address = (int(mac.replace(":", ""), 16) + 2).to_bytes(6, "big").hex(":") if mac else None
-                ble_metadata, event = check_ble(address, version, args.button)
+                if args.ble_reconnects:
+                    stop = Event()
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        monitor = pool.submit(monitor_ble, port, stop)
+                        # Leave button markers and subsequent writes for wait_for_recording.
+                        def stop_monitor():
+                            stop.set()
+                            return monitor.result()
+
+                        try:
+                            ble_metadata, event = check_ble(address, version, args.button,
+                                                            args.ble_reconnects, stop_monitor)
+                            if not args.button:
+                                # BlueZ can finish disconnecting before the ESP logs it over USB.
+                                time.sleep(1)
+                        finally:
+                            written = stop_monitor()
+                else:
+                    ble_metadata, event = check_ble(address, version, args.button)
                 usb_button = args.button and ble_metadata is None  # Bleak unavailable
-        written, awaiting_write = 0, False
         if ready and usb_button:
             with test(failures, "USB button"):
                 written, awaiting_write = wait_for_usb_button(port, before is not None)
