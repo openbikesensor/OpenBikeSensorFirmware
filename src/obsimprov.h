@@ -32,6 +32,7 @@
 #include <Stream.h>
 #include <string>
 #include <functional>
+#include <initializer_list>
 #include <vector>
 
 /**
@@ -55,14 +56,20 @@ class ObsImprov {
      * @param initWifi callback method if new wifi data was received via improv.
      *                 must return true if a connection could be established.
      * @param getDeviceUrl if the device wifi is up the url needed to reach
-     *                     the device should be returned, a empty string otherwise.
+     *                     the device should be returned, an empty string otherwise.
+     * @param hostname read with an empty argument, otherwise apply and persist
+     *                 the requested name. Return the effective name or empty on failure.
      */
     ObsImprov(const std::function<bool(const std::string &ssid, const std::string &password)> &initWifi,
               const std::function<std::string()> &getDeviceUrl,
+              const std::function<std::string(const std::string &)> &hostname,
               Stream* serial) :
                 mSerial(serial),
                 mInitWifi(initWifi),
-                mDeviceUrl(getDeviceUrl) { };
+                mDeviceUrl(getDeviceUrl),
+                mHostname(hostname) { };
+
+    static bool validHostname(const std::string &name);
 
     /**
      * Check for new chars on serial.
@@ -108,6 +115,8 @@ class ObsImprov {
       GET_CURRENT_STATE = 0x02,
       GET_DEVICE_INFO = 0x03,
       GET_WIFI_NETWORKS = 0x04,
+      HOSTNAME = 0x05,
+      DEVICE_NAME = 0x06,
       GET_NETWORK_STATE = 0x07
     };
     enum class Error : uint8_t {
@@ -115,6 +124,7 @@ class ObsImprov {
       INVALID_RPC = 0x01,
       UNKNOWN_RPC = 0x02,
       UNABLE_TO_CONNECT = 0x03,
+      BAD_HOSTNAME = 0x05,
       UNKNOWN = 0xFF
     };
     enum class Offset : uint8_t {
@@ -135,6 +145,7 @@ class ObsImprov {
     static const uint8_t HEADER_LENGTH;
     const std::function<bool(const std::string & ssid, const std::string & password)> mInitWifi;
     const std::function<std::string()> mDeviceUrl;
+    const std::function<std::string(const std::string &)> mHostname;
     bool mImprovActive = false;
     bool mStarting = false;
     std::vector<uint8_t> mPending;
@@ -142,8 +153,7 @@ class ObsImprov {
     void sendNetworkResult(Command cmd, const std::string &url) const;
     void sendCurrentState(State state) const;
     void sendErrorState(Error error) const;
-    void handleRpcGetDeviceInfo() const;
-    void appendStringAndLength(std::vector<uint8_t> &response, std::string data) const;
+    void sendResult(Command command, std::initializer_list<std::string> fields) const;
     void sendPayload(Stream *stream, std::vector<uint8_t> payload) const;
     bool isCompleteImprovMessage(std::vector<uint8_t> buffer) const;
     bool isValidImprovMessage(std::vector<uint8_t> buffer) const;

@@ -135,6 +135,7 @@ def boot(port, failures, normal=False, recording=False, usb=False):
         check(info_time < 5, "Improv device information took at least 5 seconds")
         check(info[:3] == ["OpenBikeSensor", version, hardware] and info == improv.device_info(port),
               "Early Improv device information differs from boot or running firmware")
+        improv.check_names(port, info[3])
         improv.poll(port, f"https://{ip}/")
     return hardware, ip, "".join(fingerprint), version
 
@@ -789,7 +790,10 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
                 web = json.loads(get("/api/v1/selftest"))
                 check(sample.keys() == web.keys() and sample["panel"] == web["panel"]
                       and sample["variant"] == web["variant"], "Serial and HTTPS self-test disagree")
-                print("Improv, serial self-test and HTTPS agree")
+                details = json.loads(get(DEVICE + "?details=1"))
+                check(improv.hostname(port) == details["connection"]["Hostname"],
+                      "Improv and HTTPS hostnames disagree")
+                print("Improv names, serial self-test and HTTPS agree")
             yield (pool, headers) if raw_session else get
             return
 
@@ -972,6 +976,22 @@ def check_recording(get, before, ble_metadata, button=False):
     print(f"CSV download OK, {len(rows)} rows spanning {elapsed / 1000:.1f} s")
 
 
+def hostname_test(port, failures, args, certificate):
+    original = improv.hostname(port)
+    device_id = improv.device_info(port)[3]
+    temporary = "obs-test-" + os.urandom(3).hex()
+    try:
+        improv.hostname(port, temporary)
+        check(improv.check_names(port, device_id) == temporary, "Live hostname mismatch")
+        with server(port, failures, args.expect, certificate, args.interface, usb=True):
+            check(improv.check_names(port, device_id) == temporary, "Hostname not persisted")
+    finally:
+        improv.hostname(port, original)
+    with server(port, failures, args.expect, certificate, args.interface, usb=True):
+        check(improv.check_names(port, device_id) == original, "Hostname not restored")
+    print("Improv hostname persisted and restored, device ID unchanged")
+
+
 def guest_test(port, failures, args, certificate, original):
     credentials = args.improv_guest.expanduser().read_bytes().splitlines()
     check(len(credentials) == 2, "Guest file needs SSID and password on separate lines")
@@ -1017,6 +1037,8 @@ def guest_test(port, failures, args, certificate, original):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="OBS USB serial port")
+    parser.add_argument("--improv-hostname", action="store_true",
+                        help="temporarily rename the Wi-Fi host, reboot and restore the original hostname")
     parser.add_argument("--improv-guest", type=Path, metavar="FILE",
                         help="test a new guest network (two-line credentials file), reboot and remove it")
     parser.add_argument("--improv-failures", action="store_true",
@@ -1049,6 +1071,8 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.serial_only and args.improv_hostname:
+        parser.error("--improv-hostname requires server mode")
     if args.serial_only and args.improv_guest:
         parser.error("--improv-guest requires HTTPS")
     if args.serial_only and args.improv_failures:
@@ -1109,6 +1133,9 @@ def main():
                     check(not args.expect_cert, "--expect-cert requires a PIN for diagnostics")
                     check(not args.csv, "CSV test requires a PIN")
                     print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
+            if args.improv_hostname:
+                with test(failures, "Improv hostname"):
+                    hostname_test(port, failures, args, certificate)
             if args.improv_guest:
                 with test(failures, "Improv guest Wi-Fi"):
                     check(original, "Guest test requires initial authenticated settings")

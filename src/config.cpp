@@ -35,6 +35,7 @@ const String ObsConfig::PROPERTY_OBS_NAME = String("obsName");
 const String ObsConfig::PROPERTY_NAME = String("name");
 const String ObsConfig::PROPERTY_BLUETOOTH = String("bluetooth");
 const String ObsConfig::PROPERTY_OFFSET = String("offset");
+const String ObsConfig::PROPERTY_WIFI_HOSTNAME = String("wifiHostname");
 const String ObsConfig::PROPERTY_WIFI_SSID = String("wifiSsid");
 const String ObsConfig::PROPERTY_WIFI_PASSWORD = String("wifiPassword");
 const String ObsConfig::PROPERTY_WIFI_NETWORKS = String("wifiNetworks");
@@ -542,7 +543,19 @@ bool ObsConfig::saveVerifiedWifi(const String &ssid, const String &password) {
   if (candidate.jsonData.overflowed()) return false;
   const bool updated = index == count ? candidate.addWifiConfig(network)
                                       : candidate.setWifiConfig(index, network);
-  if (!updated || !candidate.saveConfig()) return false;
+  return updated && commitCandidate(candidate);
+}
+
+bool ObsConfig::saveWifiHostname(const String &name) {
+  const char *saved = getProperty<const char *>(PROPERTY_WIFI_HOSTNAME);
+  if (saved && name == saved) return true;
+  ObsConfig candidate(*this);
+  if (!candidate.setProperty(selectedProfile, PROPERTY_WIFI_HOSTNAME, name)) return false;
+  return commitCandidate(candidate);
+}
+
+bool ObsConfig::commitCandidate(ObsConfig &candidate) {
+  if (!candidate.saveConfig()) return false;
   swap(jsonData, candidate.jsonData);
   loadedFromBackup = candidate.loadedFromBackup;
   return true;

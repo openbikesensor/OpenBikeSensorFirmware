@@ -914,14 +914,12 @@ bool CreateWifiSoftAP() {
   IPAddress apIP = obsApAddress;
   IPAddress netMsk(255, 255, 255, 0);
 
-  WiFi.softAPsetHostname("obs");
+  WiFi.softAPsetHostname(WiFi.getHostname());
   softAccOK = softAccOK && WiFi.softAPConfig(apIP, apIP, netMsk);
-  WiFi.softAPsetHostname("obs");
+  WiFi.softAPsetHostname(WiFi.getHostname());
   if (softAccOK) {
     dnsServer = new DNSServer();
-    // with "*" we get a lot of requests from all sort of apps,
-    // use obs.local here
-    dnsServer->start(53, "obs.local", apIP);
+    dnsServer->start(53, String(WiFi.getHostname()) + ".local", apIP);
     log_i("AP successful IP: %s", apIP.toString().c_str());
   } else {
     log_e("Soft AP Error. Name: %s Pass: %s", apName.c_str(), APPassword.c_str());
@@ -937,7 +935,7 @@ static void wifiConnectedActions() {
   log_i("Connected to %s, IP: %s",
         WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   updateDisplay(obsDisplay);
-  if (MDNS.begin("obs")) {
+  if (MDNS.begin(WiFi.getHostname())) {
     log_i("MDNS responder started");
   } else {
     log_e("Error setting up MDNS responder!");
@@ -1004,16 +1002,39 @@ static bool initWifi(const std::string &ssid, const std::string &password) {
     return true;
   }
 
-  if (CreateWifiSoftAP()) MDNS.begin("obs");
+  if (CreateWifiSoftAP()) MDNS.begin(WiFi.getHostname());
   WiFi.setAutoReconnect(reconnect);
   obsDisplay->showTextOnGrid(0, 4, connected ? "Save failed." : "Connect failed.");
   return false;
 }
 
+static bool applyWifiHostname(const char *name) {
+  // WiFi.setHostname supplies the default for future interfaces. Update
+  // the live interface too, without disconnecting an active HTTPS client.
+  if (!WiFi.setHostname(name)) return false;
+  const auto mode = WiFi.getMode();
+  if ((mode & WIFI_MODE_STA) && !WiFi.STA.setHostname(name)) return false;
+  if ((mode & WIFI_MODE_AP) && !WiFi.softAPsetHostname(name)) return false;
+  if (dnsServer && !dnsServer->start(53, String(name) + ".local", WiFi.softAPIP())) return false;
+  return mdns_hostname_set(name) == ESP_OK;
+}
+
+static std::string improvHostname(const std::string &name) {
+  const std::string previous = WiFi.getHostname();
+  if (name.empty() || name == previous) return previous;
+  const String value(name.c_str());
+  if (value.length() != name.size()) return {};
+  if (!applyWifiHostname(name.c_str()) || !theObsConfig->saveWifiHostname(value)) {
+    if (!applyWifiHostname(previous.c_str())) log_e("Could not restore WiFi hostname");
+    return {};
+  }
+  return name;
+}
+
 static void createImprovServer() {
   obsImprov = new ObsImprov(initWifi, [] {
     return nativeHttpsReady ? improvCallbackGetDeviceUrl() : std::string();
-  }, &Serial);
+  }, improvHostname, &Serial);
   obsImprov->setDeviceInfo("OpenBikeSensor", OBSVersion,
                            obsVariantName(),
                            OBS_ID.c_str());
@@ -1053,6 +1074,10 @@ void startServer(ObsConfig *obsConfig) {
   // The main purpose seems to be to slightly speed up wifi 
   // config which is not so relevant for us.
   WiFi.persistent(false);
+  const char *hostname = theObsConfig->getProperty<const char *>(ObsConfig::PROPERTY_WIFI_HOSTNAME);
+  if (!WiFi.setHostname(hostname && ObsImprov::validHostname(hostname) ? hostname : "obs")) {
+    log_e("Failed to set hostname");
+  }
 
   // Keep UART logging and binary replies on the same task. The ESP32
   // logger bypasses the Serial lock and can otherwise split a frame.
@@ -1080,10 +1105,9 @@ void startServer(ObsConfig *obsConfig) {
 
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
-    WiFi.setHostname("obs");
     CreateWifiSoftAP();
     touchConfigServerHttp(); // side effect do not allow track upload via button
-    MDNS.begin("obs");
+    MDNS.begin(WiFi.getHostname());
   } else {
     wifiConnectedActions();
   }
@@ -1110,9 +1134,6 @@ static void setWifiMultiAps() {
 }
 
 static void tryWiFiConnect() {
-  if (!WiFiClass::setHostname("obs")) {
-    log_e("Failed to set hostname to 'obs'.");
-  }
   if (theObsConfig->getNumberOfWifiConfigs() == 0) {
     log_w("No wifi SID set - will not try to connect.");
     return;

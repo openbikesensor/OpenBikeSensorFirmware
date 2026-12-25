@@ -40,6 +40,29 @@ class ImprovTests(unittest.TestCase):
         self.assertEqual(improv.expect(port, 1, 3), [])
         self.assertEqual(improv.expect(port, 2, 3), [])
 
+    def test_hostname_wire_format(self):
+        port = Mock()
+        port.read.side_effect = io.BytesIO(improv.frame(4, b"\x05\x07\x06obs-42")).read
+        self.assertEqual(improv.hostname(port, "obs-42"), "obs-42")
+        port.write.assert_called_once_with(improv.frame(3, b"\x05\x06obs-42"))
+
+    def test_device_id_mismatch(self):
+        port = Mock()
+        port.read.side_effect = io.BytesIO(improv.frame(4, b"\x06\x04\x03abc")).read
+        with self.assertRaisesRegex(ValueError, "device name"):
+            improv.check_names(port, "other")
+
+    def test_hostname_cleanup_after_reboot_failure(self):
+        port = Mock()
+        with patch.object(obs_smoke, "improv") as usb, patch.object(obs_smoke, "server") as server:
+            usb.hostname.return_value = "obs"
+            usb.device_info.return_value = ["OpenBikeSensor", "v1", "OBS Classic", "device"]
+            usb.check_names.side_effect = lambda *_: usb.hostname.call_args.args[1]
+            server.return_value.__enter__.side_effect = ValueError("unavailable")
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                obs_smoke.hostname_test(port, [], Mock(), Mock())
+            usb.hostname.assert_called_with(port, "obs")
+
     def test_guest_requires_server(self):
         with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
             parse_args(["usb", "--serial-only", "--improv-guest", "guest.txt"])

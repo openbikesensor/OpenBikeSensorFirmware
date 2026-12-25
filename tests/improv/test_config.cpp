@@ -52,4 +52,21 @@ int main() {
   assert(config.saveVerifiedWifi("B", "retry"));
   assert(config.loadConfig());
   assert(config.getWifiConfig(1).password == "retry");
+
+  // A missing JsonVariant serialized as String would also spell "null".
+  assert(config.saveWifiHostname("null"));
+  assert(config.loadConfig());
+  assert(config.getProperty<const char *>(ObsConfig::PROPERTY_WIFI_HOSTNAME));
+  const auto writes = SPIFFS.writes;
+  assert(config.saveWifiHostname("obs-42"));
+  assert(config.saveWifiHostname("obs-42"));
+  assert(SPIFFS.writes == writes + 1);
+  assert(config.loadConfig());
+  assert(config.getProperty<String>(ObsConfig::PROPERTY_WIFI_HOSTNAME) == "obs-42");
+  SPIFFS.full = true;
+  assert(!config.saveWifiHostname("failed"));
+  assert(config.getProperty<String>(ObsConfig::PROPERTY_WIFI_HOSTNAME) == "obs-42");
+  assert(config.loadConfig());
+  assert(config.getProperty<String>(ObsConfig::PROPERTY_WIFI_HOSTNAME) == "obs-42");
+  assert(config.getWifiConfig(1).password == "retry");
 }

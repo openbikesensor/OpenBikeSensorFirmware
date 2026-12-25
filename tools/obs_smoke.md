@@ -683,3 +683,25 @@ entries still match. The test requires a route to the OBS after reboot. If
 guest isolation prevents cleanup, disable the guest AP, restart on the
 original network and remove the test entry in Wi-Fi settings. The previous
 configuration backup can still contain the guest credentials.
+
+### Improv names
+
+The default smoke test checks that command `0x06` returns the stable OBS ID
+from device information. The ID is read-only. Writing it returns INVALID_RPC
+(`0x01`). The bike name and BLE advertising name are separate from this ID.
+
+Command `0x05` reads the Wi-Fi hostname with an empty payload. To change it,
+send the single hostname label as raw RPC data, without a second length byte.
+The default is `obs`. Use 1–31 ASCII letters, digits or hyphens, with no
+leading or trailing hyphen. The ESP32 framework reserves one byte of its
+32-byte hostname buffer for NUL. Invalid names return BAD_HOSTNAME (`0x05`).
+The device updates mDNS and the hotspot DNS name. A DHCP server may display
+the old name until lease renewal. The IP-based Improv URL and existing TLS
+certificate stay unchanged.
+
+The optional test below writes a temporary hostname, checks persistence on
+reboot and restores the original name. Keep USB connected until it finishes.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-hostname
+```

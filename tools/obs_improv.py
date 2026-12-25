@@ -71,6 +71,25 @@ def device_info(port):
     return info
 
 
+def hostname(port, value=""):
+    # The hostname is raw RPC data, without the per-field length used by Wi-Fi settings.
+    data = value.encode("ascii")
+    port.write(frame(3, bytes([5, len(data)]) + data))
+    fields = expect(port, 4, 5)
+    if len(fields) != 1 or not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,29}[a-zA-Z0-9])?", fields[0]):
+        raise ValueError("Invalid Improv hostname")
+    if value and fields[0] != value:
+        raise ValueError("Hostname change not acknowledged")
+    return fields[0]
+
+
+def check_names(port, device_id):
+    request(port, 6)
+    if expect(port, 4, 6) != [device_id]:
+        raise ValueError("Improv device name differs from device information")
+    return hostname(port)
+
+
 def poll(port, url, count=10):
     for _ in range(count):
         request(port, 2)
