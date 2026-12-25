@@ -54,23 +54,24 @@ class ObsImprov {
      *
      * @param initWifi callback method if new wifi data was received via improv.
      *                 must return true if a connection could be established.
-     * @param getWifiStatus should return the status of the wifi connection.
      * @param getDeviceUrl if the device wifi is up the url needed to reach
      *                     the device should be returned, a empty string otherwise.
      */
     ObsImprov(const std::function<bool(const std::string &ssid, const std::string &password)> &initWifi,
-              const std::function<State()> &getWifiStatus,
               const std::function<std::string()> &getDeviceUrl,
               Stream* serial) :
                 mSerial(serial),
                 mInitWifi(initWifi),
-                mWifiStatus(getWifiStatus),
                 mDeviceUrl(getDeviceUrl) { };
 
     /**
      * Check for new chars on serial.
      */
     void handle();
+    // Boot may run WiFiMulti. Only answer read-only requests until it finishes.
+    void setStarting(bool starting) { mStarting = starting; }
+    bool receiving() const { return mHeaderPos != 0; }
+    void processPending();
 
     /**
      * Consume given char as if it had been read from serial.
@@ -106,10 +107,11 @@ class ObsImprov {
       WIFI_SETTINGS = 0x01,
       GET_CURRENT_STATE = 0x02,
       GET_DEVICE_INFO = 0x03,
-      GET_WIFI_NETWORKS = 0x04
+      GET_WIFI_NETWORKS = 0x04,
+      GET_NETWORK_STATE = 0x07
     };
     enum class Error : uint8_t {
-      NOBE = 0x00,
+      NONE = 0x00,
       INVALID_RPC = 0x01,
       UNKNOWN_RPC = 0x02,
       UNABLE_TO_CONNECT = 0x03,
@@ -132,10 +134,12 @@ class ObsImprov {
     static const char *HEADER;
     static const uint8_t HEADER_LENGTH;
     const std::function<bool(const std::string & ssid, const std::string & password)> mInitWifi;
-    const std::function<State()> mWifiStatus;
     const std::function<std::string()> mDeviceUrl;
     bool mImprovActive = false;
-    void sendWifiSuccess(Command cmd = Command::WIFI_SETTINGS) const;
+    bool mStarting = false;
+    std::vector<uint8_t> mPending;
+    std::string deviceUrl() const { return mStarting ? std::string() : mDeviceUrl(); }
+    void sendNetworkResult(Command cmd, const std::string &url) const;
     void sendCurrentState(State state) const;
     void sendErrorState(Error error) const;
     void handleRpcGetDeviceInfo() const;

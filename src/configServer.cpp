@@ -116,6 +116,7 @@ static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
 static ObsImprov *obsImprov = nullptr;
 static WiFiMulti wifiMulti;
+static bool alpPending;
 
 // TODO
 //  - Fix CSS Style for mobile && desktop
@@ -935,22 +936,16 @@ static void wifiConnectedActions() {
   ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
   log_i("Connected to %s, IP: %s",
         WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-  if (dnsServer) { // was used to announce AP ip
-    dnsServer->start(53, "obs.local", WiFi.localIP());
-  }
   updateDisplay(obsDisplay);
   if (MDNS.begin("obs")) {
     log_i("MDNS responder started");
   } else {
     log_e("Error setting up MDNS responder!");
   }
-  if (WiFi.status() == WL_CONNECTED) {
-    TimeUtils::setClockByNtpAndWait(WiFi.gatewayIP().toString().c_str());
-  }
-  if (ObsSD::mount() && WiFi.status() == WL_CONNECTED
-       && (!gps.moduleIsAlive() || gps.is_neo6())) {
-    AlpData::update(obsDisplay);
-  }
+  // SNTP can take minutes. Neither Improv nor a stored TLS identity needs
+  // to wait for it. ALP downloads do need a valid clock for TLS.
+  TimeUtils::setClockByNtp(WiFi.gatewayIP().toString().c_str());
+  alpPending = true;
 
   String ssid = WiFi.SSID();
   int configs = theObsConfig->getNumberOfWifiConfigs();
@@ -963,60 +958,64 @@ static void wifiConnectedActions() {
   }
 }
 
-/* callback function called if wifi data is received via improv */
-bool initWifi(const std::string & ssid, const std::string & password) {
-  log_i("Received WiFi credentials for SSID '%s'", ssid.c_str());
-  theObsConfig->setProperty(0, ObsConfig::PROPERTY_WIFI_SSID, ssid);
-  theObsConfig->setProperty(0, ObsConfig::PROPERTY_WIFI_PASSWORD, password);
+static std::string improvCallbackGetDeviceUrl() {
+  if (WiFi.status() != WL_CONNECTED) return {};
+  const IPAddress ip = WiFi.localIP();
+  if (!uint32_t(ip) || uint32_t(ip) == UINT32_MAX) return {};
+  return std::string("https://") + ip.toString().c_str() + "/";
+}
+
+static bool initWifi(const std::string &ssid, const std::string &password) {
+  const String name(ssid.c_str()), key(password.c_str());
+  if (name.length() != ssid.size() || key.length() != password.size() ||
+      !api::validWifiCredentials(name, key)) return false;
+
   obsDisplay->clear();
   obsDisplay->showTextOnGrid(0, 1, "SSID:");
-  obsDisplay->showTextOnGrid(1, 1, ssid.c_str());
+  obsDisplay->showTextOnGrid(1, 1, name);
   obsDisplay->showTextOnGrid(0, 2, "Connecting (IMPROV)...");
-
   httpOptIn = wifiNetworkIsTrusted = false;
-  WiFi.disconnect();
-  tryWiFiConnect();
-  bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected) {
-    theObsConfig->saveConfig();
+  // mDNS retains netif pointers across WiFi events. Stop its task before
+  // switching modes destroys the old interface, then bind to the new one.
+  MDNS.end();
+  if (dnsServer) {
+    dnsServer->stop();
+    delete dnsServer;
+    dnsServer = nullptr;
+  }
+
+  // Force a fresh association even when only the password changed.
+  const bool reconnect = WiFi.getAutoReconnect();
+  WiFi.setAutoReconnect(false);
+  bool connected = false;
+  if (WiFi.mode(WIFI_MODE_NULL) && WiFi.STA.begin() && WiFi.STA.connect(name.c_str(), key.c_str())) {
+    const auto start = millis();
+    while (millis() - start < 10000) {
+      if (!improvCallbackGetDeviceUrl().empty() && WiFi.SSID() == name) {
+        connected = true;
+        break;
+      }
+      delay(50);
+    }
+  }
+  if (connected && nativeHttpsReady && theObsConfig->saveVerifiedWifi(name, key)) {
+    WiFi.setAutoReconnect(reconnect);
     wifiConnectedActions();
-  } else {
-    CreateWifiSoftAP();
-    obsDisplay->showTextOnGrid(0, 4, "Connect failed.");
+    return true;
   }
-  return connected;
-}
 
-/* Callback for improv - status of device */
-static ObsImprov::State improvCallbackGetWifiStatus() {
-  ObsImprov::State result;
-  if (WiFi.status() == WL_CONNECTED) {
-    result = ObsImprov::State::PROVISIONED;
-  } else  { // not sure for STATE_PROVISIONING
-    result = ObsImprov::State::READY;
-  }
-  return result;
-}
-
-static std::string improvCallbackGetDeviceUrl() {
-  std::string url = "";
-  if (WiFi.status() == WL_CONNECTED) {
-    theObsConfig->saveConfig();
-    url += "https://";
-    url += WiFi.localIP().toString().c_str();
-    url += "/";
-  }
-  log_d("Device URL: '%s'", url.c_str());
-  return url;
+  if (CreateWifiSoftAP()) MDNS.begin("obs");
+  WiFi.setAutoReconnect(reconnect);
+  obsDisplay->showTextOnGrid(0, 4, connected ? "Save failed." : "Connect failed.");
+  return false;
 }
 
 static void createImprovServer() {
-  obsImprov = new ObsImprov(initWifi,
-                            improvCallbackGetWifiStatus,
-                            improvCallbackGetDeviceUrl,
-                            &Serial);
+  obsImprov = new ObsImprov(initWifi, [] {
+    return nativeHttpsReady ? improvCallbackGetDeviceUrl() : std::string();
+  }, &Serial);
   obsImprov->setDeviceInfo("OpenBikeSensor", OBSVersion,
-                           ESP.getChipModel(),
+                           obsVariantName(),
                            OBS_ID.c_str());
 }
 
@@ -1055,13 +1054,29 @@ void startServer(ObsConfig *obsConfig) {
   // config which is not so relevant for us.
   WiFi.persistent(false);
 
+  // Keep UART logging and binary replies on the same task. The ESP32
+  // logger bypasses the Serial lock and can otherwise split a frame.
+  createImprovServer();
+  obsImprov->setStarting(true);
+  obsImprov->handle();
+  if (obsImprov->isActive() || obsImprov->receiving()) {
+    // Let the browser follow the initial state with its device query
+    // before WiFiMulti starts its blocking scan.
+    const auto start = millis();
+    while (millis() - start < 500) {
+      delay(5);
+      obsImprov->handle();
+    }
+  }
   tryWiFiConnect();
+  obsImprov->handle();
 
   // WiFiMulti can block for several navigation bursts. Open UART2 only
   // afterwards, before the connected actions check the receiver for ALP.
   obsDisplay->showTextOnGrid(0, 3, "Start GPS...");
   gps.begin();
   gps.setStatisticsIntervalInSeconds(2);
+  obsImprov->handle();
 
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
@@ -1077,8 +1092,9 @@ void startServer(ObsConfig *obsConfig) {
   ESP_ERROR_CHECK_WITHOUT_ABORT(
     esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, HTTPS_SERVER_EVENT_ERROR, logHttpsError, nullptr));
 #endif
+  obsImprov->handle();
   createNativeHttpsServer();
-  createImprovServer();
+  obsImprov->setStarting(false);
 }
 
 static void setWifiMultiAps() {
@@ -2468,14 +2484,47 @@ static void handleHttpAction(Request *req, Response *res) {
   sendRedirect(res, "/");
 }
 
+// Match the OBS command only outside binary Improv frames. Never interpret
+// bytes from an SSID or password as a diagnostic command.
+static void handleConfigSerial() {
+  static constexpr char command[] = "OBS SELFTEST";
+  static size_t matched = 0;
+  obsImprov->processPending();
+  while (Serial.available()) {
+    const char c = Serial.read();
+    if (!obsImprov->receiving() && (matched || c == command[0])) {
+      if (matched == sizeof(command) - 1 && c == '\r') continue;
+      if (matched == sizeof(command) - 1 && c == '\n') {
+        matched = 0;
+        JsonDocument data;
+        api::selfTestValues(data);
+        String line;
+        serializeJson(data, line);
+        if (!data.overflowed() && line.length() == measureJson(data)) {
+          Serial.printf("OBS SELFTEST %s\n", line.c_str());
+        }
+        continue;
+      }
+      if (matched < sizeof(command) - 1 && c == command[matched]) {
+        ++matched;
+        continue;
+      }
+      matched = 0;
+    }
+    obsImprov->handle(c);
+  }
+}
+
 PowerAction configServerHandle() {
   if (pendingPower != PowerAction::None) return pendingPower;
   if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
   if (dnsServer) {
     dnsServer->processNextRequest();
   }
-  if (obsImprov) {
-    obsImprov->handle();
+  if (obsImprov) handleConfigSerial();
+  if (alpPending && WiFi.status() == WL_CONNECTED && TimeUtils::systemTimeIsSet()) {
+    alpPending = false;
+    if ((!gps.moduleIsAlive() || gps.is_neo6()) && ObsSD::mount()) AlpData::update(obsDisplay);
   }
   return PowerAction::None;
 }

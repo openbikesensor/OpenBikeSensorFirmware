@@ -54,12 +54,14 @@ const String ObsConfig::PROPERTY_PA_RADIUS = String("radius");
 const String ObsConfig::PROPERTY_HTTP_PIN = String("httpPin");
 
 // Filenames 8.3 here!
+static constexpr char CONFIG_PENDING_FILENAME[] = "/cfg.tmp";
 const String OLD_CONFIG_FILENAME = "/config.txt";
 const String ObsConfig::CONFIG_OLD_FILENAME = "/cfg.old";
 const String ObsConfig::CONFIG_FILENAME = "/cfg.obs";
 
 bool ObsConfig::loadConfig() {
   bool loaded = false;
+  loadedFromBackup = false;
 
   jsonData.clear();
   if (SPIFFS.exists(CONFIG_FILENAME)) {
@@ -68,6 +70,7 @@ bool ObsConfig::loadConfig() {
   // problem with the current config, use the last config
   if (!loaded && SPIFFS.exists(CONFIG_OLD_FILENAME)) {
     loaded = loadConfig(CONFIG_OLD_FILENAME);
+    loadedFromBackup = loaded;
   }
   // still no luck, do we have a previous version file?
   if (!loaded && SPIFFS.exists(OLD_CONFIG_FILENAME)) {
@@ -86,33 +89,40 @@ bool ObsConfig::loadConfig() {
   return loaded;
 }
 
-bool ObsConfig::saveConfig() const {
+bool ObsConfig::saveConfig() {
   if (jsonData.overflowed()) return false;
   log_d("Saving config to SPIFFS %s space %luk used space %luk",
         CONFIG_FILENAME.c_str(), SPIFFS.totalBytes() / 1024, SPIFFS.usedBytes() / 1024);
-  SPIFFS.remove(CONFIG_OLD_FILENAME);
-  SPIFFS.rename(CONFIG_FILENAME, CONFIG_OLD_FILENAME);
-  bool result;
-  File file = SPIFFS.open(CONFIG_FILENAME, FILE_WRITE);
-  auto size = serializeJson(jsonData, file);
+  // Finish the write before rotating either of the bootable files.
+  File file = SPIFFS.open(CONFIG_PENDING_FILENAME, FILE_WRITE);
+  if (!file) return false;
+  const auto size = serializeJson(jsonData, file);
   file.close();
-  if (!size || size != measureJson(jsonData)) {
-    log_e("Incomplete configuration write");
-    SPIFFS.remove(CONFIG_FILENAME);
-    SPIFFS.rename(CONFIG_OLD_FILENAME, CONFIG_FILENAME);
-    result = false;
-  } else {
-    result = true;
+  File check = SPIFFS.open(CONFIG_PENDING_FILENAME);
+  const bool complete = size && size == measureJson(jsonData) && check && check.size() == size;
+  check.close();
+  if (!complete) {
+    SPIFFS.remove(CONFIG_PENDING_FILENAME);
+    return false;
   }
-  printConfig();
-  log_d("Configuration saved %ld bytes - used %luk.",
-        size, SPIFFS.usedBytes() / 1024);
-  // delete old config format file if result == true
-  // TODO: Activate once released
-  //  if (result) {
-  //   SPIFFS.remove(OLD_CONFIG_FILENAME);
-  //  }
-  return result;
+  if (SPIFFS.exists(CONFIG_FILENAME)) {
+    // Never rotate a corrupt primary over the backup we recovered from.
+    const bool ready = loadedFromBackup
+      ? SPIFFS.remove(CONFIG_FILENAME)
+      : (!SPIFFS.exists(CONFIG_OLD_FILENAME) || SPIFFS.remove(CONFIG_OLD_FILENAME))
+        && SPIFFS.rename(CONFIG_FILENAME, CONFIG_OLD_FILENAME);
+    if (!ready) {
+      SPIFFS.remove(CONFIG_PENDING_FILENAME);
+      return false;
+    }
+  }
+  // loadConfig also accepts cfg.old if the final rename fails.
+  if (!SPIFFS.rename(CONFIG_PENDING_FILENAME, CONFIG_FILENAME)) {
+    SPIFFS.remove(CONFIG_PENDING_FILENAME);
+    return false;
+  }
+  loadedFromBackup = false;
+  return true;
 }
 
 String ObsConfig::asJsonString() const {
@@ -457,11 +467,13 @@ void ObsConfig::releaseJson() {
 }
 
 bool ObsConfig::removeConfig() {
+  SPIFFS.remove(CONFIG_PENDING_FILENAME);
   SPIFFS.remove(OLD_CONFIG_FILENAME);
   SPIFFS.remove(CONFIG_OLD_FILENAME);
   SPIFFS.remove(CONFIG_FILENAME);
 
-  return !SPIFFS.exists(OLD_CONFIG_FILENAME)
+  return !SPIFFS.exists(CONFIG_PENDING_FILENAME)
+    && !SPIFFS.exists(OLD_CONFIG_FILENAME)
     && !SPIFFS.exists(CONFIG_OLD_FILENAME)
     && !SPIFFS.exists(CONFIG_FILENAME);
 }
@@ -512,20 +524,52 @@ bool ObsConfig::removeWifiConfig(int wifiId) {
   return true;
 }
 
-bool ObsConfig::addWifiConfig(const WifiConfig &wifiConfig) {
-  auto data = getProfile(selectedProfile)[PROPERTY_WIFI_NETWORKS].add<JsonObject>();
-  data[PROPERTY_WIFI_SSID] = wifiConfig.ssid;
-  data[PROPERTY_WIFI_PASSWORD] = wifiConfig.password;
-  data[PROPERTY_WIFI_PRIVATE] = wifiConfig.trusted;
+bool ObsConfig::saveVerifiedWifi(const String &ssid, const String &password) {
+  const int count = getNumberOfWifiConfigs();
+  int index = 0;
+  WifiConfig network{ssid, password, false};
+  for (; index < count; ++index) {
+    const auto existing = getWifiConfig(index);
+    if (existing.ssid == ssid) {
+      if (existing.password == password) return true;
+      network.trusted = existing.trusted;
+      break;
+    }
+  }
+
+  // Commit in memory only after the new profile is durable.
+  ObsConfig candidate(*this);
+  if (candidate.jsonData.overflowed()) return false;
+  const bool updated = index == count ? candidate.addWifiConfig(network)
+                                      : candidate.setWifiConfig(index, network);
+  if (!updated || !candidate.saveConfig()) return false;
+  swap(jsonData, candidate.jsonData);
+  loadedFromBackup = candidate.loadedFromBackup;
   return true;
+}
+
+bool ObsConfig::addWifiConfig(const WifiConfig &wifiConfig) {
+  auto profile = getProfile(selectedProfile);
+  int index = profile[PROPERTY_WIFI_NETWORKS].size();
+  // Materialize the legacy fallback before the first append hides it.
+  if (!index && getNumberOfWifiConfigs() == 1) {
+    if (!setWifiConfig(0, getWifiConfig(0))) return false;
+    ++index;
+  }
+  return setWifiConfig(index, wifiConfig);
 }
 
 bool ObsConfig::setWifiConfig(int wifiId, const WifiConfig &wifiConfig) {
   auto profile = getProfile(selectedProfile);
-  auto &&networks = profile[PROPERTY_WIFI_NETWORKS];
-  auto &&data = networks[wifiId];
+  auto data = profile[PROPERTY_WIFI_NETWORKS][wifiId];
+  if (data.isNull()) data.to<JsonObject>();
+  if (!data.is<JsonObject>()) return false;
   data[PROPERTY_WIFI_SSID] = wifiConfig.ssid;
   data[PROPERTY_WIFI_PASSWORD] = wifiConfig.password;
   data[PROPERTY_WIFI_PRIVATE] = wifiConfig.trusted;
-  return true;
+  if (wifiId == 0) {
+    profile[PROPERTY_WIFI_SSID] = "";
+    profile[PROPERTY_WIFI_PASSWORD] = "";
+  }
+  return !jsonData.overflowed();
 }

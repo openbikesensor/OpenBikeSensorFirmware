@@ -636,3 +636,50 @@ sustained reception, battery calibration, sensor distances, full CSV format
 compliance, long button presses, display, browser
 JavaScript, Wi-Fi provisioning, uploads or Flash App installation and OTA.
 Keep those checks manual. The USB reset also misses cold power-on behavior.
+
+## Improv Serial and self-test
+
+The first server boot sends GET_CURRENT_STATE 120 ms after reset and then
+GET_DEVICE_INFO. The test checks the five-second device information target,
+prints startup timings and verifies the firmware, hardware variant and OBS ID.
+Once HTTPS is ready it checks ten pairs of state and network queries, the
+unknown-command error, and the USB self-test. When authenticated it compares
+the variant and self-test schema with the web API. Live measurements can
+change between samples. The normal ride boot does not send an Improv request.
+
+For a USB-only JSON snapshot, run the following command. This resets the board
+into configuration mode and works on the OBS hotspot without joining it.
+
+```sh
+python3 tools/obs_improv.py /dev/ttyUSB0
+```
+
+With a serial terminal already connected in configuration mode at 115200 baud,
+send `OBS SELFTEST` followed by LF or CRLF after server startup. The reply is
+one line starting with `OBS SELFTEST ` followed by the JSON object from
+`GET /api/v1/selftest`. This OBS-specific command is available to anyone with
+physical USB access. It returns sensor, display, button, GPS status, SD and
+battery data without coordinates, credentials, the PIN or an SD write test.
+It does not implement a private Improv command.
+
+### Optional Wi-Fi changes
+
+Both options interrupt Wi-Fi. Run on a bench unit with a working saved
+network and authenticated HTTPS access. Disable CSV and BLE to test just the
+configuration server and normal startup.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-failures
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-guest ~/gast.txt
+```
+
+The failure test rejects an oversized SSID, tries an unavailable network twice
+without a reset, checks hotspot status and verifies recovery after reboot.
+For the guest test use a private file (mode 0600) with a new SSID on line one
+and its password on line two. The test tries a wrong password, retries with the
+correct one and checks the new URL over USB. After reboot it verifies that the
+new network is untrusted and removes it through HTTPS only if all previous
+entries still match. The test requires a route to the OBS after reboot. If
+guest isolation prevents cleanup, disable the guest AP, restart on the
+original network and remove the test entry in Wi-Fi settings. The previous
+configuration backup can still contain the guest credentials.

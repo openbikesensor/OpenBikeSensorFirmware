@@ -84,6 +84,12 @@ jobs:
           tests/https/test_http_assets.cpp src/utils/httpAssets.cpp -o "$RUNNER_TEMP/http-assets"
         "$RUNNER_TEMP/http-assets"
 
+    - name: Test Improv Serial without a device
+      run: |
+        c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined \
+          -Itests/improv -Isrc tests/improv/test_improv.cpp src/obsimprov.cpp -o "$RUNNER_TEMP/improv"
+        "$RUNNER_TEMP/improv"
+
     - name: Test GPS record formatting without a device
       run: |
         c++ -std=c++17 -O2 -Wall -Wextra -Wformat=2 -Werror -pedantic \
@@ -105,6 +111,14 @@ jobs:
 
     - name: Install ESP32 build tools
       run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
+
+    - name: Test WiFi configuration and recovery without a device
+      run: |
+        pio pkg install -e obs --no-save --library 'bblanchon/ArduinoJson@^7.4.3'
+        c++ -std=c++17 -fsanitize=undefined -fno-sanitize-recover=undefined \
+          -Itests/improv -I.pio/libdeps/obs/ArduinoJson/src -Isrc \
+          tests/improv/test_config.cpp src/config.cpp -o "$RUNNER_TEMP/wifi-config"
+        "$RUNNER_TEMP/wifi-config"
 
     - name: Build and verify the ESP32 revision 1 images
       run: |

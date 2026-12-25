@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
 from datetime import datetime
 import os
+from pathlib import Path
 import re
 import socket
 import struct
@@ -25,6 +26,8 @@ import zlib
 
 import serial
 import urllib3
+
+import obs_improv as improv
 
 
 def report(level, message):
@@ -48,20 +51,38 @@ def test(failures, name):
         report("FAIL", failures[-1])
 
 
-def boot(port, failures, normal=False, recording=False):
+def boot(port, failures, normal=False, recording=False, usb=False):
     # ESP32 auto-reset circuit: release GPIO0, pulse EN.
     port.dtr = False
     port.rts = True
     time.sleep(0.12)
     port.reset_input_buffer()
     port.rts = False
-    deadline = time.monotonic() + 60
+    started = time.monotonic()
+    deadline = started + 60
+    state_time = info_time = info = request_time = None
+    if usb:
+        time.sleep(0.12)
+        request_time = time.monotonic() - started
+        improv.request(port, 2)
     version = hardware = ip = None
     gps = False
     fingerprint = []
     normal_since = None
     while time.monotonic() < deadline:
-        line = port.readline().decode(errors="replace")
+        event = improv.read_event(port) if usb else port.readline()
+        if not isinstance(event, bytes):
+            kind, code, fields = event
+            if (kind, code) == (1, 2):
+                state_time = time.monotonic() - started
+                improv.request(port, 3)
+            elif (kind, code) == (4, 3):
+                info_time = time.monotonic() - started
+                info = fields
+            else:
+                check((kind, code) == (2, 0), f"Unexpected early Improv response {kind}/{code}")
+            continue
+        line = event.decode(errors="replace")
         check(not re.search(r"Guru Meditation|Brownout detector|panic'ed|abort\(\)|watchdog got triggered", line),
               "Crash or brownout on serial")
         if "Failed to set hostname" in line or "esp_wifi_set_ps(WIFI_PS_NONE)" in line:
@@ -79,7 +100,7 @@ def boot(port, failures, normal=False, recording=False):
         if "openbikesensor.org - OBS/" in line:
             check(not version, "Unexpected reboot")
             version = line.split(" - OBS/")[1].split()[0]
-            if not normal:
+            if not normal and not usb:
                 port.write(b"I")  # setup() checks for the Improv prefix
             print("Firmware", version)
         elif "Hardware: OBS " in line:
@@ -107,6 +128,14 @@ def boot(port, failures, normal=False, recording=False):
         report("FAIL", failures[-1])
     if not normal:
         check(ip and len(fingerprint) == 4, "Missing Wi-Fi address or TLS fingerprint")
+    if usb:
+        check(state_time and info_time, "Missing early Improv state or device information")
+        print(f"From reset: request {request_time:.3f} s, state {state_time:.3f} s, device {info_time:.3f} s, "
+              f"HTTPS ready {time.monotonic() - started:.3f} s")
+        check(info_time < 5, "Improv device information took at least 5 seconds")
+        check(info[:3] == ["OpenBikeSensor", version, hardware] and info == improv.device_info(port),
+              "Early Improv device information differs from boot or running firmware")
+        improv.poll(port, f"https://{ip}/")
     return hardware, ip, "".join(fingerprint), version
 
 
@@ -267,19 +296,10 @@ def diagnostics(get, failures, certificate):
 
 
 def serial_mac(port):
-    # Complete the "I" sent by boot() as an Improv GET_DEVICE_INFO request.
-    request = b"IMPROV\x01\x03\x02\x03\x00"
-    port.write(request[1:] + bytes([sum(request) % 256]) + b"\n")
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        frame = port.readline().partition(b"IMPROV\x01\x04")
-        if not frame[1]:
-            continue
-        reply = frame[1] + frame[2]
-        # OBS_ID is the eFuse MAC in reverse byte order, without zero padding.
-        match = re.search(rb"OpenBikeSensor-([0-9A-F]{12})", reply)
-        if match and len(reply) >= 11 and sum(reply[:-2]) % 256 == reply[-2]:
-            return bytes.fromhex(match[1].decode())[::-1].hex(":")
+    # OBS_ID is the eFuse MAC in reverse byte order, without zero padding.
+    identifier = improv.device_info(port)[3].split("-")[-1]
+    if len(identifier) == 12:
+        return bytes.fromhex(identifier)[::-1].hex(":")
 
 
 def bluetooth_disabled(get):
@@ -700,14 +720,16 @@ def check_recovery(pool, headers, client, failures):
 
 
 @contextmanager
-def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False):
+def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False, usb=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
     if interface:
         options.append((socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0"))
     for attempt in range(3):
-        hardware, ip, fingerprint, _ = boot(port, failures)
+        hardware, ip, fingerprint, version = boot(port, failures, usb=usb)
         check(not expected or hardware == expected, f"Expected {expected}, found {hardware}")
         certificate.observe_boot(fingerprint)
+        if usb:
+            sample = improv.self_test(port, hardware)
         with urllib3.HTTPSConnectionPool(ip, assert_fingerprint=fingerprint,
                                          cert_reqs="CERT_NONE", retries=False, timeout=30,
                                          socket_options=options) as pool:
@@ -760,6 +782,14 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
                       f"Server ignored Connection: close on {path}")
                 return response.data
 
+            if usb:
+                status = json.loads(get("/api/v1/status"))
+                check(status["variant"] == hardware and status["firmware"] == version and status["online"],
+                      "Improv and HTTPS status disagree")
+                web = json.loads(get("/api/v1/selftest"))
+                check(sample.keys() == web.keys() and sample["panel"] == web["panel"]
+                      and sample["variant"] == web["variant"], "Serial and HTTPS self-test disagree")
+                print("Improv, serial self-test and HTTPS agree")
             yield (pool, headers) if raw_session else get
             return
 
@@ -942,9 +972,55 @@ def check_recording(get, before, ble_metadata, button=False):
     print(f"CSV download OK, {len(rows)} rows spanning {elapsed / 1000:.1f} s")
 
 
+def guest_test(port, failures, args, certificate, original):
+    credentials = args.improv_guest.expanduser().read_bytes().splitlines()
+    check(len(credentials) == 2, "Guest file needs SSID and password on separate lines")
+    ssid, password = credentials
+    check(0 < len(ssid) <= 32 and 8 <= len(password) <= 64 and b"\0" not in ssid + password,
+          "Expected a protected guest network with valid credentials")
+    name = ssid.decode("utf8")
+    check(original and all(w["ssid"] != name for w in original), "Use a new guest SSID")
+    improv.check_guest_visible(port, name)
+    # Keep USB open, even when the guest network isolates clients from HTTPS.
+    try:
+        improv.failed_setup(port, ssid, os.urandom(12).hex().encode())
+        improv.request(port, 1, ssid, password)
+        improv.expect(port, 1, 3)
+        improv.expect(port, 1, 4, 25)
+        urls = improv.expect(port, 4, 1)
+        check(len(urls) == 1 and re.fullmatch(r"https://[0-9.]+/", urls[0]), "No guest URL")
+        improv.poll(port, urls[0])
+        print("Wrong guest password rejected, retry and network status OK")
+    finally:
+        # Never delete a pre-existing entry or one whose identity changed.
+        with server(port, failures, args.expect, certificate, args.interface, raw_session=True) as session:
+            check(session, "PIN required to clean up guest Wi-Fi")
+            pool, headers = session
+
+            def networks():
+                response = pool.request("GET", "/api/v1/settings", headers=headers)
+                check(response.status == 200, "Cannot verify saved networks")
+                return json.loads(response.data)["wifi"]
+
+            saved = networks()
+            if saved != original:
+                check(saved == original + [{"ssid": name, "trusted": False}],
+                      "Unexpected saved Wi-Fi list, refusing automatic deletion")
+                response = pool.request("POST", "/api/v1/settings/wifi",
+                                        body=urlencode({"index": len(original), "remove": "on"}),
+                                        headers={**headers, "Content-Type": "application/x-www-form-urlencoded"})
+                check(response.status == 200 and networks() == original, "Guest cleanup failed")
+                print("Verified guest after reboot and removed it")
+    check(saved != original, "Guest was not persisted")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="OBS USB serial port")
+    parser.add_argument("--improv-guest", type=Path, metavar="FILE",
+                        help="test a new guest network (two-line credentials file), reboot and remove it")
+    parser.add_argument("--improv-failures", action="store_true",
+                        help="disconnect Wi-Fi and test repeated setup failures and hotspot fallback")
     parser.add_argument("--gps-port", help="optional receive-only GPS TX tap")
     parser.add_argument("--serial-only", action="store_true", help="normal boot without Wi-Fi tests")
     parser.add_argument("--button", action="store_true",
@@ -973,6 +1049,10 @@ def parse_args(argv):
         if arg == "--ble" and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", argv[i+1]):
             argv[i] = "--ble=auto"
     args = parser.parse_args(argv)
+    if args.serial_only and args.improv_guest:
+        parser.error("--improv-guest requires HTTPS")
+    if args.serial_only and args.improv_failures:
+        parser.error("--improv-failures requires server mode")
     if args.serial_only and args.https_routes:
         parser.error("--https-routes requires HTTPS")
     if args.serial_only and args.https_reuse:
@@ -999,14 +1079,16 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     failures = []
-    mac = before = ble_metadata = event = None
+    mac = before = ble_metadata = event = original = None
     ble_target = args.ble
     certificate = CertificateCheck(args.expect_cert)
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         if not args.serial_only:
             with test(failures, "server"), server(port, failures, args.expect, certificate, args.interface,
-                                                  reuse=args.https_reuse, routes=args.https_routes) as get:
+                                                  reuse=args.https_reuse, routes=args.https_routes, usb=True) as get:
                 if get:
+                    if args.improv_guest:
+                        original = json.loads(get("/api/v1/settings"))["wifi"]
                     time.sleep(3)  # Drain the GPS startup backlog before sampling.
                     with test(failures, "HTTPS diagnostics"):
                         mac = diagnostics(get, failures, certificate)
@@ -1027,6 +1109,19 @@ def main():
                     check(not args.expect_cert, "--expect-cert requires a PIN for diagnostics")
                     check(not args.csv, "CSV test requires a PIN")
                     print("SKIP authenticated diagnostics (no serial PIN, OBS_PIN unset)")
+            if args.improv_guest:
+                with test(failures, "Improv guest Wi-Fi"):
+                    check(original, "Guest test requires initial authenticated settings")
+                    guest_test(port, failures, args, certificate, original)
+            if args.improv_failures:
+                with test(failures, "Improv Wi-Fi errors"):
+                    improv.request(port, 7)
+                    state = improv.expect(port, 4, 7)
+                    check(len(state) == 2 and state[0] == "3", "Wi-Fi required for failure test")
+                    improv.negative_tests(port, state[1])
+                with test(failures, "Wi-Fi recovery"), server(port, failures, args.expect, certificate,
+                                                             args.interface, usb=True):
+                    print("Saved Wi-Fi recovered after reset")
             if ble_target == "auto" and not mac:
                 mac = serial_mac(port)
                 if mac:

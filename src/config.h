@@ -95,7 +95,7 @@ class ObsConfig {
     ~ObsConfig() = default;
     bool loadConfig();
     bool loadConfig(File &file);
-    bool saveConfig() const;
+    bool saveConfig();
     void printConfig() const;
     bool removeConfig();
 
@@ -121,6 +121,7 @@ class ObsConfig {
     int getNumberOfPrivacyAreas(int profile) const;
     WifiConfig getWifiConfig(int wifiId) const;
     int getNumberOfWifiConfigs() const;
+    bool saveVerifiedWifi(const String &ssid, const String &password);
     bool removeWifiConfig(int wifiId);
     bool addWifiConfig(WifiConfig const &wifiConfig);
     bool setWifiConfig(int wifiId, WifiConfig const &wifiConfig);
@@ -180,6 +181,7 @@ class ObsConfig {
 
     JsonDocument jsonData;
     int selectedProfile = 0;
+    bool loadedFromBackup = false;
 };
 
 #endif
