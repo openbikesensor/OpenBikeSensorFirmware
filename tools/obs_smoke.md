@@ -122,6 +122,9 @@ SD card and the same Python and gzip toolchain as the build. It boots directly
 into server mode, verifies the certificate fingerprint and PIN, then leaves the
 server running. No recording, portal transfer or firmware write is performed.
 The optional scan briefly uses the Wi-Fi radio without changing saved networks.
+The self-test reports the mounted SD clock (20, 10 or 4 MHz). Add `--sd-write`
+to create, verify and remove a temporary 10 KiB file. Only creation, writing
+and closing are timed. Without this option, self-test polling stays read-only.
 
 ```sh
 python3 tools/obs_ui_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --rounds 20 --scan

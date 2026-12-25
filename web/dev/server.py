@@ -168,10 +168,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(networks=[dict(ssid="Demo", rssi=-46), dict(ssid="Workshop", rssi=-68)]))
         display = dict(variant="OBS Classic", panel="SSD1306 · I²C", displayAck=True,
                        i2cError=0, i2cClock=400, i2cTimeout=50)
+        if key == "selftest/sd":
+            if self.command != "POST":
+                return self.send({"error": "method"}, 405)
+            if scenario == "no-sd":
+                return self.send({"error": "sdTestFailed"}, 503)
+            return self.send(dict(bytes=10240, writeUs=125000))
         if key == "selftest":
             return self.send({**display, "Left raw": 81, "Right raw": 101, "buttonChanged": 10, "buttonDown": False,
                               "messages": int(time.monotonic()), "fix": scenario != "no-fix",
-                              "sd": scenario != "no-sd", "voltage": 4.1})
+                              "sd": scenario != "no-sd", "sdMHz": 0 if scenario == "no-sd" else 20, "voltage": 4.1})
         if key == "sensors":
             return self.send({"Left (cm)": 82, "Right (cm)": 101, "Left raw": 81, "Right raw": 101})
         if key == "device":

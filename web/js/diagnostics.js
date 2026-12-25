@@ -196,10 +196,31 @@ function selfTest(signal) {
     screen = card();
   const checks = ["checkLeft", "checkRight", "checkDisplay"].map((key) => check(key));
   const tests = card(title("handsOn"), hint("checkGuide"), ...checks);
+  const sdInfo = stack();
+  const result = el("div", { role: "status" });
+  const run = button("sdWriteTest", async () => {
+    notice();
+    result.replaceChildren(hint("loading"));
+    try {
+      const { bytes, writeUs } = await api("selftest/sd", {});
+      result.replaceChildren(
+        hint("sdVerified"),
+        facts({
+          sdWriteTime: Math.round(writeUs / 1000),
+          sdWriteSpeed: Math.round((bytes * 1e6) / 1024 / writeUs),
+        }),
+      );
+    } catch (e) {
+      result.replaceChildren();
+      throw e;
+    }
+  });
+  run.disabled = true;
+  const storage = card(title("sd"), sdInfo, hint("sdWriteNote"), row(run), result);
   const retry = button("retry", () => navigate(true));
   view.append(
     hint("checkIntro"),
-    el("div", { className: "grid" }, values, screen, tests),
+    el("div", { className: "grid" }, values, screen, tests, storage),
     row(retry),
   );
   let initial,
@@ -216,6 +237,11 @@ function selfTest(signal) {
       hint(warning ? "checkWiring" : "checkScreen"),
     );
     screen.lastChild.className = warning ? "danger" : "";
+    run.disabled = !data.sd;
+    sdInfo.replaceChildren(
+      facts({ sdTest: data.sd, sdClock: data.sdMHz ? data.sdMHz + " MHz" : null }),
+      data.sdMHz && data.sdMHz < 20 ? hint("sdFallback") : "",
+    );
     const readings = sensorFacts(data);
     const received = data.messages > initial.messages;
     values.replaceChildren(
@@ -225,7 +251,6 @@ function selfTest(signal) {
         buttonTest: t(released ? "buttonSeen" : "tapButton"),
         gpsTest: t(received ? "receiving" : "waitingData"),
         Fix: data.fix,
-        sdTest: data.sd,
         "Battery (V)": data.voltage,
       }),
       hint("sensorHelp"),

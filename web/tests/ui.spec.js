@@ -830,6 +830,44 @@ test("self-test observes button release and new GPS data without writing", async
   await page.getByLabel("Left sensor responds on the left").check();
   await expect(page.getByLabel("Left sensor responds on the left")).toBeChecked();
 });
+test("SD self-test shows fallback and writes only on request", async ({ page }) => {
+  let writes = 0;
+  await page.route("**/api/v1/selftest", (r) =>
+    r.fulfill({ json: { sd: true, sdMHz: 10, messages: 1 } }),
+  );
+  await page.route("**/api/v1/selftest/sd", (r) => {
+    expect(r.request().method()).toBe("POST");
+    return ++writes === 1
+      ? r.fulfill({ json: { bytes: 10240, writeUs: 125000 } })
+      : r.fulfill({ status: 503, json: { error: "sdTestFailed" } });
+  });
+  await page.goto("./#selftest");
+  await expect(page.getByText("10 MHz")).toBeVisible();
+  await expect(page.getByText(/lower clock speed/)).toBeVisible();
+  expect(writes).toBe(0);
+  const run = page.getByRole("button", { name: "Test write speed" });
+  await run.click();
+  const result = page.locator("#view [role=status]");
+  await expect(result).toContainText("Readback verified");
+  await expect(result).toContainText("125");
+  await expect(result).toContainText("80");
+  await page.waitForResponse("**/api/v1/selftest");
+  await expect(result).toContainText("Readback verified");
+  expect(writes).toBe(1);
+  await run.click();
+  await expect(page.locator("#notice")).toContainText("SD test failed");
+  await expect(result).toBeEmpty();
+  await expect(run).toBeEnabled();
+});
+
+test("SD self-test is disabled without a readable card", async ({ page }) => {
+  await page.route("**/api/v1/selftest", (r) => r.fulfill({ json: { sd: false, sdMHz: 0 } }));
+  await page.goto("./#selftest");
+  await expect(page.getByText("SD root readable")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Test write speed" })).toBeDisabled();
+  await expect(page.getByText(/lower clock speed/)).toHaveCount(0);
+});
+
 test("narrow German navigation and reset checkboxes stay aligned", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 670 });
   await page.addInitScript(() => localStorage.setItem("obs.language", "de"));

@@ -83,7 +83,17 @@ void selfTest(Request *, Response *res) {
   d["messages"] = gps.getValidMessageCount();
   d["fix"] = gps.getCurrentGpsRecord().hasValidFix();
   d["sd"] = ensureSdIsAvailable().isEmpty();
+  d["sdMHz"] = ObsSD::clockMHz();
   if (voltageMeter) d["voltage"] = voltageMeter->read();
+  reply(res, d);
+}
+
+void testSd(Request *, Response *res) {
+  const uint32_t elapsed = ObsSD::testWriteMicros();
+  if (!elapsed) return fail(res, "sdTestFailed", 503);
+  JsonDocument d;
+  d["bytes"] = ObsSD::testBytes;
+  d["writeUs"] = elapsed;
   reply(res, d);
 }
 
@@ -133,6 +143,7 @@ void technicalDetails(Request *req, Response *res) {
   system["SPIFFS used (B)"] = SPIFFS.usedBytes();
   system["Card (MiB)"] = SD.cardSize() >> 20;
   system["SD"] = sdCardTypeName();
+  system["SD SPI (MHz)"] = ObsSD::clockMHz();
   system["Arduino"] = ESP_ARDUINO_VERSION_MAJOR + String(".") +
                       ESP_ARDUINO_VERSION_MINOR + String(".") + ESP_ARDUINO_VERSION_PATCH;
   system["clock"] = TimeUtils::systemTimeIsSet() ? TimeUtils::dateTimeToString() : String("Clock not set");

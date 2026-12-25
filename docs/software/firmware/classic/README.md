@@ -136,9 +136,15 @@ Open **More → Self-test** after assembly or if a reading looks wrong.
 
 1. Move a flat object towards each sensor separately. The reading on the corresponding side should decrease.
 2. Briefly press and release the button. Look for **Release detected**.
-3. Check that the SD root is readable. This test does not write a file. GPS messages can arrive before a position fix.
+3. Check that the SD root is readable and that GPS messages arrive. GPS messages can arrive before a position fix.
 4. Scroll to **Display**. The Classic checks whether the OLED responded at startup. Inspect the text yourself and review the I²C error code. If necessary, switch off before checking wiring and power.
 5. Tick the manual checks as you complete them. For support, open **More → Device details**. Review **Diagnostic report** before using **Copy device details** or downloading it. Avoid sharing raw backups or GPS logs.
+
+### SD card speed
+
+The self-test shows the SPI clock. The Classic tries 20 MHz first, then 10 MHz and 4 MHz if mounting fails. If a lower speed appears, check the wiring and card contacts.
+
+Live checks are read-only. Tap **Test write speed** to create, verify and delete a 10 KiB file. The timing includes creating and closing the file and excludes verification and deletion. The result measures one short write, so it can vary between runs.
 
 ### GPS and GPS serial
 

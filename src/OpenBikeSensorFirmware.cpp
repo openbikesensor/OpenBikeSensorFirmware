@@ -24,6 +24,7 @@
 #include <utils/obsutils.h>
 #include <utils/button.h>
 #include <utils/timeutils.h>
+#include <utils/sdCard.h>
 #include "OpenBikeSensorFirmware.h"
 #include "variant.h"
 #include "bluetooth/PassMeasurement.h"
@@ -390,7 +391,7 @@ void setup() {
   //##############################################################
   int8_t sdCount = 0;
   obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "SD...");
-  while (!SD.begin()) {
+  while (!ObsSD::mount()) {
     sdCount++;
     obsDisplay->showTextOnGrid(2,
                                obsDisplay->currentLine(), "SD... error " + String(sdCount));
@@ -400,7 +401,7 @@ void setup() {
     delay(200);
   }
 
-  if (SD.begin()) {
+  if (ObsSD::mount()) {
     obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "SD... OK");
   }
   delay(333); // Added for user experience
@@ -455,9 +456,8 @@ void setup() {
   const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
 
 
-  if (SD.begin()) {
+  if (ObsSD::mount()) {
     writer = new CSVFileWriter;
-    writer->setFileName();
     writer->writeHeader(trackUniqueIdentifier);
     obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "CSV file... OK");
   } else {
@@ -484,6 +484,7 @@ void setup() {
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
   waitForGpsFix(pro21);
+  if (writer) writer->setFileName();
 
   // now we have a fix only rate updates, could be set to 0?
   gps.setStatisticsIntervalInSeconds(0);
@@ -796,7 +797,7 @@ bool loadConfig(ObsConfig &cfg) {
 
   SPI.begin(18, 19, 23, 5);
   SPI.setDataMode(SPI_MODE0);
-  if (SD.begin() && SD.exists("/obs.json")) {
+  if (ObsSD::mount() && SD.exists("/obs.json")) {
     obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Init from SD.");
     log_i("Configuration init from SD.");
     delay(1000);
@@ -812,7 +813,7 @@ bool loadConfig(ObsConfig &cfg) {
     delay(5000);
     isNew = true;
   } else {
-    log_d("No configuration init from SD. SD: %d File: %d", SD.begin(), (SD.begin() && SD.exists("/obs.json")));
+    log_d("No configuration init from SD.");
   }
 
   log_i("Load cfg");

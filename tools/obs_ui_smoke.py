@@ -13,7 +13,7 @@ from generate_http_assets import assets
 from obs_smoke import CertificateCheck, check, server, warn_low_heap
 
 
-def exercise(pool, headers, rounds, scan, idle_seconds=0):
+def exercise(pool, headers, rounds, scan, idle_seconds=0, sd_write=False):
     elapsed = defaultdict(list)
 
     def request(path, method="GET"):
@@ -60,6 +60,12 @@ def exercise(pool, headers, rounds, scan, idle_seconds=0):
     check(type(overflows) is int and overflows >= 0, "Invalid GPS receive buffer overflow count")
 
     test = api("selftest")
+    check(test["sd"] and test["sdMHz"] in (20, 10, 4), "Missing SD card or invalid SPI clock")
+    print(f"SD mounted at {test['sdMHz']} MHz")
+    if sd_write:
+        sample = api("selftest/sd", "POST")
+        check(sample["bytes"] == 10 * 1024 and sample["writeUs"] > 0, "Invalid SD write result")
+        print(f"SD write and readback OK, 10 KiB in {sample['writeUs'] / 1000:.1f} ms")
     spi = test["variant"] == "OBS Pro v2.1"
     check(test["panel"] == ("ST7567 · SPI" if spi else "SSD1306 · I²C"), "Wrong display type")
     fields = ("i2cClock", "i2cTimeout", "i2cError")
@@ -164,6 +170,7 @@ def main():
     parser.add_argument("--idle-seconds", type=int, default=0,
                         help="pause after the loop and compare one more four-request round")
     parser.add_argument("--scan", action="store_true", help="run one Wi-Fi scan")
+    parser.add_argument("--sd-write", action="store_true", help="write, verify and delete a 10 KiB test file")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
@@ -173,7 +180,7 @@ def main():
     with serial.Serial(args.port, 115200, timeout=0.5, exclusive=True) as port:
         with server(port, failures, args.expect, CertificateCheck(None), raw_session=True) as session:
             check(session is not None, "PIN required for UI tests")
-            exercise(*session, args.rounds, args.scan, args.idle_seconds)
+            exercise(*session, args.rounds, args.scan, args.idle_seconds, args.sd_write)
     check(not failures, ", ".join(failures))
 
 
