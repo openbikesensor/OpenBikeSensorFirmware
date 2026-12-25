@@ -35,6 +35,7 @@
 #include "SPIFFS.h"
 #include "Firmware.h"
 #include "utils/timeutils.h"
+#include "utils/sdCard.h"
 #include "obsimprov.h"
 #include "variant.h"
 #include <WiFi.h>
@@ -685,6 +686,7 @@ static const Route routes[] = {
   {"/api/v1/update/status", HTTP_GET, api::update},
   {"/api/v1/sensors", HTTP_GET, api::sensors},
   {"/api/v1/selftest", HTTP_GET, api::selfTest},
+  {"/api/v1/selftest/sd", HTTP_POST, api::testSd},
   {"/api/v1/wifi/scan", HTTP_POST, api::scan},
   {"/api/v1/device", HTTP_GET, api::diagnostics},
   {"/api/v1/settings", HTTP_GET, api::settings},
@@ -945,7 +947,7 @@ static void wifiConnectedActions() {
   if (WiFi.status() == WL_CONNECTED) {
     TimeUtils::setClockByNtpAndWait(WiFi.gatewayIP().toString().c_str());
   }
-  if (SD.begin() && WiFi.status() == WL_CONNECTED
+  if (ObsSD::mount() && WiFi.status() == WL_CONNECTED
        && (!gps.moduleIsAlive() || gps.is_neo6())) {
     AlpData::update(obsDisplay);
   }

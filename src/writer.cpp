@@ -42,6 +42,10 @@ void FileWriter::storeTrackNumber(int trackNumber) {
 }
 
 void FileWriter::setFileName() {
+  if (!mFileName.isEmpty()) return;
+  correctFilename();
+  if (mFinalFileName) return;
+
   int number = getTrackNumber();
   String base_filename = "/sensorData";
   mFileName = base_filename + String(number) + mFileExtension;
@@ -66,8 +70,8 @@ void FileWriter::correctFilename() {
     snprintf(chipSuffix, sizeof(chipSuffix), "%4x",
              unsigned(uint16_t(ESP.getEfuseMac() >> 32)));
     const String newName = String(name) + chipSuffix + mFileExtension;
-    if(!SD.exists(mFileName.c_str()) || // already written
-      SD.rename(mFileName.c_str(), newName.c_str())) {
+    // Never append a new ride to an existing track with the same timestamp.
+    if (!SD.exists(newName) && (mFileName.isEmpty() || SD.rename(mFileName, newName))) {
       mFileName = newName;
       mFinalFileName = true;
     }
@@ -106,13 +110,15 @@ bool FileWriter::flush() {
   if (mBuffer.isEmpty()) {
     return true;
   }
+  // Power-off can flush the header while still waiting for GPS.
+  if (mFileName.isEmpty()) setFileName();
   log_v("Writing to concrete file.");
   const auto start = millis();
   result = FileUtil::appendFile(SD, mFileName.c_str(), mBuffer.c_str() );
   const unsigned int fileAppendSize = mBuffer.length();
   mBuffer.clear();
   mWriteTimeMillis = millis() - start;
-  if (!mFinalFileName) {
+  if (result && !mFinalFileName) {
     correctFilename();
   }
   log_e("Writing %u bytes to concrete file done took %lums.", fileAppendSize, mWriteTimeMillis);

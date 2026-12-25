@@ -121,7 +121,7 @@ class HttpsTests(unittest.TestCase):
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample", "Receive buffer overflows": 0},
-            "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI"},
+            "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI", "sd": True, "sdMHz": 20},
             "device?details=1": {"partitions": {"running": "app"},
                                  "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 65000, "firstTlsMinimum": 38000},
                                  "hardware": {"Chip id": "ABC"}, "buildInfo": {"DEVELOP": False, "App size (B)": 100},
@@ -139,8 +139,8 @@ class HttpsTests(unittest.TestCase):
         }
 
         def request(method, path, **kwargs):
-            self.assertEqual(method, "GET")
             key = path.removeprefix("/api/v1/").split("?path=")[0]
+            self.assertEqual(method, "POST" if key == "selftest/sd" else "GET")
             return Mock(status=200, headers={"Cache-Control": "no-store"}, data=json.dumps(data[key]))
 
         pool.request.side_effect = request
@@ -167,8 +167,15 @@ class HttpsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)
         data["selftest"] = {"variant": "OBS Pro v2.2/v2.3", "panel": "SSD1306 · I²C",
-                            "i2cClock": 400, "i2cError": 0, "i2cTimeout": 50}
+                            "i2cClock": 400, "i2cError": 0, "i2cTimeout": 50, "sd": True, "sdMHz": 10}
         exercise(pool, {}, 1, False)
+        data["selftest"]["sdMHz"] = 4
+        data["selftest/sd"] = {"bytes": 10240, "writeUs": 125000}
+        exercise(pool, {}, 1, False, sd_write=True)
+        self.assertEqual(sum(call.args[0] == "POST" for call in pool.request.call_args_list), 1)
+        with patch.dict(data["selftest/sd"], {"writeUs": 0}):
+            with self.assertRaisesRegex(ValueError, "Invalid SD write result"):
+                exercise(pool, {}, 1, False, sd_write=True)
         data["tracks"]["files"][0]["size"] = 2
         with self.assertRaisesRegex(ValueError, "listings disagree"):
             exercise(pool, {}, 1, False)
