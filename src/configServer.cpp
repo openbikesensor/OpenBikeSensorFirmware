@@ -36,10 +36,9 @@
 #include "Firmware.h"
 #include "utils/timeutils.h"
 #include "utils/sdCard.h"
-#include "obsimprov.h"
+#include "configSerial.h"
 #include "variant.h"
 #include <WiFi.h>
-#include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <ff.h>
 #include <esp_arduino_version.h>
@@ -115,7 +114,7 @@ static String OBS_ID;
 static String OBS_ID_SHORT;
 static DNSServer *dnsServer = nullptr;
 static ObsImprov *obsImprov = nullptr;
-static WiFiMulti wifiMulti;
+static ConfigSerial configSerial;
 static bool alpPending;
 
 // TODO
@@ -893,7 +892,28 @@ static void handleNotFound(Request * req, Response * res) {
   res->print(footer);
 }
 
-bool CreateWifiSoftAP() {
+static void handleConfigSerial(bool ready) {
+  if (!configSerial.poll(Serial, *obsImprov, ready)) return;
+  JsonDocument data;
+  api::selfTestValues(data);
+  String line;
+  serializeJson(data, line);
+  if (!data.overflowed() && line.length() == measureJson(data)) {
+    Serial.printf("OBS SELFTEST %s\n", line.c_str());
+  }
+}
+
+// Keep the UART on the main task. The ESP32 logger bypasses Serial's lock
+// and can split frames if another task is writing to the same port.
+static void pollServerStartup() {
+  gps.handle();
+  sensorManager->pollDistancesAlternating();
+  button.handle();
+  handleConfigSerial(true);
+  delay(5);
+}
+
+static bool CreateWifiSoftAP(bool starting = false) {
   bool softAccOK;
   // disconnect(bool wifioff = true, bool eraseap = true) 
   // in the hopes of fixing an occasional issue when ap is not connectable any more after fw upgrade
@@ -909,7 +929,13 @@ bool CreateWifiSoftAP() {
 
   softAccOK  =  WiFi.softAP(apName.c_str(), APPassword.c_str(), 1, 0, 2);
 
-  delay(2000); // Without delay I've seen the IP address blank
+  // Allow the AP interface to come up. During provisioning we are already
+  // inside the parser, so never re-enter it from the error path.
+  const auto start = millis();
+  while (millis() - start < 2000) {
+    if (starting) pollServerStartup();
+    else delay(10);
+  }
   /* Soft AP network parameters */
   IPAddress apIP = obsApAddress;
   IPAddress netMsk(255, 255, 255, 0);
@@ -1079,33 +1105,33 @@ void startServer(ObsConfig *obsConfig) {
     log_e("Failed to set hostname");
   }
 
-  // Keep UART logging and binary replies on the same task. The ESP32
-  // logger bypasses the Serial lock and can otherwise split a frame.
   createImprovServer();
   obsImprov->setStarting(true);
-  obsImprov->handle();
-  if (obsImprov->isActive() || obsImprov->receiving()) {
-    // Let the browser follow the initial state with its device query
-    // before WiFiMulti starts its blocking scan.
-    const auto start = millis();
-    while (millis() - start < 500) {
-      delay(5);
-      obsImprov->handle();
-    }
-  }
-  tryWiFiConnect();
-  obsImprov->handle();
+  handleConfigSerial(false);
 
-  // WiFiMulti can block for several navigation bursts. Open UART2 only
-  // afterwards, before the connected actions check the receiver for ALP.
   obsDisplay->showTextOnGrid(0, 3, "Start GPS...");
+  gps.setStartupPoll([] {
+    if (Serial.available()) handleConfigSerial(false);
+  });
   gps.begin();
   gps.setStatisticsIntervalInSeconds(2);
-  obsImprov->handle();
+  gps.setStartupPoll(nullptr);
+
+  // A missing echo is itself a useful diagnostic. Allow a measurement
+  // cycle but do not make readiness depend on a working sensor or Wi-Fi.
+  const auto start = millis();
+  while (!sensorManager->pollDistancesAlternating() && millis() - start < 250) {
+    gps.handle();
+    handleConfigSerial(false);
+    delay(5);
+  }
+  pollServerStartup();
+  tryWiFiConnect();
+  pollServerStartup();
 
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
-    CreateWifiSoftAP();
+    CreateWifiSoftAP(true);
     touchConfigServerHttp(); // side effect do not allow track upload via button
     MDNS.begin(WiFi.getHostname());
   } else {
@@ -1116,36 +1142,49 @@ void startServer(ObsConfig *obsConfig) {
   ESP_ERROR_CHECK_WITHOUT_ABORT(
     esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, HTTPS_SERVER_EVENT_ERROR, logHttpsError, nullptr));
 #endif
-  obsImprov->handle();
+  pollServerStartup();
   createNativeHttpsServer();
   obsImprov->setStarting(false);
 }
 
-static void setWifiMultiAps() {
-  if (theObsConfig->getNumberOfWifiConfigs() == 0) {
-    log_w("No wifi SID set - will not try to connect.");
-    return;
-  }
-  for (int i = 0; i < theObsConfig->getNumberOfWifiConfigs(); i++) {
-    WifiConfig wifiConfig = theObsConfig->getWifiConfig(i);
-    log_i("Adding wifi SID %s", wifiConfig.ssid.c_str());
-    wifiMulti.addAP(wifiConfig.ssid.c_str(), wifiConfig.password.c_str());
-  }
-}
-
 static void tryWiFiConnect() {
-  if (theObsConfig->getNumberOfWifiConfigs() == 0) {
-    log_w("No wifi SID set - will not try to connect.");
-    return;
-  }
-  setWifiMultiAps();
+  const int count = theObsConfig->getNumberOfWifiConfigs();
+  if (!count) return;
+  std::vector<WifiConfig> saved;
+  for (int i = 0; i < count; ++i) saved.push_back(theObsConfig->getWifiConfig(i));
 
-  log_w("Connection to wifi.");
-  if (wifiMulti.run(10000) == WL_CONNECTED) {
-    log_i("Connected to wifi SID: %s strength %ddBm ip: %s.",
-          WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str());
-  } else {
-    log_w("Failed to connect to wifi.");
+  // WiFiMulti.run blocks through the entire scan and association. Use
+  // the same strongest-visible-network policy with cooperative waits.
+  int found = WiFi.scanNetworks(true);
+  while (found == WIFI_SCAN_RUNNING) {
+    pollServerStartup();
+    found = WiFi.scanComplete();
+  }
+  const WifiConfig *best = nullptr;
+  int32_t strongest = INT32_MIN;
+  int32_t channel = 0;
+  uint8_t bssid[6]{};
+  for (int i = 0; i < found && i < 256; ++i) {
+    const auto ssid = WiFi.SSID(i);
+    const auto rssi = WiFi.RSSI(i);
+    if (ssid.isEmpty() || rssi <= strongest) continue;
+    for (const auto &network : saved) {
+      if (network.ssid != ssid ||
+          network.password.isEmpty() != (WiFi.encryptionType(i) == WIFI_AUTH_OPEN)) continue;
+      best = &network;
+      strongest = rssi;
+      channel = WiFi.channel(i);
+      memcpy(bssid, WiFi.BSSID(i), sizeof(bssid));
+      break;
+    }
+  }
+  WiFi.scanDelete();
+  if (!best) return;
+
+  WiFi.begin(best->ssid.c_str(), best->password.c_str(), channel, bssid);
+  const auto start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+    pollServerStartup();
   }
 }
 
@@ -2505,44 +2544,13 @@ static void handleHttpAction(Request *req, Response *res) {
   sendRedirect(res, "/");
 }
 
-// Match the OBS command only outside binary Improv frames. Never interpret
-// bytes from an SSID or password as a diagnostic command.
-static void handleConfigSerial() {
-  static constexpr char command[] = "OBS SELFTEST";
-  static size_t matched = 0;
-  obsImprov->processPending();
-  while (Serial.available()) {
-    const char c = Serial.read();
-    if (!obsImprov->receiving() && (matched || c == command[0])) {
-      if (matched == sizeof(command) - 1 && c == '\r') continue;
-      if (matched == sizeof(command) - 1 && c == '\n') {
-        matched = 0;
-        JsonDocument data;
-        api::selfTestValues(data);
-        String line;
-        serializeJson(data, line);
-        if (!data.overflowed() && line.length() == measureJson(data)) {
-          Serial.printf("OBS SELFTEST %s\n", line.c_str());
-        }
-        continue;
-      }
-      if (matched < sizeof(command) - 1 && c == command[matched]) {
-        ++matched;
-        continue;
-      }
-      matched = 0;
-    }
-    obsImprov->handle(c);
-  }
-}
-
 PowerAction configServerHandle() {
   if (pendingPower != PowerAction::None) return pendingPower;
   if (showingFingerprint && millis() - fingerprintSince >= 10000) showNetworkDetails();
   if (dnsServer) {
     dnsServer->processNextRequest();
   }
-  if (obsImprov) handleConfigSerial();
+  if (obsImprov) handleConfigSerial(true);
   if (alpPending && WiFi.status() == WL_CONNECTED && TimeUtils::systemTimeIsSet()) {
     alpPending = false;
     if ((!gps.moduleIsAlive() || gps.is_neo6()) && ObsSD::mount()) AlpData::update(obsDisplay);

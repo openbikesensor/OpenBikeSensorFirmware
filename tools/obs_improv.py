@@ -104,18 +104,40 @@ def poll(port, url, count=10):
     print(f"Improv status and network x{count}, unknown RPC OK")
 
 
-def self_test(port, hardware):
+CAPABILITIES = b"OBS CAPABILITIES "
+SELFTEST = b"OBS SELFTEST "
+
+
+def capabilities(line):
+    data = json.loads(line[len(CAPABILITIES):])
+    if (not isinstance(data, dict) or set(data) != {"selftest", "ready"}
+            or type(data["selftest"]) is not int or data["selftest"] != 1
+            or type(data["ready"]) is not bool):
+        raise ValueError("Invalid USB capabilities")
+    return data["ready"]
+
+
+def parse_self_test(line, hardware):
+    data = json.loads(line[len(SELFTEST):])
+    required = {"panel", "Left (cm)", "Right (cm)", "Left raw", "Right raw", "buttonDown",
+                "buttonChanged", "messages", "fix", "sd", "sdMHz"}
+    if not isinstance(data, dict) or data.get("variant") != hardware or not required.issubset(data):
+        raise ValueError("Incomplete serial self-test")
+    return data
+
+
+def self_test(port, hardware, starting=False):
     port.write(b"OBS SELFTEST\n")
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + (60 if starting else 5)
     while time.monotonic() < deadline:
         line = read_event(port)
-        if isinstance(line, bytes) and line.startswith(b"OBS SELFTEST "):
-            data = json.loads(line[len(b"OBS SELFTEST "):])
-            required = {"panel", "Left (cm)", "Right (cm)", "Left raw", "Right raw", "buttonDown",
-                        "buttonChanged", "messages", "fix", "sd", "sdMHz"}
-            if data.get("variant") != hardware or not required.issubset(data):
-                raise ValueError("Incomplete serial self-test")
-            return data
+        if not isinstance(line, bytes):
+            continue
+        if line.startswith(SELFTEST):
+            return parse_self_test(line, hardware)
+        if starting and b"Native HTTPS ready" in line:
+            # Older builds discard text commands until the server starts.
+            return self_test(port, hardware)
     raise ValueError("No serial self-test JSON")
 
 
@@ -149,7 +171,17 @@ def negative_tests(port, url):
     poll(port, url, 1)
     for _ in range(2):
         failed_setup(port, b"OBS-unavailable-77a7042e", b"unavailable")
-    print("Invalid SSID, two failed setups and AP fallback without reboot OK")
+    hardware = device_info(port)[2]
+    port.write(b"OBS CAPABILITIES\n")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        line = read_event(port)
+        if isinstance(line, bytes) and line.startswith(CAPABILITIES) and capabilities(line):
+            break
+    else:
+        raise ValueError("USB diagnostics unavailable in AP mode")
+    self_test(port, hardware)
+    print("Invalid SSID, two failed setups, AP fallback and offline USB diagnostics OK")
 
 
 def main():
@@ -170,13 +202,7 @@ def main():
         request(port, 2)
         expect(port, 1, 2, 10)
         hardware = device_info(port)[2]
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            event = read_event(port)
-            if isinstance(event, bytes) and b"Native HTTPS ready" in event:
-                print(json.dumps(self_test(port, hardware), ensure_ascii=False))
-                return
-        raise ValueError("OBS configuration server did not start")
+        print(json.dumps(self_test(port, hardware, starting=True), ensure_ascii=False))
 
 
 if __name__ == "__main__":

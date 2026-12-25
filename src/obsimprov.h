@@ -75,9 +75,9 @@ class ObsImprov {
      * Check for new chars on serial.
      */
     void handle();
-    // Boot may run WiFiMulti. Only answer read-only requests until it finishes.
+    // Only answer read-only requests until the configuration server is running.
     void setStarting(bool starting) { mStarting = starting; }
-    bool receiving() const { return mHeaderPos != 0; }
+    bool inFrame() const { return mHeaderPos == HEADER_LENGTH; }
     void processPending();
 
     /**

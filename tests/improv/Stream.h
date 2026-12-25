@@ -2,12 +2,21 @@
 #include <stddef.h>
 #include <cstdint>
 #include <vector>
+#include <deque>
+#include <string>
 
 struct Stream {
   std::vector<std::vector<uint8_t>> frames;
-  int available() { return 0; }
-  int peek() { return -1; }
-  int read() { return -1; }
+  std::deque<uint8_t> input;
+  void feed(const std::string &text) { input.insert(input.end(), text.begin(), text.end()); }
+  void feed(const std::vector<uint8_t> &data) { input.insert(input.end(), data.begin(), data.end()); }
+  int available() { return input.size(); }
+  int peek() { return input.empty() ? -1 : input.front(); }
+  int read() {
+    int c = peek();
+    if (c >= 0) input.pop_front();
+    return c;
+  }
   void flush() {}
   void write(const uint8_t *data, size_t size) {
     frames.emplace_back(data, data + size);

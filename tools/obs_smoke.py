@@ -51,6 +51,72 @@ def test(failures, name):
         report("FAIL", failures[-1])
 
 
+class StartupProbe:
+    """Interleave text and binary requests on the same connection until HTTPS starts."""
+
+    def __init__(self, port, started):
+        self.port = port
+        self.started = started
+        self.state = self.first = self.info = self.snapshot = self.https = None
+        self.ready = []
+        self.pending = []
+        self.delays = []
+        self.request = self.elapsed()
+        improv.request(port, 2)
+        port.write(b"OBS CAPABILITIES\nOBS SELFTEST\nOBS SELFTEST\r\n")
+
+    def elapsed(self):
+        return time.monotonic() - self.started
+
+    def read(self, hardware):
+        if self.first and not self.https:
+            while not self.port.in_waiting and self.elapsed() < self.next_query:
+                time.sleep(0.005)
+            if self.elapsed() >= self.next_query:
+                self.pending.append(self.elapsed())
+                improv.request(self.port, 3)
+                self.next_query += 1
+        event = improv.read_event(self.port)
+        now = self.elapsed()
+        if isinstance(event, bytes):
+            if event.startswith(improv.CAPABILITIES):
+                self.ready.append(improv.capabilities(event))
+            elif event.startswith(improv.SELFTEST):
+                check(self.snapshot is None and self.ready == [False], "Unexpected early self-test")
+                improv.parse_self_test(event, hardware)
+                self.snapshot = now
+                self.port.write(b"OBS CAPABILITIES\n")
+            elif b"Native HTTPS ready" in event:
+                self.https = now
+                check(self.snapshot and self.ready == [False, True], "Missing USB readiness before HTTPS")
+            return event
+        kind, code, fields = event
+        if (kind, code) == (1, 2):
+            check(self.state is None, "Duplicate startup state")
+            self.state = now
+            improv.request(self.port, 3)
+        elif (kind, code) == (4, 3):
+            if self.first is None:
+                self.first, self.info = now, fields
+                self.next_query = now + 1
+            else:
+                check(self.pending and fields == self.info, "Unexpected device information during startup")
+                self.delays.append(now - self.pending.pop(0))
+        else:
+            check((kind, code) == (2, 0), f"Unexpected early Improv response {kind}/{code}")
+        return b""
+
+    def finish(self):
+        check(self.state and self.first, "Missing early Improv state or device information")
+        check(self.delays and not self.pending, "Missing device information during startup")
+        print(f"From reset: request {self.request:.3f} s, state {self.state:.3f} s, device {self.first:.3f} s, "
+              f"self-test {self.snapshot:.3f} s, HTTPS ready {self.https:.3f} s, "
+              f"{len(self.delays)} follow-ups, slowest {max(self.delays):.3f} s")
+        check(self.first < 5, "Improv device information took at least 5 seconds")
+        check(max(self.delays) < 1, "Improv follow-up took at least 1 second")
+        return self.info
+
+
 def boot(port, failures, normal=False, recording=False, usb=False):
     # ESP32 auto-reset circuit: release GPIO0, pulse EN.
     port.dtr = False
@@ -60,28 +126,15 @@ def boot(port, failures, normal=False, recording=False, usb=False):
     port.rts = False
     started = time.monotonic()
     deadline = started + 60
-    state_time = info_time = info = request_time = None
     if usb:
         time.sleep(0.12)
-        request_time = time.monotonic() - started
-        improv.request(port, 2)
+        probe = StartupProbe(port, started)
     version = hardware = ip = None
     gps = False
     fingerprint = []
     normal_since = None
     while time.monotonic() < deadline:
-        event = improv.read_event(port) if usb else port.readline()
-        if not isinstance(event, bytes):
-            kind, code, fields = event
-            if (kind, code) == (1, 2):
-                state_time = time.monotonic() - started
-                improv.request(port, 3)
-            elif (kind, code) == (4, 3):
-                info_time = time.monotonic() - started
-                info = fields
-            else:
-                check((kind, code) == (2, 0), f"Unexpected early Improv response {kind}/{code}")
-            continue
+        event = probe.read(hardware) if usb else port.readline()
         line = event.decode(errors="replace")
         check(not re.search(r"Guru Meditation|Brownout detector|panic'ed|abort\(\)|watchdog got triggered", line),
               "Crash or brownout on serial")
@@ -115,7 +168,7 @@ def boot(port, failures, normal=False, recording=False, usb=False):
             print("Wi-Fi", ip)
         elif match := re.search(r"TLS fingerprint \d/4 ([a-fA-F0-9]{16})", line):
             fingerprint.append(match[1])
-        elif not normal and "Native HTTPS ready" in line:
+        elif not normal and ((probe.https and not probe.pending) if usb else "Native HTTPS ready" in line):
             break
         if normal_since and time.monotonic() - normal_since >= 10:
             break
@@ -129,10 +182,7 @@ def boot(port, failures, normal=False, recording=False, usb=False):
     if not normal:
         check(ip and len(fingerprint) == 4, "Missing Wi-Fi address or TLS fingerprint")
     if usb:
-        check(state_time and info_time, "Missing early Improv state or device information")
-        print(f"From reset: request {request_time:.3f} s, state {state_time:.3f} s, device {info_time:.3f} s, "
-              f"HTTPS ready {time.monotonic() - started:.3f} s")
-        check(info_time < 5, "Improv device information took at least 5 seconds")
+        info = probe.finish()
         check(info[:3] == ["OpenBikeSensor", version, hardware] and info == improv.device_info(port),
               "Early Improv device information differs from boot or running firmware")
         improv.check_names(port, info[3])

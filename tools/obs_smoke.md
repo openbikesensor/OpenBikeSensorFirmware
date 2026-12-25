@@ -640,8 +640,11 @@ Keep those checks manual. The USB reset also misses cold power-on behavior.
 ## Improv Serial and self-test
 
 The first server boot sends GET_CURRENT_STATE 120 ms after reset and then
-GET_DEVICE_INFO. The test checks the five-second device information target,
-prints startup timings and verifies the firmware, hardware variant and OBS ID.
+GET_DEVICE_INFO. The first device information must arrive within five seconds.
+The test repeats GET_DEVICE_INFO every second until HTTPS starts, checks that
+all replies match and reports the slowest response (target below one second).
+It also checks that two early self-test requests produce one snapshot and
+that USB readiness changes from false to true before HTTPS starts.
 Once HTTPS is ready it checks ten pairs of state and network queries, the
 unknown-command error, and the USB self-test. When authenticated it compares
 the variant and self-test schema with the web API. Live measurements can
@@ -655,7 +658,14 @@ python3 tools/obs_improv.py /dev/ttyUSB0
 ```
 
 With a serial terminal already connected in configuration mode at 115200 baud,
-send `OBS SELFTEST` followed by LF or CRLF after server startup. The reply is
+send `OBS CAPABILITIES` followed by LF or CRLF. During startup the reply is
+`OBS CAPABILITIES {"selftest":1,"ready":false}`. The number identifies the
+self-test schema version. Once the first measurement cycle has run, `ready`
+becomes true even without Wi-Fi. This flag does not indicate HTTPS availability.
+
+Send `OBS SELFTEST` with the same line ending to request a snapshot. Both
+commands can also initiate configuration mode during boot. Requests for a
+snapshot before readiness are combined into one pending request. The reply is
 one line starting with `OBS SELFTEST ` followed by the JSON object from
 `GET /api/v1/selftest`. This OBS-specific command is available to anyone with
 physical USB access. It returns sensor, display, button, GPS status, SD and
@@ -674,7 +684,8 @@ python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-guest ~/gast.
 ```
 
 The failure test rejects an oversized SSID, tries an unavailable network twice
-without a reset, checks hotspot status and verifies recovery after reboot.
+without a reset, checks hotspot status and offline USB diagnostics, then
+verifies recovery after reboot.
 For the guest test use a private file (mode 0600) with a new SSID on line one
 and its password on line two. The test tries a wrong password, retries with the
 correct one and checks the new URL over USB. After reboot it verifies that the

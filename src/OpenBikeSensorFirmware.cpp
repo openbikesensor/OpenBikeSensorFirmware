@@ -417,8 +417,9 @@ void setup() {
   // Enter configuration mode and enable OTA
   //##############################################################
   bool triggerServerMode = restartInServer;
-  if (Serial.peek() == 'I') {
-    log_i("IMPROV char detected on serial, will start in server mode.");
+  const int usbPrefix = Serial.peek();
+  if (usbPrefix == 'I' || usbPrefix == 'O') {
+    log_i("USB configuration request, will start in server mode.");
     triggerServerMode = true;
   }
   if (configIsNew) {

@@ -41,7 +41,7 @@ void ObsImprov::setDeviceInfo(const std::string &firmwareName,
 
 void ObsImprov::handle() {
   processPending();
-  while (mPending.empty() && mSerial->available() > 0) {
+  while (mSerial->available() > 0) {
     handle(mSerial->read());
   }
 }
@@ -58,7 +58,6 @@ void ObsImprov::handle(char c) {
     if (c == HEADER[mHeaderPos]) {
       mHeaderPos++;
     } else {
-      log_w("unexpected header char read(0x%02x)", c);
       mHeaderPos = (c == HEADER[0]) ? 1 : 0;
     }
   } else {
@@ -84,7 +83,7 @@ void ObsImprov::handleImprovBody() {
     }
     mHeaderPos = 0;
     mBuffer.clear();
-  } else if (mBuffer.size() > 256) {
+  } else if (mBuffer.size() > 258) {
     log_w("Garbage data on serial, ignoring.");
     mHeaderPos = 0;
     mBuffer.clear();
@@ -110,7 +109,9 @@ void ObsImprov::handleImprovMessage(std::vector<uint8_t> buffer) {
     const auto command = static_cast<Command>(buffer[2]);
     if (mStarting && (command == Command::WIFI_SETTINGS || command == Command::GET_WIFI_NETWORKS ||
                       (command == Command::HOSTNAME && buffer[3]))) {
-      mPending = std::move(buffer);
+      // Keep reading status queries without overwriting an earlier request.
+      if (mPending.empty()) mPending = std::move(buffer);
+      else sendErrorState(Error::UNKNOWN);
       return;
     }
     sendErrorState(Error::NONE);

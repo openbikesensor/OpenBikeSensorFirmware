@@ -1,4 +1,4 @@
-#include "obsimprov.h"
+#include "configSerial.h"
 #include <cassert>
 #include <numeric>
 
@@ -96,4 +96,46 @@ int main() {
   assert((serial.frames == std::vector<Bytes>{frame(2, {0}), frame(1, {3}), frame(2, {3})}));
   check(rpc(3, 1, {"B", "correct"}), {frame(1, {3}), frame(1, {4}), rpc(4, 1, {url})});
   assert(attempts == 2);
+
+  ConfigSerial usb;
+  server.setStarting(true);
+  serial.frames.clear();
+  serial.feed("OBS CAPA");
+  assert(!usb.poll(serial, server, false));
+  serial.feed("BILITIES\r\nOBS SELFTEST\nOBS SELF");
+  assert(!usb.poll(serial, server, false));
+  assert(serial.frames.size() == 1);
+  assert(std::string(serial.frames[0].begin(), serial.frames[0].end()) ==
+         "OBS CAPABILITIES {\"selftest\":1,\"ready\":false}\n");
+  serial.frames.clear();
+  serial.feed("TEST\r\n");
+  serial.feed(rpc(3, 1, {"B", "correct"}));
+  serial.feed(rpc(3, 3, {}));
+  assert(!usb.poll(serial, server, false));
+  assert(attempts == 2);
+  assert((serial.frames == std::vector<Bytes>{frame(2, {0}),
+      rpc(4, 3, {"OpenBikeSensor", "version", "OBS Pro v2.2/v2.3", "device"})}));
+  serial.frames.clear();
+  serial.feed("OBS CAPABILITIES\n");
+  assert(usb.poll(serial, server, true));
+  assert(!usb.poll(serial, server, true));
+  assert(serial.frames.size() == 1);
+  assert(std::string(serial.frames[0].begin(), serial.frames[0].end()) ==
+         "OBS CAPABILITIES {\"selftest\":1,\"ready\":true}\n");
+  assert(attempts == 2);
+  server.setStarting(false);
+  assert(!usb.poll(serial, server, true));
+  assert(attempts == 3);
+
+  // Even fragmented binary input containing complete commands is opaque.
+  serial.frames.clear();
+  for (auto c : rpc(3, 1, {"\nOBS SELFTEST\n", "\nOBS CAPABILITIES\n"})) {
+    serial.input.push_back(c);
+    assert(!usb.poll(serial, server, true));
+  }
+  assert((serial.frames == std::vector<Bytes>{frame(2, {0}), frame(1, {3}), frame(2, {3})}));
+  serial.feed("OBS SELFTEST extra\nOBS SELFTEST\r\r\n");
+  assert(!usb.poll(serial, server, true));
+  serial.feed("OBS SELFTEST\n");
+  assert(usb.poll(serial, server, true));
 }

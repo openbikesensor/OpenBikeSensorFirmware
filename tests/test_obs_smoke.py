@@ -22,6 +22,46 @@ from obs_smoke import (CertificateCheck, check_ble_advertisement, bluetooth_disa
 
 
 class ImprovTests(unittest.TestCase):
+    def test_capabilities_schema(self):
+        for value in (True, False):
+            line = improv.CAPABILITIES + json.dumps({"selftest": 1, "ready": value}).encode()
+            self.assertIs(improv.capabilities(line), value)
+        for data in ({"ready": False}, {"selftest": 1, "ready": 0}, {"selftest": True, "ready": False},
+                     {"selftest": 1, "ready": True, "ssid": "private"}):
+            with self.assertRaises(ValueError):
+                improv.capabilities(improv.CAPABILITIES + json.dumps(data).encode())
+
+    def test_startup_probe(self):
+        port = Mock()
+        info = ["OpenBikeSensor", "version", "OBS Classic", "id"]
+        with patch.object(obs_smoke.time, "monotonic", return_value=0.12) as now, \
+                patch.object(improv, "read_event") as event, patch.object(improv, "parse_self_test"):
+            probe = obs_smoke.StartupProbe(port, 0)
+
+            def receive(t, item):
+                now.return_value = t
+                event.return_value = item
+                probe.read("OBS Classic")
+
+            receive(2.8, (1, 2, []))
+            receive(2.81, b'OBS CAPABILITIES {"selftest":1,"ready":false}')
+            receive(2.83, (4, 3, info))
+            receive(3, b"OBS SELFTEST {}")
+            with self.assertRaisesRegex(ValueError, "Unexpected early"):
+                receive(3.1, b"OBS SELFTEST {}")
+            receive(3.2, b'OBS CAPABILITIES {"selftest":1,"ready":true}')
+            receive(3.84, b"log")
+            receive(3.86, (4, 3, info))
+            receive(4.84, b"Native HTTPS ready")
+            with self.assertRaisesRegex(ValueError, "Missing device"):
+                probe.finish()
+            receive(4.88, (4, 3, info))
+            self.assertEqual(probe.finish(), info)
+            self.assertAlmostEqual(max(probe.delays), 0.04)
+            probe.delays.append(1)
+            with self.assertRaisesRegex(ValueError, "follow-up"):
+                probe.finish()
+
     def test_log_and_binary_with_embedded_newline(self):
         data = improv.frame(4, b"\x07\x0b\x0a1234567890")
         port = io.BytesIO(b"log\r\n" + data)
