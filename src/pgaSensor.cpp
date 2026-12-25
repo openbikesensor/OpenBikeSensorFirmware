@@ -151,6 +151,25 @@ void PGASensorManager::reset(uint32_t startMillisTicks) {
   startReadingMilliseconds = startMillisTicks;
 }
 
+// The PGA460 can stay powered across ESP resets. Rewriting the profile alone
+// left v2.1 reporting late echoes even when the register readback matched.
+// EE_RLOAD copies EEPROM to the working registers without programming it.
+bool PGASensorManager::reloadEeprom(uint8_t sensorId)
+{
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    spiRegWrite(sensorId, PGA_REG_EE_CNTRL, 0);
+    spiRegWrite(sensorId, PGA_REG_EE_CNTRL, PGA_EE_RLOAD);
+    delay(25);
+    const int control = spiRegRead(sensorId, PGA_REG_EE_CNTRL);
+    const int status = spiRegRead(sensorId, PGA_REG_DEV_STAT0);
+    spiRegWrite(sensorId, PGA_REG_EE_CNTRL, 0);
+    if (control >= 0 && (control & PGA_EE_RLOAD) && status >= 0 && !(status & PGA_EE_CRC_ERR)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void PGASensorManager::setupSensor(int sensorId)
 {
   PGASensorInfo &sensorInfo = m_sensors[sensorId];
@@ -161,7 +180,9 @@ void PGASensorManager::setupSensor(int sensorId)
     return;
   }
 
-  const bool pro21 = obsVariant() == ObsVariant::Pro21;
+  if (!reloadEeprom(sensorId)) {
+    log_e("PGA460 %d EEPROM reload unconfirmed, applying Pro profile", sensorId);
+  }
 
   // Basic setup
   spiRegWrite(sensorId, PGA_REG_INIT_GAIN, PGA_BPF_BW(0) | PGA_GAIN_INIT(0));  // 2 kHz bandwidth, Init_Gain = 0.5 × (GAIN_INIT+1) + value(AFE_GAIN_RNG) [dB]
@@ -170,43 +191,26 @@ void PGASensorManager::setupSensor(int sensorId)
   spiRegWrite(sensorId, PGA_REG_PULSE_P1, PGA_IO_IF_SEL(0) | PGA_UART_DIAG(0) | PGA_IO_DIS(0) | P1_PULSE(17)); // Number of pulses
   spiRegWrite(sensorId, PGA_REG_CURR_LIM_P1, PGA_DIS_CL(0) | PGA_CURR_LIM1(0));  // CURR_LIM1*7mA + 50mA
   spiRegWrite(sensorId, PGA_REG_CURR_LIM_P2, PGA_LPF_CO(0) | PGA_CURR_LIM2(0));  // CURR_LIM1*7mA + 50mA
-  spiRegWrite(sensorId, PGA_REG_REC_LENGTH, PGA_P1_REC(8) | PGA_P2_REC(0));  // Record time = 4.096 × (Px_REC + 1) [ms], 8 = 36,9ms = 6m range
-  spiRegWrite(sensorId, PGA_REG_DECPL_TEMP, PGA_AFE_GAIN_RNG(pro21 ? 1 : 3) | PGA_LPM_EN(0) | PGA_DECPL_TEMP_SEL(0) | PGA_DECPL_T(0));  // Time = 4096 × (DECPL_T + 1) [μs], 0 = 4ms = 0,66m?!?
-  spiRegWrite(sensorId, PGA_REG_EE_CNTRL, PGA_DATADUMP_EN(0));  // Disable data dump
+  constexpr uint8_t recordLength = PGA_P1_REC(8) | PGA_P2_REC(0); // 36.9 ms for preset 1
+  constexpr uint8_t gainRange = PGA_AFE_GAIN_RNG(3);
+  spiRegWrite(sensorId, PGA_REG_REC_LENGTH, recordLength);
+  spiRegWrite(sensorId, PGA_REG_DECPL_TEMP, gainRange);
+  spiRegWrite(sensorId, PGA_REG_EE_CNTRL, PGA_DATADUMP_EN(0));
 
-  if (pro21) {
-    // Restore the factory TVGAIN values used by the legacy firmware, even after an ESP-only reset.
-    for (uint8_t reg = PGA_REG_TVGAIN0; reg <= PGA_REG_TVGAIN6; ++reg) {
-      spiRegWrite(sensorId, reg, 0);
-    }
-  } else {
-    // Increase receiver gain with echo travel time on the newer Pro boards.
-    PGATVGain gains(
-      TH_TIME_DELTA_2000US, 0,
-      TH_TIME_DELTA_5200US, 40,
-      TH_TIME_DELTA_5200US, 45,
-      TH_TIME_DELTA_5200US, 50,
-      TH_TIME_DELTA_5200US, 55,
-      TH_TIME_DELTA_5200US, 60
-    );
-    spiRegWriteGains(sensorId, gains);
-  }
+  // All Pro revisions use low initial gain to suppress ringing, then
+  // increase gain for weaker echoes from more distant objects.
+  PGATVGain gains(
+    TH_TIME_DELTA_2000US, 0,
+    TH_TIME_DELTA_5200US, 40,
+    TH_TIME_DELTA_5200US, 45,
+    TH_TIME_DELTA_5200US, 50,
+    TH_TIME_DELTA_5200US, 55,
+    TH_TIME_DELTA_5200US, 60
+  );
+  spiRegWriteGains(sensorId, gains);
 
-  // Echo thresholds for both measurement presets.
-  PGAThresholds thresholds = pro21 ? PGAThresholds(
-    TH_TIME_DELTA_2000US, 255/8,
-    TH_TIME_DELTA_4000US, 80/8,
-    TH_TIME_DELTA_2400US, 24/8,
-    TH_TIME_DELTA_8000US, 24/8,
-    TH_TIME_DELTA_8000US, 24/8,
-    TH_TIME_DELTA_8000US, 32/8,
-    TH_TIME_DELTA_8000US, 32/8,
-    TH_TIME_DELTA_8000US, 32/8,
-    TH_TIME_DELTA_8000US, 32,
-    TH_TIME_DELTA_8000US, 32,
-    TH_TIME_DELTA_8000US, 32,
-    TH_TIME_DELTA_8000US, 32
-  ) : PGAThresholds(
+  // The first eight threshold levels are stored in units of eight.
+  PGAThresholds thresholds(
     TH_TIME_DELTA_1000US, 240/8,
     TH_TIME_DELTA_2000US, 80/8,
     TH_TIME_DELTA_2400US, 30/8,
@@ -225,10 +229,19 @@ void PGASensorManager::setupSensor(int sensorId)
 
   spiRegWrite(sensorId, PGA_REG_DEV_STAT1, 0x00);  // Clear stat1 register
   safe_usleep(1000);  // Wait a bit
-  log_i("DEV_STAT0: 0x%02x", spiRegRead(sensorId, PGA_REG_DEV_STAT0));
+  const int status = spiRegRead(sensorId, PGA_REG_DEV_STAT0);
+  log_i("DEV_STAT0: 0x%02x", status);
   log_i("DEV_STAT1: 0x%02x", spiRegRead(sensorId, PGA_REG_DEV_STAT1));
 
-  log_i("Setup of sensor %d done (PGA profile: %s)", sensorId, pro21 ? "v2.1" : "v2.2/v2.3");
+  if (status < 0 || (status & (PGA_EE_CRC_ERR | PGA_THR_CRC_ERR)) ||
+      spiRegRead(sensorId, PGA_REG_EE_CNTRL) != 0 ||
+      spiRegRead(sensorId, PGA_REG_DECPL_TEMP) != gainRange ||
+      spiRegRead(sensorId, PGA_REG_REC_LENGTH) != recordLength) {
+    log_e("PGA460 %d profile verification failed", sensorId);
+    return;
+  }
+
+  log_i("Setup of sensor %d done (PGA profile: Pro)", sensorId);
 }
 
 // A usleep function that also works if interrupts are disabled
