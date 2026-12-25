@@ -31,7 +31,7 @@ const NimBLEUUID ObsService::OBS_OFFSET_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FA
 const NimBLEUUID ObsService::OBS_TRACK_ID_CHARACTERISTIC_UUID = NimBLEUUID("1FE7FAF9-CE63-4236-0004-000000000005");
 
 ObsService::ObsService(uint16_t leftOffset, uint16_t rightOffset, const String &trackId)
-  : mOffsets{leftOffset, rightOffset}, mTrackId(trackId) {}
+  : mOffsets(encodeObsOffsets(leftOffset, rightOffset)), mTrackId(trackId) {}
 
 void ObsService::onRead(NimBLECharacteristic *characteristic, NimBLEConnInfo &) {
   characteristic->setValue(static_cast<uint32_t>(millis()));
@@ -51,7 +51,7 @@ void ObsService::setup(NimBLEServer &server) {
 
   auto offset = service->createCharacteristic(
     OBS_OFFSET_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ);
-  offset->setValue(reinterpret_cast<const uint8_t *>(mOffsets), sizeof(mOffsets));
+  offset->setValue(mOffsets.data(), mOffsets.size());
 
   service->createCharacteristic(
     OBS_TRACK_ID_CHARACTERISTIC_UUID, NIMBLE_PROPERTY::READ

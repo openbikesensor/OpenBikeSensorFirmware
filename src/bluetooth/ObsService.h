@@ -25,6 +25,7 @@
 #define OPENBIKESENSORFIRMWARE_OBSSERVICE_H
 
 #include "_IBluetoothService.h"
+#include "ObsOffsets.h"
 
 
 class ObsService : public IBluetoothService, private NimBLECharacteristicCallbacks {
@@ -40,7 +41,7 @@ class ObsService : public IBluetoothService, private NimBLECharacteristicCallbac
 
     NimBLECharacteristic *mDistanceCharacteristic;
     NimBLECharacteristic *mButtonCharacteristic;
-    const uint16_t mOffsets[2];
+    const std::array<uint8_t, 4> mOffsets;
     const String mTrackId;
 
     static const NimBLEUUID OBS_TIME_CHARACTERISTIC_UUID;

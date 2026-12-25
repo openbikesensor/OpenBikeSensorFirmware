@@ -91,6 +91,13 @@ jobs:
           tests/gpsrecord/test_gpsrecord.cpp src/gpsrecord.cpp -o "$RUNNER_TEMP/gpsrecord"
         "$RUNNER_TEMP/gpsrecord"
 
+    - name: Test Bluetooth names, offsets and pass measurements without a device
+      run: |
+        c++ -std=c++17 -O2 -Wall -Wextra -Wconversion -Werror -pedantic \
+          -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc \
+          tests/bluetooth/test_bluetooth.cpp -o "$RUNNER_TEMP/bluetooth"
+        "$RUNNER_TEMP/bluetooth"
+
     - name: Test OBS smoke tool without a device
       run: |
         python -m pip install pyserial==3.5 urllib3==2.6.3

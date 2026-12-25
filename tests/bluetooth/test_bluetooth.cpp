@@ -1,9 +1,13 @@
 // g++ -std=c++17 -Isrc tests/bluetooth/test_bluetooth.cpp -o /tmp/test_ble && /tmp/test_ble
 #include "bluetooth/BleName.h"
+#include "bluetooth/ObsOffsets.h"
 #include "bluetooth/PassMeasurement.h"
 #include <cassert>
 
 int main() {
+  const std::array<uint8_t, 4> expectedOffsets{0x34, 0x12, 0xcd, 0xab};
+  assert(encodeObsOffsets(0x1234, 0xabcd) == expectedOffsets);
+
   assert(bleName("OpenBikeSensor-1234") == "OpenBikeSensor-1234");
   assert(bleName("City") == "OpenBikeSensor-City");
   assert(bleName("12345678901234more") == "OpenBikeSensor-12345678901234");

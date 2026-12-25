@@ -60,7 +60,8 @@ bool BluetoothManager::init(
 
   // Legacy ADV: flags (3), OBS (18), Heart Rate (4), interval hint (6).
   // Heart Rate is only a partial list because Battery and Device Info are omitted.
-  NimBLEAdvertisementData primary, response;
+  NimBLEAdvertisementData primary;
+  NimBLEAdvertisementData response;
   auto *advertising = server->getAdvertising();
   advertising->enableScanResponse(true);
   if (!primary.setFlags(BLE_HS_ADV_F_DISC_GEN) ||
