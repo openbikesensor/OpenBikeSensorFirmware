@@ -134,6 +134,9 @@ and start with a fresh installation.
    or [CLion](https://www.openbikesensor.org/software/firmware/setup.html#clion) (license required), 
    respectively [Arduino IDE](https://www.openbikesensor.org/software/firmware/setup.html#clion) (discouraged).
 4. Flash with `pio run -e obs -t upload --upload-port <port>`. The same image detects OBS Classic, OBS Pro v2.1 and OBS Pro v2.2/v2.3 at startup. Replace `<port>` with your device’s serial port or set `upload_port` under `[env:obs]` in `custom_config.ini`. Releases retain both existing update filenames, `firmware.bin` and `Zfirmware-obspro.bin`.
+
+   For a Classic or Pro v2.2/v2.3 fitted with the optional BMP280 temperature sensor, use `-e obs-bmp280` instead of `-e obs` when building and flashing. The standard image omits BMP280 support. Pro v2.1 uses GPIO21 for its second distance sensor and cannot use the BMP280.
+
 5. Happy Coding! :tada: We are open for your pull request.
 
 

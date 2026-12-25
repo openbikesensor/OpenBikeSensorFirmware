@@ -24,17 +24,22 @@
 #include "Firmware.h"
 #include <algorithm>
 #include <WiFi.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
 #include <SD.h>
 #include <esp_image_format.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/md.h>
 
-#include "utils/obsClient.h"
-
 static const String OPEN_BIKE_SENSOR_FLASH_APP_PROJECT_NAME("OpenBikeSensorFlash");
 static const int SHA256_HASH_LEN = 32;
+
+bool Firmware::download(const String &url, bool unsafe, size_t limit, const ObsClient::Sink &sink) {
+  // A verified transfer must never fall back to the explicit legacy override.
+  if (unsafe) return downloadWithTlsOverride(url, limit, sink);
+  ObsClient client;
+  const bool ok = client.download(url, mUserAgent, limit, sink);
+  mLastMessage = client.error;
+  return ok;
+}
 
 bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -44,43 +49,13 @@ bool Firmware::downloadToSd(String url, String filename, bool unsafe) {
       while (WiFi.status() != WL_CONNECTED && millis() - started < 10000) delay(100);
     }
 
-    if (!unsafe) {
-      ObsClient client;
-      File out = SD.open(filename, FILE_WRITE);
-      if (!out) { mLastMessage = "storage"; return false; }
-      const bool ok = client.download(url, mUserAgent, APP_PARTITION_SIZE,
-        [&](uint8_t *data, size_t n, size_t) { return out.write(data, n) == n; });
-      out.close();
-      mLastMessage = client.error;
-      if (ok) return true;
-      if (!SD.remove(filename) || client.error == "storage" || client.error == "size") return false;
-      continue;
-    }
-    // ESP-IDF is built without CONFIG_ESP_TLS_INSECURE. Only the explicit
-    // legacy override uses Arduino. Never retry a verified transfer here.
-    WiFiClientSecure client;
-    client.setInsecure();
-    HTTPClient http;
-    http.setUserAgent(mUserAgent);
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setReuse(false);
-
-    if (!http.begin(client, url)) return false;
-    const int status = http.GET();
-    log_i("Firmware download attempt %d got HTTP result %d", attempt + 1, status);
-    if (status > 0 && status != HTTP_CODE_OK) return false;
-    if (status == HTTP_CODE_OK) {
-      const int expected = http.getSize();
-      if (expected == 0 || expected > int(APP_PARTITION_SIZE)) return false;
-      File newFile = SD.open(filename, FILE_WRITE);
-      if (!newFile) return false;
-      const int written = http.writeToStream(&newFile);
-      newFile.close();
-      log_i("Firmware download wrote %d bytes, expected %d", written, expected);
-      if (written > 0 && (expected < 0 || written == expected)) return true;
-      // Start over with a new HTTP connection and an empty staging file.
-      if (!SD.remove(filename)) return false;
-    }
+    File out = SD.open(filename, FILE_WRITE);
+    if (!out) { mLastMessage = "storage"; return false; }
+    const bool ok = download(url, unsafe, APP_PARTITION_SIZE,
+      [&out](const uint8_t *data, size_t n, size_t) { return out.write(data, n) == n; });
+    out.close();
+    if (ok) return true;
+    if (!SD.remove(filename) || mLastMessage == "storage" || mLastMessage == "size") return false;
   }
   return false;
 }
@@ -123,39 +98,12 @@ bool Firmware::downloadToFlash(String url,
                                std::function<void(uint32_t pos, uint32_t size)> progress,
                                bool unsafe) {
   FlashAppWriter writer;
-  auto write = [&](uint8_t *data, size_t n, size_t total) {
+  auto write = [&writer, &progress](const uint8_t *data, size_t n, size_t total) {
     if (!writer.write(data, n)) return false;
     progress(writer.written(), total ? total : FLASH_APP_PARTITION_SIZE);
     return true;
   };
-  if (!unsafe) {
-    ObsClient client;
-    if (!client.download(url, mUserAgent, FLASH_APP_PARTITION_SIZE, write)) {
-      mLastMessage = client.error;
-      return false;
-    }
-  } else {
-    // Compatibility for explicit TLS override on IDF builds without insecure TLS.
-    WiFiClientSecure client;
-    client.setInsecure();
-    HTTPClient http;
-    http.setUserAgent(mUserAgent);
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.useHTTP10(true);
-    http.setTimeout(10000);
-    mLastMessage = "Flash App download failed";
-    if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) return false;
-    int expected = http.getSize();
-    if (!expected || expected > int(FLASH_APP_PARTITION_SIZE)) return false;
-    auto &stream = http.getStream();
-    uint8_t bytes[1024];
-    while (expected < 0 || writer.written() < size_t(expected)) {
-      size_t n = stream.readBytes(bytes, sizeof(bytes));
-      if (!n) break;
-      if (!write(bytes, n, expected > 0 ? expected : 0)) return false;
-    }
-    if (expected > 0 && writer.written() != size_t(expected)) return false;
-  }
+  if (!download(url, unsafe, FLASH_APP_PARTITION_SIZE, write)) return false;
   if (!writer.finish()) {
     mLastMessage = "Flash App validation failed";
     return false;

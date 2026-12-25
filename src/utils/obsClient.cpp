@@ -11,15 +11,19 @@ void ObsClient::close() {
 ObsClient::~ObsClient() { close(); }
 
 esp_err_t ObsClient::event(esp_http_client_event_t *e) {
-  if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "location"))
-    static_cast<ObsClient *>(e->user_data)->location = e->header_value;
+  if (e->event_id != HTTP_EVENT_ON_HEADER) return ESP_OK;
+  auto &client = *static_cast<ObsClient *>(e->user_data);
+  if (!strcasecmp(e->header_key, "location")) client.location = e->header_value;
+  if (!strcasecmp(e->header_key, "last-modified")) client.lastModified = e->header_value;
   return ESP_OK;
 }
 
 bool ObsClient::open(const String &url, const String &agent, int timeout, int bodySize,
-                     const String &authorization, const String &type) {
+                     const String &authorization, const String &type, const String &ifModifiedSince) {
   close();
   location.clear();
+  lastModified.clear();
+  status = 0;
   error = "network";
   if (WiFi.status() != WL_CONNECTED) return false;
   error = "url";
@@ -39,6 +43,8 @@ bool ObsClient::open(const String &url, const String &agent, int timeout, int bo
   if (bodySize && (esp_http_client_set_method(handle, HTTP_METHOD_POST) != ESP_OK ||
       esp_http_client_set_header(handle, "Authorization", authorization.c_str()) != ESP_OK ||
       esp_http_client_set_header(handle, "Content-Type", type.c_str()) != ESP_OK)) return false;
+  if (!ifModifiedSince.isEmpty() &&
+      esp_http_client_set_header(handle, "If-Modified-Since", ifModifiedSince.c_str()) != ESP_OK) return false;
   const auto result = esp_http_client_open(handle, bodySize);
   if (result != ESP_OK) {
     int code = 0, flags = 0;
@@ -72,11 +78,13 @@ bool ObsClient::write(const char *data, size_t count) {
 }
 
 bool ObsClient::download(const String &url, const String &agent, size_t limit,
-                         const std::function<bool(uint8_t *, size_t, size_t)> &sink) {
+                         const Sink &sink,
+                         const String &ifModifiedSince) {
   String next = url;
   for (int redirects = 0; redirects <= 5; ++redirects) {
-    if (!open(next, agent, 15000) || !headers()) return false;
+    if (!open(next, agent, 15000, 0, "", "", ifModifiedSince) || !headers()) return false;
     if (status == 200) break;
+    if (status == 304 && !ifModifiedSince.isEmpty()) return true;
     if (status < 300 || status >= 400 || !location.startsWith("https://") || redirects == 5) {
       error = "HTTP " + String(status);
       return false;

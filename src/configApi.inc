@@ -68,9 +68,9 @@ void displayValues(JsonDocument &d) {
   }
   d["panel"] = "SSD1306 · I²C";
   if (variant == ObsVariant::Classic) d["displayAck"] = obsDisplay->startupAck();
-  d["i2cError"] = Wire.getWriteError();
-  d["i2cClock"] = Wire.getClock() / 1000;
-  d["i2cTimeout"] = Wire.getTimeOut();
+  d["i2cError"] = obsDisplay->i2cError();
+  d["i2cClock"] = DisplayDevice::i2cClockHz / 1000;
+  d["i2cTimeout"] = DisplayDevice::i2cTimeoutMs;
 }
 
 // Observe the server loop without consuming button events or writing to the card.

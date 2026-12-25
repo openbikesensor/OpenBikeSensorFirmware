@@ -22,9 +22,85 @@
  */
 
 #include "displays.h"
+#include <array>
+#ifdef OBS_BMP280
 #include <Wire.h>
+#else
+#include <driver/i2c_master.h>
+#endif
 
 #include "fonts/logos.h"
+
+namespace {
+constexpr uint8_t oledAddress = 0x3c;
+#ifndef OBS_BMP280
+// One SSD1306 on the dedicated display bus. Pro v2.1 never opens this bus.
+i2c_master_dev_handle_t oledDevice;
+esp_err_t lastError = ESP_OK;
+
+uint8_t oledTransfer(u8x8_t *, uint8_t message, uint8_t count, void *data) {
+  // U8g2 splits SSD1306 data into 24-byte blocks plus a control byte.
+  static std::array<uint8_t, 32> bytes{};
+  static size_t length;
+  static bool overflow;
+  switch (message) {
+    case U8X8_MSG_BYTE_INIT:
+    case U8X8_MSG_BYTE_SET_DC:
+      return 1;
+    case U8X8_MSG_BYTE_START_TRANSFER:
+      length = 0;
+      overflow = false;
+      return 1;
+    case U8X8_MSG_BYTE_SEND:
+      if (count > bytes.size() - length) {
+        lastError = ESP_ERR_INVALID_SIZE;
+        overflow = true;
+        return 0;
+      }
+      memcpy(bytes.data() + length, data, count);
+      length += count;
+      return 1;
+    case U8X8_MSG_BYTE_END_TRANSFER:
+      if (!oledDevice || length == 0 || overflow) return 0;
+      lastError = i2c_master_transmit(oledDevice, bytes.data(), length, DisplayDevice::i2cTimeoutMs);
+      return lastError == ESP_OK;
+    default:
+      return 0;
+  }
+}
+
+bool startOledBus() {
+  i2c_master_bus_config_t config{};
+  config.i2c_port = I2C_NUM_0;
+  config.sda_io_num = GPIO_NUM_21;
+  config.scl_io_num = GPIO_NUM_22;
+  config.clk_source = I2C_CLK_SRC_DEFAULT;
+  config.glitch_ignore_cnt = 7;
+  config.flags.enable_internal_pullup = true;
+  i2c_master_bus_handle_t bus = nullptr;
+  lastError = i2c_new_master_bus(&config, &bus);
+  if (lastError != ESP_OK) return false;
+  i2c_device_config_t device{};
+  device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  device.device_address = oledAddress;
+  device.scl_speed_hz = DisplayDevice::i2cClockHz;
+  lastError = i2c_master_bus_add_device(bus, &device, &oledDevice);
+  if (lastError != ESP_OK) {
+    i2c_del_master_bus(bus);
+    return false;
+  }
+  return i2c_master_probe(bus, oledAddress, DisplayDevice::i2cTimeoutMs) == ESP_OK;
+}
+#endif
+}
+
+int DisplayDevice::i2cError() const {
+#ifdef OBS_BMP280
+  return Wire.getWriteError();
+#else
+  return lastError;
+#endif
+}
 
 DisplayDevice::DisplayDevice(ObsVariant variant) {
   mFlipped = variant != ObsVariant::Pro21;
@@ -32,12 +108,21 @@ DisplayDevice::DisplayDevice(ObsVariant variant) {
     static U8G2_ST7567_JLX12864_F_4W_HW_SPI lcd(U8G2_R0, 12, 27, 4);
     m_display = &lcd;
   } else {
-    if (variant == ObsVariant::Classic) {
-      Wire.beginTransmission(0x3c);
-      mStartupAck = Wire.endTransmission() == 0;
-      if (!mStartupAck) log_w("Display not found");
-    }
+#ifdef OBS_BMP280
+    // Adafruit BusIO owns Wire here. Never install two drivers on GPIO21/22.
+    Wire.begin();
+    Wire.setClock(i2cClockHz);
+    Wire.setTimeOut(i2cTimeoutMs);
+    Wire.beginTransmission(oledAddress);
+    mStartupAck = Wire.endTransmission() == 0;
     static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+#else
+    mStartupAck = startOledBus();
+    static U8G2 oled;
+    u8g2_Setup_ssd1306_i2c_128x64_noname_f(oled.getU8g2(), U8G2_R0, oledTransfer, u8x8_gpio_and_delay_arduino);
+    u8x8_SetPin_HW_I2C(oled.getU8x8(), U8X8_PIN_NONE, U8X8_PIN_NONE, U8X8_PIN_NONE);
+#endif
+    if (!mStartupAck) log_w("Display not found");
     m_display = &oled;
   }
   m_display->begin();
@@ -82,7 +167,7 @@ void DisplayDevice::showValues(
   uint16_t sensor1MinDistance, const char* sensor1Location, uint16_t sensor1RawDistance,
   uint16_t sensor2MinDistance, const char* sensor2Location, uint16_t sensor2RawDistance, uint16_t sensor2Distance,
   uint16_t minDistanceToConfirm,  int16_t batteryPercentage,
-  int16_t TemperaturValue, int lastMeasurements, boolean insidePrivacyArea,
+  float temperature, int lastMeasurements, boolean insidePrivacyArea,
   double speed, uint8_t satellites) {
 
   handleHighlight();
@@ -158,9 +243,8 @@ void DisplayDevice::showValues(
   if (batteryPercentage >= -1) {
     showBatterieValue(batteryPercentage);
   }
-  if (!(config.displayConfig & DisplaySimple)){
-    if(BMP280_active == true)
-      showTemperatureValue(TemperaturValue);
+  if (!(config.displayConfig & DisplaySimple) && isfinite(temperature)) {
+    showTemperatureValue(static_cast<int16_t>(temperature));
   }
 
   m_display->updateDisplay();

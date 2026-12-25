@@ -25,9 +25,8 @@
 #define OBS_GPS_H
 
 #include <Arduino.h>
-#include <HardwareSerial.h>
+#include "utils/gpsUart.h"
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include "utils/alpdata.h"
 #include "config.h" // PrivacyArea
@@ -157,7 +156,7 @@ class Gps {
 
     /* ALP msgs up to 0x16A seen might be more? */
     static const int MAX_MESSAGE_LENGTH = 128 * 3;
-    HardwareSerial mSerial = HardwareSerial(2);
+    GpsUart mSerial;
     uint16_t mGpsBufferBytePos = 0;
     enum GpsReceiverState {
       GPS_NULL,
@@ -653,8 +652,8 @@ class Gps {
     uint32_t mFoundBaudRate = 0;
     uint32_t mConfiguredBaudRate = 0;
     void setSerialBaud(uint32_t baud) {
-      mSerial.updateBaudRate(baud);
-      mConfiguredBaudRate = baud;
+      if (mSerial.setBaudRate(baud)) mConfiguredBaudRate = baud;
+      else log_e("Failed to set GPS baud rate to %u", unsigned(baud));
     }
     uint8_t mUbxChA = 0;
     uint8_t mUbxChB = 0;
@@ -666,8 +665,6 @@ class Gps {
     uint32_t mGpsPayloadLength;
     uint16_t mValidMessagesReceived = 0;
     uint16_t mMessagesWithFailedCrcReceived = 0;
-    // Incremented from the UART event task.
-    std::atomic<uint32_t> mRxOverflowCount{0};
     uint32_t mUnexpectedCharReceivedCount = 0;
     uint8_t mNmeaChk;
     uint16_t mLastNoiseLevel;

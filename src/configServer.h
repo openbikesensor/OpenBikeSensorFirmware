@@ -33,9 +33,7 @@
 #include <Arduino.h>
 #include <mutex>
 #include <WiFi.h>
-#include <WiFiClient.h>
 #include <ESPmDNS.h>
-#include <Update.h>
 #include "utils/configHttp.h"
 
 #include "config.h"

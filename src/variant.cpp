@@ -16,7 +16,7 @@ PgaPins pgaPins(uint8_t channel, ObsVariant variant) {
 }
 
 ObsVariant detectObsVariant() {
-  // Probe before Wire.begin(): GPIO21 is OLED SDA on Classic and newer Pro boards.
+  // Probe before initializing I2C: GPIO21 is OLED SDA on Classic and newer Pro boards.
   // Read the shared channel first, then confirm the wiring with the second PGA.
   const bool firstPga = PGASensorManager::probe(pgaPins(0, ObsVariant::Pro21));
   const bool newerWiring = PGASensorManager::probe(pgaPins(1, ObsVariant::Pro22Or23));
