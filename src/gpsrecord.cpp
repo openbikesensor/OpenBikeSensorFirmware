@@ -50,10 +50,11 @@ void GpsRecord::setWeek(uint32_t week) {
   mCollectWeek = week;
 }
 
-void GpsRecord::setPosition(int32_t lon, int32_t lat, int32_t height) {
+void GpsRecord::setPosition(int32_t lon, int32_t lat, int32_t height, uint32_t hAcc) {
   mLongitude = lon;
   mLatitude = lat;
   mHeight = height;
+  mHAcc = hAcc;
   mPositionSet = true;
 }
 

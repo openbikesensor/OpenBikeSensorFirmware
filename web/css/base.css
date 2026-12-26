@@ -332,16 +332,9 @@ canvas {
   max-width: 100%;
   margin: auto;
 }
-#oled {
-  background: #020409;
-  color: #30baff;
-  font: bold 1.15rem/1.4 monospace;
-  width: 16rem;
-  max-width: 100%;
-  min-height: 8rem;
-  margin: auto;
-  padding: 0.6rem;
-  white-space: pre-wrap;
+.display-frame {
+  width: 24rem;
+  image-rendering: pixelated;
 }
 .columns {
   display: grid;
@@ -552,10 +545,6 @@ dd {
     top: 50%;
     transform: translateY(-50%);
   }
-}
-#oled.inverse {
-  color: #020409;
-  background: #30baff;
 }
 #ride {
   position: relative;

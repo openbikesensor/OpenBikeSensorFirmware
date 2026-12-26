@@ -107,6 +107,48 @@ function facts(obj) {
     );
   return dl;
 }
+// Both preview endpoints send columns of eight vertical pixels, low bit on top.
+function drawDisplayFrame(canvas, bytes, inverted) {
+  if (bytes.length !== 1024) throw new Error("incomplete");
+  const context = canvas.getContext("2d");
+  const image = context.createImageData(128, 64);
+  const color = device.variant === "OBS Pro v2.1" ? [255, 255, 255] : [64, 190, 255];
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 128; x++) {
+      const on = bytes[(y >> 3) * 128 + x] & (1 << (y & 7));
+      const offset = (y * 128 + x) * 4;
+      if (Boolean(on) !== inverted) image.data.set(color, offset);
+      image.data[offset + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+}
+function displayFrame(label, signal) {
+  const canvas = el("canvas", {
+    width: 128,
+    height: 64,
+    className: "display-frame",
+    role: "img",
+    ariaLabel: t(label),
+  });
+  const node = stack(hint("loading"));
+  let revision = 0;
+  async function load(path, bits = 0) {
+    if (signal.aborted) return;
+    const id = ++revision;
+    try {
+      const blob = await request("/api/v1/" + path, null, "blob", signal);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (signal.aborted || id !== revision) return;
+      drawDisplayFrame(canvas, bytes, Boolean(bits & 64));
+      canvas.style.transform = bits & 128 ? "rotate(180deg)" : "";
+      if (!canvas.isConnected) node.replaceChildren(canvas);
+    } catch (e) {
+      if (!signal.aborted && id === revision) node.replaceChildren(hint(e.message));
+    }
+  }
+  return { node, load, invalidate: () => revision++ };
+}
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = el("a", { href: url, download: name });

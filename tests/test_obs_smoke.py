@@ -245,7 +245,8 @@ class HttpsTests(unittest.TestCase):
             "update/status": {"flash": "v1", "failed": False},
             "tracks/counts?exclude=%2F": {"/uploaded": 2, "/trash": 0},
             "gps": {"log": "sample", "Receive buffer overflows": 0},
-            "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI", "sd": True, "sdMHz": 20},
+            "selftest": {"variant": "OBS Pro v2.1", "panel": "ST7567 · SPI", "sd": True, "sdMHz": 20,
+                         "displayBus": "spi", "displayFullUs": 1000, "displayFullAgeMs": 0, "displayMaxUs": 1100},
             "device?details=1": {"partitions": {"running": "app"},
                                  "HTTP": {"protocol": "HTTPS", "preHttpsMinimum": 65000, "firstTlsMinimum": 38000},
                                  "hardware": {"Chip id": "ABC"}, "buildInfo": {"DEVELOP": False, "App size (B)": 100},
@@ -291,6 +292,7 @@ class HttpsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "I²C diagnostics on SPI"):
             exercise(pool, {}, 1, False)
         data["selftest"] = {"variant": "OBS Pro v2.2/v2.3", "panel": "SSD1306 · I²C",
+                            "displayBus": "shared", "displayFullUs": 35000, "displayFullAgeMs": 10, "displayMaxUs": 35000,
                             "i2cClock": 400, "i2cError": 0, "i2cTimeout": 50, "sd": True, "sdMHz": 10}
         exercise(pool, {}, 1, False)
         data["selftest"]["sdMHz"] = 4
@@ -329,7 +331,8 @@ class HttpsTests(unittest.TestCase):
         ui = [Mock(status=401), *preview]
         pool.request.side_effect = [
             *ui, *ui, Mock(status=401), legacy, *bundle, *analyzer, *analyzer,
-            Mock(status=401), status, Mock(status=406), Mock(status=405, headers={"Allow": "GET, HEAD"}),
+            *(Mock(status=401) for _ in range(4)), Mock(status=400), status,
+            Mock(status=406), Mock(status=405, headers={"Allow": "GET, HEAD"}),
             Mock(status=404), Mock(status=405, headers={"Allow": "GET"}),
             *(Mock(status=405, headers={"Allow": "GET, POST"}) for _ in range(5)),
             *(Mock(status=code) for code in (413, 400, 415, 413)),
@@ -340,6 +343,9 @@ class HttpsTests(unittest.TestCase):
         for index, path in [(0, "/"), (4, "/ui/"), (8, "/legacy/")]:
             self.assertEqual(calls[index].args, ("GET", path))
             self.assertNotIn("authorization", calls[index].kwargs["headers"])
+        for path in ("selftest/frame", "display/preview?bits=16", "selftest/display"):
+            self.assertTrue(any(c.args[1] == "/api/v1/" + path and "authorization" not in c.kwargs["headers"]
+                                for c in calls))
         self.assertEqual(calls[3].kwargs["headers"]["If-None-Match"], preview[0].headers["ETag"])
         for path in ("/ui/app.abc.js", "/ui/track.abc.html", "/ui/gps.def.html", "/ui-demo/"):
             self.assertIn(("GET", path), [c.args for c in calls])
@@ -521,6 +527,57 @@ class HttpsTests(unittest.TestCase):
         self.assertEqual(recovered, [True])
         self.assertEqual(len(failures), 1)
         self.assertIn("queued handshake", failures[0])
+
+
+class DisplayTests(unittest.TestCase):
+    classic = {"variant": "OBS Classic", "panel": "SSD1306 · I²C", "displayBus": "dedicated",
+               "displayAck": True, "i2cClock": 400, "i2cTimeout": 50, "i2cError": 0,
+               "displayFailures": 0, "displayRecoveries": 0, "displayPending": False,
+               "displayFullUs": 35000, "displayFullAgeMs": 0, "displayMaxUs": 37000}
+
+    def test_display_recovery_history(self):
+        offline = dict(self.classic, displayAck=False, displayPending=True, i2cError=263, displayFailures=2,
+                       displayLastError=263, displayErrorAgeMs=100, displayMaxUs=0)
+        del offline["displayFullUs"], offline["displayFullAgeMs"]
+        obs_smoke.check_display_values(offline)
+        recovered = dict(self.classic, displayAck=False, displayFailures=3, displayRecoveries=1,
+                         displayLastError=263, displayErrorAgeMs=42000)
+        obs_smoke.check_display_values(recovered)
+        for change in (dict(displayPending=0), dict(displayRecoveries=4), dict(displayFullAgeMs=-1),
+                       dict(displayLastError=0), dict(displayErrorAgeMs=False), dict(displayFullUs=38000),
+                       dict(displayFailures=False), dict(displayBus="shared"), dict(displayBus="spi")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                obs_smoke.check_display_values({**recovered, **change})
+
+    def test_display_preview_and_manual_resend(self):
+        pool = Mock()
+        headers = {"Cache-Control": "no-store", "Content-Type": "application/octet-stream"}
+        live = Mock(status=200, data=b"sensitive".ljust(1024), headers=headers)
+        simple = Mock(status=200, data=b"\x01" * 1024, headers=headers)
+        detail = Mock(status=200, data=b"\x02" * 1024, headers=headers)
+        result = Mock(status=200, data=b'{"transferUs":35000}')
+        after = Mock(status=200, data=json.dumps(self.classic))
+        pool.request.side_effect = [live, simple, detail, result, after]
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            obs_smoke.check_display(pool, {"authorization": "test"})
+        self.assertNotIn("sensitive", output.getvalue())
+        self.assertEqual([c.args for c in pool.request.call_args_list], [
+            ("GET", "/api/v1/selftest/frame"), ("GET", "/api/v1/display/preview?bits=16"),
+            ("GET", "/api/v1/display/preview?bits=528"), ("POST", "/api/v1/selftest/display"),
+            ("GET", "/api/v1/selftest")])
+        for c in pool.request.call_args_list:
+            self.assertEqual(c.kwargs["headers"]["authorization"], "test")
+            self.assertFalse(c.kwargs["redirect"])
+        for responses, message in (
+                ([Mock(status=200, data=b"short")], "Invalid display frame"),
+                ([Mock(status=200, data=live.data, headers={})], "Cacheable"),
+                ([live, simple, simple], "identical"),
+                ([live, simple, detail, Mock(status=503, data=b'{"error":"displayUnavailable"}')], "unavailable"),
+                ([live, simple, detail, Mock(status=200, data=b'{"transferUs":true}')], "duration"),
+                ([live, simple, detail, Mock(status=200, data=b'{"transferUs":12345}'), after], "missing")):
+            pool.request.side_effect = responses
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                obs_smoke.check_display(pool, {})
 
 
 class CertificateTests(unittest.TestCase):

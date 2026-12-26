@@ -134,42 +134,101 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
-function displaySettings(s) {
-  const preview = el("div", { id: "oled" });
+function displaySettings(s, signal) {
+  const preview = displayFrame("display", signal);
+  let stopped = false;
+  const toggle = button("previewStand", () => {
+    stopped = !stopped;
+    toggle.textContent = t(stopped ? "previewRide" : "previewStand");
+    clearTimeout(timer);
+    return draw();
+  });
+  // Keep the numeric encoding in sync with displayOptions.h.
+  const layout = el("select", { name: "layout" });
+  let selected = s.display & 16 ? 16 : 12;
+  if (s.display & 512) selected = 528;
+  for (const [label, bits] of [
+    ["Minimal", 16],
+    ["Standard", 12],
+    ["Nerd", 528],
+  ])
+    layout.add(new Option(label, bits, false, selected === bits));
+  const values = [
+    "showLeft",
+    "rateHz",
+    "showRight",
+    "satellites",
+    "speed",
+    "volts",
+    "passes",
+    "hdopField",
+    "hAccField",
+  ];
+  const fields = ["slotLeft", "slotMiddle", "slotRight"].map((key, index) => {
+    const select = el("select", { name: key });
+    const code = ((s.display >> (10 + 3 * index)) & 7) | (((s.display >> (22 + index)) & 1) << 3);
+    values.forEach((v, i) =>
+      select.add(new Option(t(v), i + 1, false, (code || index + 1) === i + 1)),
+    );
+    return select;
+  });
+  const live = el(
+    "div",
+    {},
+    ...fields.map((field) => el("label", {}, t(field.name), field)),
+  );
   const flags = {
-    simple: 16,
     invert: 64,
     flip: 128,
-    showLeft: 4,
-    showRight: 8,
-    satellites: 1,
-    speed: 2,
-    stats: 256,
-    raw: 512,
+    autoContrast: 1 << 19,
+    dimStopped: 1 << 20,
+    pixelShift: 1 << 21,
+    hideStatus: 1 << 25,
   };
   const f = settingsForm(
     "display",
-    preview,
+    preview.node,
+    toggle,
     hint("simulated"),
+    el("label", {}, t("rideMode"), layout),
+    live,
     ...Object.entries(flags).map(([k, v]) => check(k, s.display & v)),
   );
-  const on = (k) => f.elements[k].checked;
-  function draw() {
-    preview.style.transform = on("flip") ? "rotate(180deg)" : "";
-    preview.classList.toggle("inverse", on("invert"));
-    preview.textContent = on("simple")
-      ? "   128 cm"
-      : [
-          [on("satellites") ? "GPS 12" : "", on("speed") ? "21 km/h" : ""].join("   "),
-          [on("showLeft") ? "← 128" : "", on("showRight") ? "91 →" : ""].join("    "),
-          on("stats") ? "✓  4 / 17" : "",
-          on("raw") ? "157 | 12 | 122" : "",
-        ].join("\n");
+  function bits() {
+    let mask = +layout.value;
+    fields.forEach((field, i) => {
+      const code = +field.value === i + 1 ? 0 : +field.value;
+      mask |= (code & 7) << (10 + 3 * i);
+      mask |= (code >> 3) << (22 + i);
+    });
+    for (const [key, bit] of Object.entries(flags))
+      if (f.elements[key].checked) mask |= bit;
+    return mask;
   }
-  f.onchange = draw;
-  draw();
+  function visibility() {
+    live.hidden = +layout.value !== 528;
+    f.elements.hideStatus.closest("label").hidden = +layout.value === 16;
+  }
+  visibility();
+  function draw() {
+    const mask = bits();
+    return preview.load("display/preview?bits=" + mask + (stopped ? "&stand=1" : ""), mask);
+  }
+  let timer;
+  f.onchange = (event) => {
+    if (stopped && !["invert", "flip", "dimStopped"].includes(event.target.name)) {
+      stopped = false;
+      toggle.textContent = t("previewStand");
+    }
+    visibility();
+    preview.invalidate();
+    clearTimeout(timer);
+    timer = setTimeout(() => draw().catch(report), 150);
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  draw().catch(report);
   f.prepare = (data) => {
-    data.bits = Object.keys(flags).reduce((bits, k) => bits | (on(k) ? flags[k] : 0), 0);
+    data.bits = bits();
   };
   return f;
 }
@@ -634,7 +693,7 @@ async function settings(section, signal) {
       view.append(bikeSettings(s, signal));
       break;
     case "display":
-      view.append(displaySettings(s));
+      view.append(displaySettings(s, signal));
       break;
     case "bluetooth":
       view.append(

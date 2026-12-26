@@ -62,11 +62,32 @@ void sensors(Request *, Response *res) {
 void displayValues(JsonDocument &d) {
   const auto variant = obsVariant();
   d["variant"] = obsVariantName();
+  const auto &recovery = obsDisplay->diagnostics();
+  const auto &stats = recovery.stats();
+  const uint32_t now = millis();
+  d["displayMaxUs"] = stats.maxUs;
+  if (stats.fullUs) {
+    d["displayFullUs"] = stats.fullUs;
+    d["displayFullAgeMs"] = now - stats.fullAt;
+  }
   if (variant == ObsVariant::Pro21) {
+    d["displayBus"] = "spi";
     d["panel"] = "ST7567 · SPI";
     return;
   }
   d["panel"] = "SSD1306 · I²C";
+#ifdef OBS_BMP280
+  d["displayBus"] = "shared";
+#else
+  d["displayBus"] = "dedicated";
+  d["displayPending"] = recovery.pending();
+  d["displayFailures"] = stats.failures;
+  d["displayRecoveries"] = stats.recoveries;
+  if (stats.failures) {
+    d["displayLastError"] = stats.lastError;
+    d["displayErrorAgeMs"] = recovery.errorAge(now);
+  }
+#endif
   if (variant == ObsVariant::Classic) d["displayAck"] = obsDisplay->startupAck();
   d["i2cError"] = obsDisplay->i2cError();
   d["i2cClock"] = DisplayDevice::i2cClockHz / 1000;
@@ -92,8 +113,27 @@ void selfTest(Request *, Response *res) {
   reply(res, d);
 }
 
+void displayFrame(Request *, Response *res) {
+  res->setHeader("Content-Type", "application/octet-stream");
+  res->send(reinterpret_cast<const char *>(obsDisplay->frame()), 128 * 8);
+}
+
+void testDisplay(Request *, Response *res) {
+  const uint32_t duration = obsDisplay->testTransfer();
+  if (!duration) return fail(res, "displayUnavailable", 503);
+  JsonDocument d;
+  d["transferUs"] = duration;
+  reply(res, d);
+}
+
 void testSd(Request *, Response *res) {
+  // Only the explicit SD test updates the display. Keep the timed write
+  // free of display traffic and leave self-test polling passive.
+  obsDisplay->showTextOnGrid(0, 4, "SD test");
+  obsDisplay->drawProgressBar(5, 0);
   const uint32_t elapsed = ObsSD::testWriteMicros();
+  obsDisplay->drawProgressBar(5, elapsed ? 100 : 0);
+  obsDisplay->showTextOnGrid(0, 4, elapsed ? "SD OK" : "SD error");
   if (!elapsed) return fail(res, "sdTestFailed", 503);
   JsonDocument d;
   d["bytes"] = ObsSD::testBytes;
@@ -347,6 +387,16 @@ bool number(const String &value, double low, double high, bool integer = true) {
   return value.length() && !*end && n >= low && n <= high && (!integer || trunc(n) == n);
 }
 
+void displayPreview(Request *req, Response *res) {
+  const String bits = req->query("bits", "");
+  if (!number(bits, 0, display::OptionsMask)) return fail(res, "invalid");
+  res->setHeader("Content-Type", "application/octet-stream");
+  const auto data = display::previewData(bits.toInt(), req->query("stand", "") == "1");
+  display::writePreview(data, [&](const uint8_t *row, size_t size) {
+    return res->write(row, size) == size;
+  });
+}
+
 bool clean(const String &s, size_t max) {
   return s.length() <= max && s.indexOf('\r') < 0 && s.indexOf('\n') < 0;
 }
@@ -401,12 +451,12 @@ bool edit(C &c, Request *req, const String &section) {
     c.setProperty(0, C::PROPERTY_CONFIRMATION_TIME_SECONDS, int(get("seconds").toInt()));
     c.setBitMaskProperty(0, C::PROPERTY_DISPLAY_CONFIG, DisplaySwapSensors, checked("swap"));
   } else if (section == "display" || section == "privacy") {
-    bool display = section == "display";
-    auto &key = display ? C::PROPERTY_DISPLAY_CONFIG : C::PROPERTY_PRIVACY_CONFIG;
-    uint mask = display ? (1023u ^ DisplaySwapSensors) : 15u;
-    if (!number(get("bits"), 0, 1023)) return false;
+    const bool isDisplay = section == "display";
+    auto &key = isDisplay ? C::PROPERTY_DISPLAY_CONFIG : C::PROPERTY_PRIVACY_CONFIG;
+    uint mask = isDisplay ? (display::OptionsMask ^ DisplaySwapSensors) : 15u;
+    if (!number(get("bits"), 0, isDisplay ? display::OptionsMask : 15)) return false;
     uint bits = get("bits").toInt();
-    if (!display && (bits % 8 != 1 && bits % 8 != 2 && bits % 8 != 4)) return false;
+    if (!isDisplay && (bits % 8 != 1 && bits % 8 != 2 && bits % 8 != 4)) return false;
     c.setProperty(0, key, int((c.getProperty<uint>(key) & ~mask) | (bits & mask)));
   } else if (section == "zone") {
     int count = c.getNumberOfPrivacyAreas(0);
