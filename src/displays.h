@@ -35,7 +35,6 @@
 #define BLACK 0
 #define WHITE 1
 #define SMALL_FONT OpenSans_Regular_7
-#define MEDIUM_FONT OpenSans_Regular_14
 
 class DisplayDevice {
  public:
@@ -57,6 +56,7 @@ class DisplayDevice {
   void showLogo(const char *version);
   void startupIcon(unsigned slot, const uint8_t *icon, const char *error = nullptr);
   void showNetwork(const uint8_t *icon, const String &ssid, const String &ip, bool ap);
+  void showPin(const String &pin);
   void showValues(const display::MeasurementData &data);
   void drawProgressBar(uint8_t y, uint32_t current, uint32_t target);
   void drawProgressBar(uint8_t y, uint8_t progress);
@@ -64,7 +64,7 @@ class DisplayDevice {
   void clearProgressBar(uint8_t y);
 
   // Legacy startup and server layout.
-  void showTextOnGrid(int x, int y, const String &text, const uint8_t *font = SMALL_FONT);
+  void showTextOnGrid(int x, int y, const String &text);
   void clearTextLine(uint8_t y);
   void cleanGridCell(int x, int y);
 

@@ -4,4 +4,3 @@
 #include <stdint.h>
 
 extern const uint8_t OpenSans_Regular_7[];
-extern const uint8_t OpenSans_Regular_14[];

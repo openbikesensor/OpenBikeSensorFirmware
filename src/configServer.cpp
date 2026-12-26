@@ -2464,8 +2464,7 @@ static bool checkHttpPin(const String &incomingPassword) {
   // It guards against unexpected remote access, not possession of a lost device.
   log_i("HTTP password: %s", httpPin.c_str());
   pinVisible = true;
-  obsDisplay->showTextOnGrid(0, 3, "PIN");
-  obsDisplay->showTextOnGrid(1, 3, httpPin, httpPin.length() > 7 ? u8g2_font_7x13B_tr : MEDIUM_FONT);
+  obsDisplay->showPin(httpPin);
   return false;
 }
 

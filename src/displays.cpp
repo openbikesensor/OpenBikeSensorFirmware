@@ -288,6 +288,13 @@ void DisplayDevice::showNetwork(const uint8_t *icon, const String &ssid, const S
   flush();
 }
 
+void DisplayDevice::showPin(const String &pin) {
+  stageText(0, 3, "PIN", SMALL_FONT);
+  const bool digits = pin.length() <= 8 && strspn(pin.c_str(), "0123456789") == pin.length();
+  stageText(1, 3, pin, digits ? u8g2_font_logisoso18_tr : u8g2_font_7x13B_tr);
+  flush();
+}
+
 void DisplayDevice::stageText(int x, int y, const String &text, const uint8_t *font) {
   if (x < 0 || x >= 4 || y < 0 || y >= 6) return;
   if (!text.isEmpty()) {
@@ -303,11 +310,12 @@ void DisplayDevice::stageText(int x, int y, const String &text, const uint8_t *f
   }
   Cell &cell = grid[x][y];
   if (cell.text == text && (text.isEmpty() || cell.font == font)) return;
-  const int left = x * 30 + 8;
   const int top = y * 10 + 1;
   // Legacy labels have variable widths and may span several grid columns.
   auto draw = [&](uint8_t color) {
     if (cell.text.isEmpty()) return;
+    // Drop the grid inset for the PIN so eight 12 px digits fit from x=30.
+    const int left = x * 30 + (cell.font == u8g2_font_logisoso18_tr ? 0 : 8);
     m_display->setFont(cell.font);
     m_display->setDrawColor(color);
     m_display->drawStr(left, top, cell.text.c_str());
@@ -320,8 +328,8 @@ void DisplayDevice::stageText(int x, int y, const String &text, const uint8_t *f
   m_display->setDrawColor(WHITE);
 }
 
-void DisplayDevice::showTextOnGrid(int x, int y, const String &text, const uint8_t *font) {
-  stageText(x, y, text, font);
+void DisplayDevice::showTextOnGrid(int x, int y, const String &text) {
+  stageText(x, y, text, SMALL_FONT);
   flush();
 }
 
