@@ -42,7 +42,9 @@ void ObsImprov::setDeviceInfo(const std::string &firmwareName,
 void ObsImprov::handle() {
   processPending();
   while (mSerial->available() > 0) {
-    handle(mSerial->read());
+    const int value = mSerial->read();
+    if (value < 0) break;
+    handle(static_cast<char>(value));
   }
 }
 
@@ -101,59 +103,59 @@ bool ObsImprov::validHostname(const std::string &name) {
 }
 
 void ObsImprov::handleImprovMessage(std::vector<uint8_t> buffer) {
-  if (buffer[static_cast<int>(Offset::TYPE)] == static_cast<int>(Type::RPC_COMMAND)) {
-    if (buffer[1] < 2 || buffer[3] != buffer[1] - 2) {
-      sendErrorState(Error::INVALID_RPC);
-      return;
-    }
-    const auto command = static_cast<Command>(buffer[2]);
-    if (mStarting && (command == Command::WIFI_SETTINGS || command == Command::GET_WIFI_NETWORKS ||
-                      (command == Command::HOSTNAME && buffer[3]))) {
-      // Keep reading status queries without overwriting an earlier request.
-      if (mPending.empty()) mPending = std::move(buffer);
-      else sendErrorState(Error::UNKNOWN);
-      return;
-    }
-    sendErrorState(Error::NONE);
-    switch (command) {
-      case Command::WIFI_SETTINGS:
-        handleRpcWifiSettings(buffer);
-        break;
-      case Command::GET_CURRENT_STATE:
-        handleRpcGetCurrentState();
-        break;
-      case Command::GET_DEVICE_INFO:
-        sendResult(command, {mFirmwareName, mFirmwareVersion, mHardwareVariant, mDeviceName});
-        break;
-      case Command::GET_WIFI_NETWORKS:
-        handleRpcGetWifiNetworks();
-        break;
-      case Command::HOSTNAME: {
-        // Unlike WIFI_SETTINGS, the name is the entire RPC data payload.
-        const std::string name(buffer.begin() + 4, buffer.end() - 1);
-        if (!name.empty() && !validHostname(name)) {
-          sendErrorState(Error::BAD_HOSTNAME);
-          break;
-        }
-        const auto effective = mHostname(name);
-        if (effective.empty()) sendErrorState(Error::UNKNOWN);
-        else sendResult(command, {effective});
+  const auto type = buffer[static_cast<int>(Offset::TYPE)];
+  if (type != static_cast<int>(Type::RPC_COMMAND)) {
+    log_w("Unsupported improv message type 0x%02x ignored.", type);
+    return;
+  }
+  if (buffer[1] < 2 || buffer[3] != buffer[1] - 2) {
+    sendErrorState(Error::INVALID_RPC);
+    return;
+  }
+  const auto command = static_cast<Command>(buffer[2]);
+  if (mStarting && (command == Command::WIFI_SETTINGS || command == Command::GET_WIFI_NETWORKS ||
+                    (command == Command::HOSTNAME && buffer[3]))) {
+    // Keep reading status queries without overwriting an earlier request.
+    if (mPending.empty()) mPending = std::move(buffer);
+    else sendErrorState(Error::UNKNOWN);
+    return;
+  }
+  sendErrorState(Error::NONE);
+  switch (command) {
+    case Command::WIFI_SETTINGS:
+      handleRpcWifiSettings(buffer);
+      break;
+    case Command::GET_CURRENT_STATE:
+      handleRpcGetCurrentState();
+      break;
+    case Command::GET_DEVICE_INFO:
+      sendResult(command, {mFirmwareName, mFirmwareVersion, mHardwareVariant, mDeviceName});
+      break;
+    case Command::GET_WIFI_NETWORKS:
+      handleRpcGetWifiNetworks();
+      break;
+    case Command::HOSTNAME: {
+      // Unlike WIFI_SETTINGS, the name is the entire RPC data payload.
+      const std::string name(buffer.begin() + 4, buffer.end() - 1);
+      if (!name.empty() && !validHostname(name)) {
+        sendErrorState(Error::BAD_HOSTNAME);
         break;
       }
-      case Command::DEVICE_NAME:
-        // GET_DEVICE_INFO field four is the stable eFuse-based OBS identifier.
-        if (buffer[3]) sendErrorState(Error::INVALID_RPC);
-        else sendResult(command, {mDeviceName});
-        break;
-      case Command::GET_NETWORK_STATE:
-        sendNetworkResult(Command::GET_NETWORK_STATE, deviceUrl());
-        break;
-      default:
-        sendErrorState(Error::UNKNOWN_RPC);
+      const auto effective = mHostname(name);
+      if (effective.empty()) sendErrorState(Error::UNKNOWN);
+      else sendResult(command, {effective});
+      break;
     }
-  } else {
-    log_w("Unsupported improv message type 0x%02x ignored.",
-          buffer[static_cast<int>(Offset::TYPE)]);
+    case Command::DEVICE_NAME:
+      // GET_DEVICE_INFO field four is the stable eFuse-based OBS identifier.
+      if (buffer[3]) sendErrorState(Error::INVALID_RPC);
+      else sendResult(command, {mDeviceName});
+      break;
+    case Command::GET_NETWORK_STATE:
+      sendNetworkResult(Command::GET_NETWORK_STATE, deviceUrl());
+      break;
+    default:
+      sendErrorState(Error::UNKNOWN_RPC);
   }
 }
 
@@ -223,11 +225,17 @@ void ObsImprov::sendNetworkResult(Command cmd, const std::string &url) const {
 void ObsImprov::sendResult(Command command, std::initializer_list<std::string> fields) const {
   std::vector<uint8_t> response{uint8_t(Type::RPC_RESULT), 0, uint8_t(command), 0};
   for (const auto &field : fields) {
-    response.push_back(field.size());
+    // The one-byte payload length includes command, data length and each field prefix.
+    const size_t payloadSize = response.size() - 2;
+    if (field.size() >= UINT8_MAX - payloadSize) {
+      sendErrorState(Error::UNKNOWN);
+      return;
+    }
+    response.push_back(static_cast<uint8_t>(field.size()));
     response.insert(response.end(), field.begin(), field.end());
   }
-  response[static_cast<int>(Offset::LENGTH)] = response.size() - 2;
-  response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = response.size() - 4;
+  response[static_cast<int>(Offset::LENGTH)] = static_cast<uint8_t>(response.size() - 2);
+  response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = static_cast<uint8_t>(response.size() - 4);
   sendPayload(mSerial, response);
 }
 

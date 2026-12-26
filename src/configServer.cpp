@@ -46,6 +46,7 @@
 #include <mbedtls/base64.h>
 #include <cstdlib>
 #include <mbedtls/x509_crt.h>
+#include <array>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -112,9 +113,8 @@ static String firmwareDownloadStatus;
 static bool firmwareDownloadFailed;
 static String OBS_ID;
 static String OBS_ID_SHORT;
-static DNSServer *dnsServer = nullptr;
+static std::unique_ptr<DNSServer> dnsServer;
 static ObsImprov *obsImprov = nullptr;
-static ConfigSerial configSerial;
 static bool alpPending;
 
 // TODO
@@ -893,6 +893,7 @@ static void handleNotFound(Request * req, Response * res) {
 }
 
 static void handleConfigSerial(bool ready) {
+  static ConfigSerial configSerial;
   if (!configSerial.poll(Serial, *obsImprov, ready)) return;
   JsonDocument data;
   api::selfTestValues(data);
@@ -944,7 +945,7 @@ static bool CreateWifiSoftAP(bool starting = false) {
   softAccOK = softAccOK && WiFi.softAPConfig(apIP, apIP, netMsk);
   WiFi.softAPsetHostname(WiFi.getHostname());
   if (softAccOK) {
-    dnsServer = new DNSServer();
+    dnsServer = std::make_unique<DNSServer>();
     dnsServer->start(53, String(WiFi.getHostname()) + ".local", apIP);
     log_i("AP successful IP: %s", apIP.toString().c_str());
   } else {
@@ -990,7 +991,8 @@ static std::string improvCallbackGetDeviceUrl() {
 }
 
 static bool initWifi(const std::string &ssid, const std::string &password) {
-  const String name(ssid.c_str()), key(password.c_str());
+  const String name(ssid.c_str());
+  const String key(password.c_str());
   if (name.length() != ssid.size() || key.length() != password.size() ||
       !api::validWifiCredentials(name, key)) return false;
 
@@ -1004,8 +1006,7 @@ static bool initWifi(const std::string &ssid, const std::string &password) {
   MDNS.end();
   if (dnsServer) {
     dnsServer->stop();
-    delete dnsServer;
-    dnsServer = nullptr;
+    dnsServer.reset();
   }
 
   // Force a fresh association even when only the password changed.
@@ -1163,7 +1164,7 @@ static void tryWiFiConnect() {
   const WifiConfig *best = nullptr;
   int32_t strongest = INT32_MIN;
   int32_t channel = 0;
-  uint8_t bssid[6]{};
+  std::array<uint8_t, 6> bssid{};
   for (int i = 0; i < found && i < 256; ++i) {
     const auto ssid = WiFi.SSID(i);
     const auto rssi = WiFi.RSSI(i);
@@ -1174,14 +1175,14 @@ static void tryWiFiConnect() {
       best = &network;
       strongest = rssi;
       channel = WiFi.channel(i);
-      memcpy(bssid, WiFi.BSSID(i), sizeof(bssid));
+      memcpy(bssid.data(), WiFi.BSSID(i), bssid.size());
       break;
     }
   }
   WiFi.scanDelete();
   if (!best) return;
 
-  WiFi.begin(best->ssid.c_str(), best->password.c_str(), channel, bssid);
+  WiFi.begin(best->ssid.c_str(), best->password.c_str(), channel, bssid.data());
   const auto start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
     pollServerStartup();

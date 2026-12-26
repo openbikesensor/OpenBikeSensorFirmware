@@ -47,6 +47,14 @@ int main() {
     if (!expected.empty()) expected.insert(expected.begin(), frame(2, {0}));
     assert(serial.frames == expected);
   };
+  // Four field prefixes and two RPC bytes leave 249 bytes for device info.
+  const std::string version(246, 'v');
+  server.setDeviceInfo("a", version, "b", "c");
+  check(rpc(3, 3, {}), {rpc(4, 3, {"a", version, "b", "c"})});
+  server.setDeviceInfo("a", version, "b", "cd");
+  check(rpc(3, 3, {}), {frame(2, {255})});
+  server.setDeviceInfo(std::string(256, 'x'), "", "", "");
+  check(rpc(3, 3, {}), {frame(2, {255})});
   for (const auto *variant : {"OBS Classic", "OBS Pro v2.1", "OBS Pro v2.2/v2.3"}) {
     server.setDeviceInfo("OpenBikeSensor", "version", variant, "device");
     check(rpc(3, 3, {}), {rpc(4, 3, {"OpenBikeSensor", "version", variant, "device"})});
@@ -103,6 +111,9 @@ int main() {
   serial.feed("OBS CAPA");
   assert(!usb.poll(serial, server, false));
   serial.feed("BILITIES\r\nOBS SELFTEST\nOBS SELF");
+  serial.failNextRead = true;
+  assert(!usb.poll(serial, server, false));
+  assert(serial.frames.empty());
   assert(!usb.poll(serial, server, false));
   assert(serial.frames.size() == 1);
   assert(std::string(serial.frames[0].begin(), serial.frames[0].end()) ==
@@ -134,8 +145,10 @@ int main() {
     assert(!usb.poll(serial, server, true));
   }
   assert((serial.frames == std::vector<Bytes>{frame(2, {0}), frame(1, {3}), frame(2, {3})}));
-  serial.feed("OBS SELFTEST extra\nOBS SELFTEST\r\r\n");
+  serial.frames.clear();
+  serial.feed("OBS CAPABILITIES extra\nOBS SELFTEST extra\nOBS SELFTEST\r\r\n");
   assert(!usb.poll(serial, server, true));
+  assert(serial.frames.empty());
   serial.feed("OBS SELFTEST\n");
   assert(usb.poll(serial, server, true));
 }
