@@ -48,6 +48,7 @@ class GpsRecord {
     String getCourseString() const;
     String getSpeedKmHString() const;
     String getHdopString() const;
+    int getHdopHundredths() const { return mHdopSet ? mHdop : 0; }
     String getLatString() const;
     String getLongString() const;
     bool hasValidFix() const;

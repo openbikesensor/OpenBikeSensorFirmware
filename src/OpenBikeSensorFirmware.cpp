@@ -323,6 +323,7 @@ static bool pro21RequestsServerMode() {
 
 static void waitForGpsFix(bool pro21) {
   while (!gps.hasFix(obsDisplay)) {
+    obsDisplay->service();
     currentTimeMillis = millis();
     gps.handle();
     gps.superviseAcquisition();
@@ -359,7 +360,7 @@ void setup() {
   const bool pro21 = variant == ObsVariant::Pro21;
   setupHardware(variant);
 
-  obsDisplay->showLogo(true);
+  obsDisplay->showLogo();
   obsDisplay->showTextOnGrid(2, obsDisplay->startLine(), OBSVersion);
 
   const bool serverModeRequestedAtPowerOn = pro21 && pro21RequestsServerMode();
@@ -501,6 +502,7 @@ void serverLoop() {
   processServerTransfer();
   std::lock_guard<std::mutex> lock(configServerMutex());
   gps.handle();
+  obsDisplay->service();
   const auto power = configServerHandle();
   if (power != PowerAction::None) {
     delay(350); // Allow the HTTP acknowledgement to reach the client.
@@ -559,6 +561,35 @@ void writeDataset(const uint8_t confirmationSensorID, DataSet *dataset) {
       writer->append(*dataset);
     }
   }
+}
+
+static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
+  const auto &left = sensorManager->reading(LEFT_SENSOR_ID);
+  const auto &right = sensorManager->reading(RIGHT_SENSOR_ID);
+  const double speed = gps.getSpeed();
+  display::MeasurementData data{};
+  data.options = config.displayConfig;
+  data.distance = minDistanceToConfirm == MAX_SENSOR_VALUE ? left.minDistance : minDistanceToConfirm;
+  data.right = right.distance ? right.distance : MAX_SENSOR_VALUE;
+  data.rawLeft = left.rawDistance;
+  data.rawRight = right.rawDistance;
+  data.rate = lastMeasurements;
+  data.pressed = numButtonReleased;
+  data.confirmed = confirmedMeasurements;
+  data.speed = speed >= 0 ? int(speed) : -1;
+  data.satellites = gps.getValidSatellites();
+  data.battery = voltageMeter->readPercentage();
+  data.temperature = isfinite(temperature) ? int(temperature) : INT16_MIN;
+  data.insidePrivacyArea = insidePrivacyArea;
+#ifdef NERD_GPS
+  data.hdop = gps.getHdopHundredths();
+  data.noise = gps.getLastNoiseLevel();
+#elif defined(NERD_VOLT)
+  data.centivolts = lroundf(voltageMeter->read() * 100);
+#elif defined(NERD_HEAP)
+  data.freeKiB = ESP.getFreeHeap() / 1024;
+#endif
+  return data;
 }
 
 void loop() {
@@ -630,18 +661,9 @@ void loop() {
     if (lastDisplayInterval != (currentTimeMillis / DISPLAY_INTERVAL_MILLIS)) {
       lastDisplayInterval = currentTimeMillis / DISPLAY_INTERVAL_MILLIS;
       if (obsVariant() != ObsVariant::Pro21 || !showPro21ShutdownProgress()) {
-        obsDisplay->showValues(
-          sensorManager->reading(LEFT_SENSOR_ID).minDistance, sensorManager->reading(LEFT_SENSOR_ID).sensorLocation, sensorManager->reading(LEFT_SENSOR_ID).rawDistance,
-          sensorManager->reading(RIGHT_SENSOR_ID).minDistance, sensorManager->reading(RIGHT_SENSOR_ID).sensorLocation, sensorManager->reading(RIGHT_SENSOR_ID).rawDistance, sensorManager->reading(RIGHT_SENSOR_ID).distance,
-          minDistanceToConfirm,
-          voltageMeter->readPercentage(),
-          temperature,
-          lastMeasurements,
-          currentSet->isInsidePrivacyArea,
-          gps.getSpeed(),
-          gps.getValidSatellites()
-        );
+        obsDisplay->showValues(measurementDisplayData(currentSet->isInsidePrivacyArea));
       }
+      obsDisplay->service();
     }
     gps.handle();
     reportBluetooth();
@@ -792,6 +814,7 @@ bool loadConfig(ObsConfig &cfg) {
     obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Config... error ");
     obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Please reboot!");
     while (true) {
+      obsDisplay->service();
       delay(1000);
     }
   }

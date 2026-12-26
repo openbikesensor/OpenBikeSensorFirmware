@@ -112,6 +112,11 @@ jobs:
     - name: Install ESP32 build tools
       run: python -m pip install platformio==6.2.0 esptool==5.3.0 intelhex==2.3.0
 
+    - name: Test display updates with the U8g2 framebuffer
+      run: |
+        pio pkg install -e obs --no-save --library 'olikraus/U8g2@2.36.18'
+        bash tests/display/run.sh
+
     - name: Test WiFi configuration and recovery without a device
       run: |
         pio pkg install -e obs --no-save --library 'bblanchon/ArduinoJson@^7.4.3'

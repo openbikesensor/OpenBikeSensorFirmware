@@ -71,6 +71,7 @@ class Gps {
     double getSpeed() const;
 
     String getHdopAsString() const;
+    int getHdopHundredths() const { return mCurrentGpsRecord.getHdopHundredths(); }
 
     uint16_t getLastNoiseLevel() const;
 

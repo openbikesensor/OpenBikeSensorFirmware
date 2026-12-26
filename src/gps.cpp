@@ -22,6 +22,7 @@
  */
 
 #include "gps.h"
+#include "globals.h"
 #include "utils/gpsCapture.h"
 #include "utils/gpsrecoverystate.h"
 #include "utils/timeutils.h"

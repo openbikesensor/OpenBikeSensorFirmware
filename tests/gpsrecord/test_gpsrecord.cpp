@@ -19,6 +19,7 @@ public:
 int main() {
   TestRecord record;
   record.reset(0, 0, 0);
+  assert(record.getHdopHundredths() == 0);
   assert(record.getLatString().empty());
   assert(record.getLongString().empty());
 
@@ -37,6 +38,7 @@ int main() {
 
   record.setVelocity(1000, 9000000);
   record.setHdop(99);
+  assert(record.getHdopHundredths() == 99);
   assert(record.getSpeedKmHString() == "36.0");
   assert(record.getCourseString() == "90.00000");
   assert(record.getHdopString() == "0.99");
