@@ -3,6 +3,7 @@
 #include "fonts/OBS-Icons.h"
 #include <U8g2lib.h>
 #include <stdio.h>
+#include <algorithm>
 #include <array>
 
 namespace display {
@@ -89,9 +90,18 @@ struct MeasurementView {
 
   void text(const Rect &r, const char *str, Icon font = u8g2_font_7x13B_tr) {
     s.setFont(font);
-    const int x = r.x + (r.width - s.getStrWidth(str)) / 2;
+    int width = s.getStrWidth(str);
+    // Never wrap a negative origin into U8g2's unsigned coordinates or
+    // show a clipped number that could be mistaken for a smaller value.
+    if (width > r.width) {
+      str = "--";
+      s.setFont(u8g2_font_7x13B_tr);
+      width = s.getStrWidth(str);
+    }
+    const int space = r.width - width;
+    const int x = r.x + std::min(space / 2 + dx, space);
     const int y = r.y + (r.height - s.getAscent()) / 2 - 1;
-    s.drawStr(x + dx, y, str);
+    s.drawStr(x, y, str);
   }
 
   void statusBar(bool redraw) {
@@ -150,7 +160,9 @@ struct MeasurementView {
         // columns, retaining the full 58 px height and three clear pixels.
         s.setFont(u8g2_font_logisoso58_tn);
         int x = (96 - 32 * count) / 2 - 3 + dx;
-        for (; *digits; ++digits, x += 32) s.drawGlyph(x, 2, *digits);
+        // The first glyph can start at -3. U8g2 adds the left bearing
+        // in unsigned coordinate space before drawing the visible pixels.
+        for (; *digits; ++digits, x += 32) s.drawGlyph(static_cast<u8g2_uint_t>(x), 2, *digits);
       } else {
         text(area, digits, height == 48 ? u8g2_font_logisoso42_tn : u8g2_font_logisoso30_tn);
       }

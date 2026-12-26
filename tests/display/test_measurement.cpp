@@ -164,6 +164,27 @@ static void checkBattery() {
   }
 }
 
+static void checkLiveWidth() {
+  // The leftmost slot has no space for a negative text origin.
+  auto d = previewData(DisplayDistanceDetail | (unsigned(Field::Speed) << 10));
+  DirtyTiles dirty;
+  for (bool shift : {false, true}) {
+    d.shift = shift;
+    d.speed = -1;
+    drawMeasurement(screen, dirty, d, nullptr);
+    std::array<uint8_t, 1024> missing;
+    memcpy(missing.data(), screen.getBufferPtr(), missing.size());
+    auto old = d;
+    d.speed = 123; // "123km/h" still fits in 42 pixels.
+    drawMeasurement(screen, dirty, d, &old);
+    assert(memcmp(missing.data(), screen.getBufferPtr(), missing.size()));
+    old = d;
+    d.speed = 1234;
+    drawMeasurement(screen, dirty, d, &old);
+    assert(!memcmp(missing.data(), screen.getBufferPtr(), missing.size()));
+  }
+}
+
 static void checkResize() {
   DirtyTiles dirty;
   std::array<uint8_t, 1024> original, minimal;
@@ -275,6 +296,7 @@ int main(int argc, char **argv) {
     }
     assert(screen.getBufferPtr()[128 * 4 + 1 + shift]);
   }
+  checkLiveWidth();
   checkResize();
   checkPreview(argc > 1 ? argv[1] : nullptr);
   for (unsigned layout : {int(DisplaySimple), DisplayLeft | DisplayRight}) {
