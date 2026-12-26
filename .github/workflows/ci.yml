@@ -252,8 +252,8 @@ jobs:
         cp ../src/fonts/LICENSE.txt LICENSE-OpenSans.txt
         cp ../LICENSE LICENSE
         # Match the ESP-IDF and Arduino versions bundled with espressif32 9.0.0.
-        curl -fsSL --retry 3 -o COPYRIGHT-ESP.txt https://raw.githubusercontent.com/espressif/esp-idf/v6.1.1/docs/en/COPYRIGHT.rst
-        curl -fsSL --retry 3 -o LICENSE-ARDUINO-ESP32.md https://raw.githubusercontent.com/espressif/arduino-esp32/4.0.0/LICENSE.md
+        curl -fsSL --retry 3 --retry-all-errors -o COPYRIGHT-ESP.txt https://raw.githubusercontent.com/espressif/esp-idf/v6.1.1/docs/en/COPYRIGHT.rst
+        curl -fsSL --retry 3 --retry-all-errors -o LICENSE-ARDUINO-ESP32.md https://raw.githubusercontent.com/espressif/arduino-esp32/4.0.0/LICENSE.md
         zip --junk-paths ../obs-${{ env.OBS_VERSION }}-initial-flash.zip \
           0x*.bin \
           COPYRIGHT-ESP.txt \
