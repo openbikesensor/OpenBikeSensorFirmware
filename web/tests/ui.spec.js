@@ -926,6 +926,32 @@ test("display settings preview uses unsaved flags and ignores incomplete frames"
   expect(saved).toBe("720");
 });
 
+test("display preserves Nerd fields across mode changes and saves OLED controls", async ({ page }) => {
+  let saved;
+  const bits = 528 | (6 << 10) | (5 << 13) | (4 << 16);
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: { display: bits } }));
+  await page.route("**/api/v1/display/preview?*", (r) => r.fulfill({ body: Buffer.alloc(1024) }));
+  await page.route("**/api/v1/settings/display", (r) => {
+    saved = Number(new URLSearchParams(r.request().postData()).get("bits"));
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.goto("./#display");
+  const mode = page.getByLabel("Ride mode");
+  const left = page.locator("select[name=slotLeft]");
+  await expect(left).toHaveValue("6");
+  await expect(page.locator("select[name=slotMiddle]")).toHaveValue("5");
+  await expect(page.locator("select[name=slotRight]")).toHaveValue("4");
+  await mode.selectOption("12");
+  await expect(left).toBeHidden();
+  await mode.selectOption("528");
+  await expect(left).toHaveValue("6");
+  await left.selectOption("7");
+  await page.locator("input[name=pixelShift]").check();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("#notice")).toHaveText("Saved");
+  expect(saved).toBe(bits | (1 << 10) | (1 << 21));
+});
+
 test("German display preview discards an outdated frame on a narrow phone", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.addInitScript(() => localStorage.setItem("obs.language", "de"));
@@ -933,11 +959,11 @@ test("German display preview discards an outdated frame on a narrow phone", asyn
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
   const image = { contentType: "application/octet-stream", body: Buffer.alloc(1024) };
-  await page.route("**/api/v1/display/preview?bits=0", first.resolve);
+  await page.route("**/api/v1/display/preview?bits=12", first.resolve);
   await page.route("**/api/v1/display/preview?bits=16", second.resolve);
   await page.goto("./#display");
   const initial = await first.promise;
-  await page.locator("input[name=simple]").check();
+  await page.locator("select[name=layout]").selectOption("16");
   await initial.fulfill(image);
   const latest = await second.promise;
   await expect(page.locator("canvas")).toHaveCount(0);

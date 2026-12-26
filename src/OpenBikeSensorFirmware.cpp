@@ -27,6 +27,8 @@
 #include <utils/sdCard.h>
 #include "OpenBikeSensorFirmware.h"
 #include "variant.h"
+#include "displayRide.h"
+#include "fonts/OBS-Icons.h"
 #include "bluetooth/PassMeasurement.h"
 
 #include "SPIFFS.h"
@@ -77,6 +79,8 @@ Config config;
 DisplayDevice* obsDisplay;
 std::unique_ptr<SensorManager> sensorManager;
 static BluetoothManager* bluetoothManager;
+static bool bluetoothStarted;
+static display::Ride ride;
 
 Gps gps;
 
@@ -157,15 +161,15 @@ void setupSensors() {
 
 static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdentifier) {
   if (cfg.getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH)) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Bluetooth ..");
     bluetoothManager = new BluetoothManager;
-    const bool started = bluetoothManager->init(
+    bluetoothStarted = bluetoothManager->init(
       cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME),
       config.sensorOffsets[LEFT_SENSOR_ID],
       config.sensorOffsets[RIGHT_SENSOR_ID],
       batteryPercentage,
       trackUniqueIdentifier);
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), started ? "Bluetooth up" : "Bluetooth failed");
+    obsDisplay->startupIcon(4, bluetoothStarted ? ObsIcons::bleAdv : ObsIcons::warn,
+                            bluetoothStarted ? nullptr : "Bluetooth failed");
   } else {
     bluetoothManager = nullptr;
     ESP_ERROR_CHECK_WITHOUT_ABORT(
@@ -322,7 +326,10 @@ static bool pro21RequestsServerMode() {
 }
 
 static void waitForGpsFix(bool pro21) {
-  while (!gps.hasFix(obsDisplay)) {
+  const uint32_t started = millis();
+  uint32_t lastDetails = started;
+  bool details = false;
+  while (!gps.hasFix()) {
     obsDisplay->service();
     currentTimeMillis = millis();
     gps.handle();
@@ -334,10 +341,15 @@ static void waitForGpsFix(bool pro21) {
         continue;
       }
     }
-    gps.showWaitStatus(obsDisplay);
+    if (currentTimeMillis - started >= 7000 && currentTimeMillis - lastDetails >= 1000) {
+      if (!details) obsDisplay->clear();
+      details = true;
+      lastDetails = currentTimeMillis;
+      gps.showWaitStatus();
+      obsDisplay->showTextOnGrid(0, 5, "Press to skip");
+    }
     if (pro21 ? button.gotPressed() : button.read() == HIGH) {
       log_d("Skipped get GPS...");
-      obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "...skipped");
       break;
     }
   }
@@ -360,8 +372,7 @@ void setup() {
   const bool pro21 = variant == ObsVariant::Pro21;
   setupHardware(variant);
 
-  obsDisplay->showLogo();
-  obsDisplay->showTextOnGrid(2, obsDisplay->startLine(), OBSVersion);
+  obsDisplay->showLogo(OBSVersion);
 
   const bool serverModeRequestedAtPowerOn = pro21 && pro21RequestsServerMode();
   if (pro21) {
@@ -371,13 +382,13 @@ void setup() {
 
   voltageMeter = new VoltageMeter; // takes a moment, so do it here
   if (voltageMeter->hasReadings()) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(),
-                                "Battery: " + String(voltageMeter->read(), 1) + "V");
+    const int percent = voltageMeter->readPercentage();
+    obsDisplay->startupIcon(3, percent > 80 ? ObsIcons::battery4 : percent > 55 ? ObsIcons::battery3 :
+                            percent > 30 ? ObsIcons::battery2 : percent > 10 ? ObsIcons::battery1 : ObsIcons::battery0);
     delay(333); // Added for user experience
   }
   if (voltageMeter->isWarningLevel()) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "LOW BAT");
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "WARNING!");
+    obsDisplay->startupIcon(3, ObsIcons::batteryLow, "Low battery");
     delay(5000);
   }
 
@@ -391,11 +402,8 @@ void setup() {
   // Handle SD
   //##############################################################
   int8_t sdCount = 0;
-  obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "SD...");
   while (!ObsSD::mount()) {
-    sdCount++;
-    obsDisplay->showTextOnGrid(2,
-                               obsDisplay->currentLine(), "SD... error " + String(sdCount));
+    if (++sdCount == 1) obsDisplay->startupIcon(1, ObsIcons::sdMissing, "SD unavailable");
     if (button.read() == HIGH || sdCount > 10) {
       break;
     }
@@ -403,7 +411,7 @@ void setup() {
   }
 
   if (ObsSD::mount()) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "SD... OK");
+    obsDisplay->startupIcon(1, ObsIcons::sd, sdCount ? OBSVersion : nullptr);
   }
   delay(333); // Added for user experience
 
@@ -429,7 +437,7 @@ void setup() {
   }
 
   if (serverModeRequestedAtPowerOn || button.read() == HIGH || triggerServerMode) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Start Server");
+    obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
     ESP_ERROR_CHECK_WITHOUT_ABORT(
       esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
 
@@ -442,28 +450,24 @@ void setup() {
   }
   SPIFFS.end();
   WiFiGenericClass::mode(WIFI_OFF);
-  obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Start GPS...");
   gps.begin();
-  if (gps.getValidMessageCount() > 0) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Start GPS OK");
-  } else {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Start GPS ??");
-  }
+  const bool alive = gps.getValidMessageCount() > 0;
+  obsDisplay->startupIcon(0, alive ? ObsIcons::gpsSatellite : ObsIcons::gpsError,
+                          alive ? nullptr : "GPS not responding");
 
   //##############################################################
   // Prepare CSV file
   //##############################################################
 
-  obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "CSV file...");
   const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
 
 
   if (ObsSD::mount()) {
     writer = new CSVFileWriter;
     writer->writeHeader(trackUniqueIdentifier);
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "CSV file... OK");
+    obsDisplay->startupIcon(2, ObsIcons::record);
   } else {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "CSV. skipped");
+    obsDisplay->startupIcon(2, ObsIcons::recordOff, "Recording disabled");
   }
 
   gps.handle();
@@ -480,8 +484,6 @@ void setup() {
   gps.handle();
 
   setupBluetooth(cfg, trackUniqueIdentifier);
-  obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Wait for GPS");
-  obsDisplay->newLine();
   gps.handle();
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
@@ -566,29 +568,47 @@ void writeDataset(const uint8_t confirmationSensorID, DataSet *dataset) {
 static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
   const auto &left = sensorManager->reading(LEFT_SENSOR_ID);
   const auto &right = sensorManager->reading(RIGHT_SENSOR_ID);
-  const double speed = gps.getSpeed();
-  display::MeasurementData data{};
+  const auto fix = gps.getCurrentGpsRecord();
+  const bool fresh = gps.getValidMessageCount() && millis() - fix.getCreatedAtMillisTicks() < 3000;
+  const bool valid = fresh && fix.hasValidFix();
+  static bool hadFix = false;
+  hadFix |= valid;
+  const int hdop = gps.getHdopHundredths();
+  using namespace display;
+  MeasurementData data{};
   data.options = config.displayConfig;
-  data.distance = minDistanceToConfirm == MAX_SENSOR_VALUE ? left.minDistance : minDistanceToConfirm;
-  data.right = right.distance ? right.distance : MAX_SENSOR_VALUE;
   data.rawLeft = left.rawDistance;
   data.rawRight = right.rawDistance;
   data.rate = lastMeasurements;
-  data.pressed = numButtonReleased;
-  data.confirmed = confirmedMeasurements;
-  data.speed = speed >= 0 ? int(speed) : -1;
-  data.satellites = gps.getValidSatellites();
-  data.battery = voltageMeter->readPercentage();
+  data.confirmed = numButtonReleased;
+  data.speed = valid ? int(gps.getSpeed()) : -1;
+  data.satellites = fresh ? gps.getValidSatellites() : -1;
+  data.gps = !gps.getValidMessageCount() ? Reception::Missing :
+             !valid ? (hadFix ? Reception::Lost : Reception::Searching) :
+             hdop > 0 && hdop <= 100 ? Reception::Excellent :
+             hdop > 0 && hdop <= 200 ? Reception::Good : Reception::Basic;
+  data.ble = !bluetoothStarted ? Bluetooth::Off :
+             bluetoothManager->hasConnectedClients() ? Bluetooth::Connected : Bluetooth::Advertising;
+  data.sd = !writer ? Storage::Missing : writer->writeFailed() ? Storage::Error : Storage::Ready;
   data.temperature = isfinite(temperature) ? int(temperature) : INT16_MIN;
+  data.battery = voltageMeter->readPercentage();
+  if (mode(data.options) == Mode::Nerd && data.battery >= 0 &&
+      (field(data.options, 0) == Field::Voltage || field(data.options, 1) == Field::Voltage ||
+       field(data.options, 2) == Field::Voltage))
+    data.centivolts = lround(voltageMeter->read() * 100);
+  else data.centivolts = -1;
   data.insidePrivacyArea = insidePrivacyArea;
-#ifdef NERD_GPS
-  data.hdop = gps.getHdopHundredths();
-  data.noise = gps.getLastNoiseLevel();
-#elif defined(NERD_VOLT)
-  data.centivolts = lroundf(voltageMeter->read() * 100);
-#elif defined(NERD_HEAP)
-  data.freeKiB = ESP.getFreeHeap() / 1024;
-#endif
+  data.recording = data.sd == Storage::Ready &&
+                   !(insidePrivacyArea && (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy)));
+  data.warning = data.sd != Storage::Ready || (data.battery >= 0 && data.battery <= 5) ||
+                 (bluetoothManager && !bluetoothStarted) || data.gps == Reception::Missing;
+  if (data.options & AutoContrast) {
+    const auto now = time(nullptr);
+    const int hour = now / 3600 % 24;
+    data.night = now > TimeUtils::PAST_TIME && (hour < 6 || hour >= 19);
+  }
+  ride.update(data, currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
+  if (obsVariant() == ObsVariant::Pro21) data.shift = false;
   return data;
 }
 
@@ -669,8 +689,7 @@ void loop() {
     reportBluetooth();
 
     if (button.gotPressed()) { // after button was released, detect long press here
-      // immediate user feedback - we start the action
-      obsDisplay->highlight();
+      ride.confirm(currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
 
       transmitConfirmedData = true;
       numButtonReleased++;
@@ -707,7 +726,7 @@ void loop() {
           currentSet->millis,
           TimeUtils::dateTimeToString(TimeUtils::gpsToUtc(currentSet->gpsRecord.getWeek(), currentSet->gpsRecord.getTow() / 1000)).c_str(),
           TimeUtils::dateTimeToString(currentSet->time).c_str(),
-          loops, dataBuffer.size(), writer->getWriteTimeMillis(),
+          loops, dataBuffer.size(), writer ? writer->getWriteTimeMillis() : 0,
           currentTimeMillis - startTimeMillis, lastMeasurements);
     dataBuffer.push(currentSet.release());
   } else {
@@ -807,12 +826,10 @@ static bool isSpiffsErased() {
 
 bool loadConfig(ObsConfig &cfg) {
   bool isNew = false;
-  obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Config... ");
 
   if (!SPIFFS.begin(false) && !(isSpiffsErased() && SPIFFS.format() && SPIFFS.begin(false))) {
     log_e("An Error has occurred while mounting SPIFFS");
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Config... error ");
-    obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "Please reboot!");
+    obsDisplay->startupIcon(5, ObsIcons::error, "Config error - reboot");
     while (true) {
       obsDisplay->service();
       delay(1000);
@@ -822,15 +839,15 @@ bool loadConfig(ObsConfig &cfg) {
   SPI.begin(18, 19, 23, 5);
   SPI.setDataMode(SPI_MODE0);
   if (ObsSD::mount() && SD.exists("/obs.json")) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Init from SD.");
+    obsDisplay->startupIcon(5, ObsIcons::sd, "Init from SD.");
     log_i("Configuration init from SD.");
     delay(1000);
     File f = SD.open("/obs.json");
     if (cfg.loadConfig(f)) {
       cfg.saveConfig();
-      obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "done.");
+      obsDisplay->startupIcon(5, ObsIcons::ok, "done.");
     } else {
-      obsDisplay->showTextOnGrid(2, obsDisplay->newLine(), "format error.");
+      obsDisplay->startupIcon(5, ObsIcons::error, "format error.");
     }
     f.close();
     SD.remove("/obs.json");
@@ -842,7 +859,7 @@ bool loadConfig(ObsConfig &cfg) {
 
   log_i("Load cfg");
   if (!cfg.loadConfig()) {
-    obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), "Config...RESET");
+    obsDisplay->startupIcon(5, ObsIcons::warn, "Config...RESET");
     isNew = true;
     cfg.saveConfig(); // save the new config - next boot will allow obs mode
   }
@@ -864,10 +881,5 @@ bool loadConfig(ObsConfig &cfg) {
   }
 
   delay(333); // Added for user experience
-  char buffer[32];
-  snprintf(buffer, sizeof(buffer), "<%02d| - |%02d>",
-           config.sensorOffsets[LEFT_SENSOR_ID],
-           config.sensorOffsets[RIGHT_SENSOR_ID]);
-  obsDisplay->showTextOnGrid(2, obsDisplay->currentLine(), buffer);
   return isNew;
 }

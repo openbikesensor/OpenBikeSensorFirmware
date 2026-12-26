@@ -127,7 +127,13 @@ void testDisplay(Request *, Response *res) {
 }
 
 void testSd(Request *, Response *res) {
+  // Only the explicit SD test updates the display. Keep the timed write
+  // free of display traffic and leave self-test polling passive.
+  obsDisplay->showTextOnGrid(0, 4, "SD test");
+  obsDisplay->drawProgressBar(5, 0);
   const uint32_t elapsed = ObsSD::testWriteMicros();
+  obsDisplay->drawProgressBar(5, elapsed ? 100 : 0);
+  obsDisplay->showTextOnGrid(0, 4, elapsed ? "SD OK" : "SD error");
   if (!elapsed) return fail(res, "sdTestFailed", 503);
   JsonDocument d;
   d["bytes"] = ObsSD::testBytes;
@@ -383,7 +389,7 @@ bool number(const String &value, double low, double high, bool integer = true) {
 
 void displayPreview(Request *req, Response *res) {
   const String bits = req->query("bits", "");
-  if (!number(bits, 0, 1023)) return fail(res, "invalid");
+  if (!number(bits, 0, display::OptionsMask)) return fail(res, "invalid");
   res->setHeader("Content-Type", "application/octet-stream");
   display::writePreview(display::previewData(bits.toInt()), [&](const uint8_t *row, size_t size) {
     return res->write(row, size) == size;
@@ -444,12 +450,12 @@ bool edit(C &c, Request *req, const String &section) {
     c.setProperty(0, C::PROPERTY_CONFIRMATION_TIME_SECONDS, int(get("seconds").toInt()));
     c.setBitMaskProperty(0, C::PROPERTY_DISPLAY_CONFIG, DisplaySwapSensors, checked("swap"));
   } else if (section == "display" || section == "privacy") {
-    bool display = section == "display";
-    auto &key = display ? C::PROPERTY_DISPLAY_CONFIG : C::PROPERTY_PRIVACY_CONFIG;
-    uint mask = display ? (1023u ^ DisplaySwapSensors) : 15u;
-    if (!number(get("bits"), 0, 1023)) return false;
+    const bool isDisplay = section == "display";
+    auto &key = isDisplay ? C::PROPERTY_DISPLAY_CONFIG : C::PROPERTY_PRIVACY_CONFIG;
+    uint mask = isDisplay ? (display::OptionsMask ^ DisplaySwapSensors) : 15u;
+    if (!number(get("bits"), 0, isDisplay ? display::OptionsMask : 15)) return false;
     uint bits = get("bits").toInt();
-    if (!display && (bits % 8 != 1 && bits % 8 != 2 && bits % 8 != 4)) return false;
+    if (!isDisplay && (bits % 8 != 1 && bits % 8 != 2 && bits % 8 != 4)) return false;
     c.setProperty(0, key, int((c.getProperty<uint>(key) & ~mask) | (bits & mask)));
   } else if (section == "zone") {
     int count = c.getNumberOfPrivacyAreas(0);

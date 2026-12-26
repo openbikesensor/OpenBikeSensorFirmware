@@ -121,7 +121,8 @@ int DisplayDevice::i2cError() const {
 }
 
 DisplayDevice::DisplayDevice(ObsVariant variant) {
-  mFlipped = variant != ObsVariant::Pro21;
+  mOled = variant != ObsVariant::Pro21;
+  mFlipped = mOled;
   mContrast = variant == ObsVariant::Pro21 ? 112 : 74;
   if (variant == ObsVariant::Pro21) {
     static U8G2_ST7567_JLX12864_F_4W_HW_SPI lcd(U8G2_R0, 12, 27, 4);
@@ -170,7 +171,7 @@ void DisplayDevice::flush() {
     gpio = savedGpio;
     m_display->setFlipMode(mFlipped);
     m_display->setContrast(mContrast);
-    m_display->sendF("c", (mInverted != mHighlighted) ? 0xa7 : 0xa6);
+    m_display->sendF("c", mInverted ? 0xa7 : 0xa6);
     m_display->setPowerSave(0);
     mNeedsInit = !transferOk();
   }
@@ -199,29 +200,17 @@ uint32_t DisplayDevice::testTransfer() {
 }
 
 void DisplayDevice::service() {
-  if (mHighlighted && int32_t(millis() - mHighlightTill) >= 0) {
-    mHighlighted = false;
-    applyInversion();
-  }
   if (mRecovery.pending()) flush();
 }
 
 void DisplayDevice::applyInversion() {
   if (!mRecovery.pending()) {
-    m_display->sendF("c", (mInverted != mHighlighted) ? 0xa7 : 0xa6);
+    m_display->sendF("c", mInverted ? 0xa7 : 0xa6);
     if (transferOk()) return;
   }
   mNeedsInit = true;
   mDirty.markAll();
   flush();
-}
-
-void DisplayDevice::highlight(uint32_t duration) {
-  mHighlightTill = millis() + duration;
-  if (!mHighlighted) {
-    mHighlighted = true;
-    applyInversion();
-  }
 }
 
 void DisplayDevice::flipScreen() {
@@ -252,9 +241,50 @@ void DisplayDevice::clear() {
   flush();
 }
 
-void DisplayDevice::showLogo() {
-  m_display->drawXBM(0, 0, OBSLogo_width, OBSLogo_height, OBSLogo);
-  mDirty.mark({0, 0, OBSLogo_width, OBSLogo_height});
+void DisplayDevice::showLogo(const char *version) {
+  resetBuffer();
+  // The original bitmap contains the logo in its left 64 columns.
+  m_display->drawXBMP(32, 0, OBSLogo_width, 55, OBSLogo + 4 * (OBSLogo_width / 8));
+  m_display->setFont(SMALL_FONT);
+  m_display->drawStr(std::max(0, (128 - int(m_display->getStrWidth(version))) / 2), 55, version);
+  flush();
+}
+
+void DisplayDevice::startupIcon(unsigned slot, const uint8_t *icon, const char *error) {
+  const int left = slot < 3 ? 8 : 104;
+  const int top = (slot % 3) * 18;
+  m_display->setDrawColor(BLACK);
+  m_display->drawBox(left, top, 16, 16);
+  m_display->setDrawColor(WHITE);
+  m_display->drawXBMP(left, top, 16, 16, icon);
+  mDirty.mark({left, top, 16, 16});
+  if (error) {
+    m_display->setDrawColor(BLACK);
+    m_display->drawBox(0, 54, 128, 10);
+    m_display->setDrawColor(WHITE);
+    m_display->setFont(SMALL_FONT);
+    m_display->drawStr(4, 55, error);
+    mDirty.mark({0, 54, 128, 10});
+  }
+  flush();
+}
+
+void DisplayDevice::showNetwork(const uint8_t *icon, const String &ssid, const String &ip, bool ap) {
+  resetBuffer();
+  m_display->drawXBMP(0, 0, 16, 16, icon);
+  if (ssid.length() > 15) {
+    // The device AP name ends with its unique identifier.
+    m_display->setFont(u8g2_font_5x7_tr);
+    m_display->drawStr(19, 0, ssid.substring(0, 21).c_str());
+    m_display->drawStr(19, 8, ssid.substring(21).c_str());
+  } else {
+    m_display->setFont(u8g2_font_7x13B_tr);
+    m_display->drawStr(19, 1, ssid.c_str());
+  }
+  m_display->setFont(u8g2_font_7x13B_tr);
+  m_display->drawStr(4, 16, ip.c_str());
+  // Keep the bottom rows available for authentication and progress.
+  if (ap) stageText(0, 3, "AP pass: 12345678", SMALL_FONT);
   flush();
 }
 
@@ -303,16 +333,19 @@ void DisplayDevice::clearTextLine(uint8_t y) {
   for (int x = 0; x < 4; ++x) cleanGridCell(x, y);
 }
 
-uint8_t DisplayDevice::newLine() {
-  if (mCurrentLine < 5) return ++mCurrentLine;
-  for (int i = 0; i < 5; ++i) {
-    stageText(2, i, grid[2][i + 1].text, SMALL_FONT);
-  }
-  flush();
-  return mCurrentLine;
-}
-
 void DisplayDevice::showValues(const display::MeasurementData &data) {
+  if (mOled) { // SSD1306 only
+    const uint8_t contrast = data.stopped && (data.options & display::DimStopped) ? 8 :
+                             data.night ? 30 : 74;
+    if (contrast != mContrast) {
+      mContrast = contrast;
+      if (!mRecovery.pending()) m_display->setContrast(contrast);
+      if (mRecovery.pending() || !transferOk()) {
+        mNeedsInit = true;
+        mDirty.markAll();
+      }
+    }
+  }
   if (!mRiding || data.options != mPrevious.options) resetBuffer();
   display::drawMeasurement(*m_display, mDirty, data, mRiding ? &mPrevious : nullptr);
   mPrevious = data;

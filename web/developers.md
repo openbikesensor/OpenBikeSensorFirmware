@@ -25,7 +25,7 @@ bash tests/display/run.sh .pio/display-frames
 python3 web/dev/server.py --display-frames .pio/display-frames
 ```
 
-Open [Display settings](https://127.0.0.1:8080/#display) and change the checkboxes without saving. Rerun the first command after changing fonts or rendering code, then reload. The native test compares each preview with a full firmware render before exporting the 128 layout combinations. Without the directory the fixture server uses a simple test pattern. The local self-test always uses a synthetic live image.
+Open [Display settings](https://127.0.0.1:8080/#display) and switch modes and live fields without saving. Rerun the first command after changing fonts or rendering code, then reload. The native test compares each preview with a full firmware render before exporting the 128 legacy masks and the 512 Nerd field encodings (including defaults). Without the directory the fixture server uses a simple test pattern. The local self-test always uses a synthetic live image.
 
 On the device, `GET /api/v1/display/preview?bits=528` renders sample measurements off-screen with the same code as the riding view. `GET /api/v1/selftest/frame` reads the current logical image only while its preview is open. The browser decodes both as 1,024 bytes with pixel (x, y) in bit `y % 8` of byte `128 * floor(y / 8) + x`. Live images can contain private information. Keep them out of logs and support reports.
 

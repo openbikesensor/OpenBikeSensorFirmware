@@ -104,7 +104,7 @@ class GpsRecord {
     bool mVelocitySet = false;
     bool mInfoSet = false;
     bool mHdopSet = false;
-    uint32_t mCreatedAtMillisTicks;
+    uint32_t mCreatedAtMillisTicks = 0;
     static const int32_t pow10[10];
     static String toScaledString(int32_t value, uint16_t scale);
 };

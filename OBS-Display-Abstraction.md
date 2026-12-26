@@ -1,8 +1,14 @@
 # OpenBikeSensor firmware — Display abstraction
 
-**Team handover · 2026-12-26 · `feature/oled`**
+**Riding layout update · feature/oled**
 
-The Classic bench unit runs the regular `obs` build with display diagnostics and both web previews. The transfer and measurement changes landed in `0d4749d`. The current branch retains the existing riding layouts and configuration flags. Minimal, Standard and Nerd in section 6 are design targets. No settings migration has shipped.
+The renderer now implements Minimal, Standard and Nerd. The original abstraction handover, hardware timings and initial scope below describe the preceding firmware. Repeat the bench measurements before using them to estimate the new layouts.
+
+- [Mode selection](src/displayOptions.h) reads the existing integer without rewriting flash. Detail wins over Simple (528 → Nerd), Simple alone selects Minimal (16), and other masks select Standard (saved as 12). Swap, inversion and rotation retain their bits.
+- Each Nerd position uses three bits starting at bit 10, 13 or 16. Zero selects the positional default. Codes 1–7 select raw left, Hz, raw right, satellites, km/h, volts or confirmation count. Bits 19–21 enable UTC night contrast, stationary dimming and minute-by-minute pixel shift on OLED. The web settings and preview use the same mask.
+- [Ride state](src/displayRide.h) holds only display feedback. The existing measurement loop owns expiry and confirmation. A second confirmation replaces the one-second feedback immediately. Missing measurements show dashes. A fresh GPS speed below 1 km/h for 30 seconds opens the summary. Motion, invalid speed or a confirmation restores the riding view.
+- Startup uses the centered logo and side icons. GPS diagnostics open after seven seconds of acquisition. Network details leave the bottom rows available for the PIN and progress. The explicit SD test uses the same progress bar as uploads, updates and shutdown. Passive self-test polling remains read-only.
+- Native tests exercise the legacy masks, all 512 field encodings, changed tile spans, wide digits, repeated confirmation and timer wraparound. Hardware checks for contrast, readability, SPI shutdown, I²C recovery and sampling gaps remain open.
 
 ### Where to start
 
@@ -295,7 +301,7 @@ Open [local display settings](https://127.0.0.1:8080/#display). Regenerate the f
 python3 tools/obs_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --no-csv --no-ble --https-burst 0 --https-routes
 ```
 
-## 8. Next steps
+## 8. Original handover checklist (historical)
 
 1. Extend the snapshot and preview fixtures together when adding held and confirmed distances. Test marker-only changes, a second immediate confirmation, and live readings changing under a held minimum. Decide how existing flag combinations map to the new layouts before changing saved settings.
 2. Split the detail row into independent fields when redesigning it. It currently redraws as one area. Measure the effect on Classic before adding scheduling or bus complexity.

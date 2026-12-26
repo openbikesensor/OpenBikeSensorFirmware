@@ -27,6 +27,7 @@
 // only if provided appropriate credit to the author and link to the original article.
 
 #include <configServer.h>
+#include "fonts/OBS-Icons.h"
 #include <OpenBikeSensorFirmware.h>
 #include <uploader.h>
 #include <esp_ota_ops.h>
@@ -393,21 +394,9 @@ static const char* const configIndex =
   "<h3>Measurement Display</h3>"
   "Confirmation Time Window<br>(time in seconds to confirm until a new measurement starts)<input name='confirmationTimeWindow' placeholder='Seconds' value='{confirmationTimeWindow}'>"
   "<hr>"
-  "Simple Mode<br>(all measurement display options below are ignored)<input type='checkbox' name='displaySimple' {displaySimple}>"
-  "<hr>"
-  "Show Left Measurement<input type='checkbox' name='displayLeft' {displayLeft}>"
-  "<hr>"
-  "Show Right Measurement<input type='checkbox' name='displayRight' {displayRight}>"
-  "<hr>"
-  "Show Satellites<input type='checkbox' name='displayGPS' {displayGPS}>"
-  "<hr>"
-  "Show Velocity<input type='checkbox' name='displayVELO' {displayVELO}>"
-  "<hr>"
-  "Show Confirmation Stats<input type='checkbox' name='displayNumConfirmed' {displayNumConfirmed}>"
-  "<hr>"
-  "Show raw details for distance sensors <input type='checkbox' name='displayDistanceDetail' {displayDistanceDetail}>"
-  "<small>Displays raw, unfiltered distance sensor reading in cm (L=left/R=right) "
-  "and reading-cycles per second (F) in the form <code>LLL|FF|RRR</code> in the 2nd display line.</small>"
+  "Ride mode <select name='rideMode'><option {minimal}>Minimal</option>"
+  "<option {standard}>Standard</option><option {nerd}>Nerd</option></select>"
+  "<br><a href='/#display'>Live fields and OLED settings</a>"
   "<h3>Privacy Options</h3>"
   "<label for='absolutePrivacy'>Dont record at all in privacy areas</label>"
   "<input type='radio' id='absolutePrivacy' name='privacyOptions' value='absolutePrivacy' {absolutePrivacy}>"
@@ -580,43 +569,24 @@ static uint32_t fingerprintSince;
 void updateDisplay(DisplayDevice * const display, String action = "") {
   showingFingerprint = false;
   if (action.isEmpty()) {
-    display->showTextOnGrid(0, 0, "Ver.:");
-    display->showTextOnGrid(1, 0, OBSVersion);
-
-    if (WiFi.status() == WL_CONNECTED) {
-      display->showTextOnGrid(0, 1, "SSID:");
-      display->showTextOnGrid(1, 1, WiFi.SSID());
-      display->showTextOnGrid(0, 2, "IP:");
-      display->showTextOnGrid(1, 2, WiFi.localIP().toString());
-    } else if (WiFiGenericClass::getMode() == WIFI_MODE_AP || WiFiGenericClass::getMode() == WIFI_MODE_APSTA) {
-      // OK??
-      display->showTextOnGrid(0, 1, "AP: " + WiFi.softAPSSID());
-      display->showTextOnGrid(0, 2, "IP:");
-      display->showTextOnGrid(1, 2, WiFi.softAPIP().toString());
-      display->showTextOnGrid(0, 3, "Pass:");
-      display->showTextOnGrid(1, 3, "12345678");
-    } else {
-      display->showTextOnGrid(0, 1, "wifi issue");
-      display->showTextOnGrid(0, 2, WiFi.softAPIP().toString());
-      display->showTextOnGrid(0, 3, "AP: " + WiFi.softAPSSID());
-      display->showTextOnGrid(0, 4, "PW: 12345678");
-      log_w("Unexpected wifi mode %d ", WiFiGenericClass::getMode());
-    }
+    const bool connected = WiFi.status() == WL_CONNECTED;
+    const auto mode = WiFiGenericClass::getMode();
+    const bool ap = !connected && (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA);
+    display->showNetwork(connected ? ObsIcons::wifi : ap ? ObsIcons::wifiAp : ObsIcons::wifiError,
+                         connected ? WiFi.SSID() : ap ? WiFi.softAPSSID() : String("Wi-Fi error"),
+                         connected ? WiFi.localIP().toString() : WiFi.softAPIP().toString(), ap);
   } else {
+    display->clear();
     display->showTextOnGrid(0, 0,
                                theObsConfig->getProperty<String>(ObsConfig::PROPERTY_OBS_NAME));
     display->showTextOnGrid(0, 1, "IP:");
     display->showTextOnGrid(1, 1, getIp());
-    display->showTextOnGrid(1, 2, "");
     display->showTextOnGrid(0, 2, action);
-    display->showTextOnGrid(0, 3, "");
-    display->showTextOnGrid(1, 3, "");
   }
 }
 
 
 static void showNetworkDetails() {
-  obsDisplay->clear();
   updateDisplay(obsDisplay);
   obsDisplay->showTextOnGrid(0, 5, "Tap: TLS fingerprint");
 }
@@ -1091,14 +1061,6 @@ void startServer(ObsConfig *obsConfig) {
   OBS_ID_SHORT = "OBS-" + String((uint16_t)(ESP.getEfuseMac() >> 32), HEX);
   OBS_ID_SHORT.toUpperCase();
 
-  obsDisplay->clear();
-  obsDisplay->showTextOnGrid(0, 0, "Ver.:");
-  obsDisplay->showTextOnGrid(1, 0, OBSVersion);
-
-  obsDisplay->showTextOnGrid(0, 1, "SSID:");
-  obsDisplay->showTextOnGrid(1, 1,
-                             theObsConfig->getProperty<String>(ObsConfig::PROPERTY_WIFI_SSID));
-
   // We don't really need persistent wifi config from the ESP
   // - it will even potentially leave wifi credentials on ESPs.
   // additionally it can break softAP during ESP-Framework upgrades.
@@ -1114,13 +1076,14 @@ void startServer(ObsConfig *obsConfig) {
   obsImprov->setStarting(true);
   handleConfigSerial(false);
 
-  obsDisplay->showTextOnGrid(0, 3, "Start GPS...");
+  obsDisplay->startupIcon(0, ObsIcons::gpsSearch);
   gps.setStartupPoll([] {
     if (Serial.available()) handleConfigSerial(false);
   });
   gps.begin();
   gps.setStatisticsIntervalInSeconds(2);
   gps.setStartupPoll(nullptr);
+  obsDisplay->startupIcon(0, gps.getValidMessageCount() ? ObsIcons::gpsSatellite : ObsIcons::gpsError);
 
   // A missing echo is itself a useful diagnostic. Allow a measurement
   // cycle but do not make readiness depend on a working sensor or Wi-Fi.
@@ -1748,27 +1711,19 @@ static void handleWifiSave(Request *req, Response *res) {
 static void handleConfigSave(Request * req, Response * res) {
   const auto &params = req->fields;
 
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplaySatellites,
-                                   getParameter(params, "displayGPS") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayVelocity,
-                                   getParameter(params, "displayVELO") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplaySimple,
-                                   getParameter(params, "displaySimple") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayLeft,
-                                   getParameter(params, "displayLeft") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayRight,
-                                   getParameter(params, "displayRight") == "on");
-  // NOT a display setting!?
+  const String mode = getParameter(params, "rideMode");
+  if (mode == "Minimal" || mode == "Standard" || mode == "Nerd") {
+    const unsigned bits = mode == "Minimal" ? DisplaySimple :
+                          mode == "Standard" ? DisplayLeft | DisplayRight : DisplaySimple | DisplayDistanceDetail;
+    const unsigned old = theObsConfig->getProperty<uint>(ObsConfig::PROPERTY_DISPLAY_CONFIG);
+    theObsConfig->setProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, int((old & ~display::LayoutMask) | bits));
+  }
   theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplaySwapSensors,
                                    getParameter(params, "displaySwapSensors") == "on");
   theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayInvert,
                                    getParameter(params, "displayInvert") == "on");
   theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayFlip,
                                    getParameter(params, "displayFlip") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayNumConfirmed,
-                                   getParameter(params, "displayNumConfirmed") == "on");
-  theObsConfig->setBitMaskProperty(0, ObsConfig::PROPERTY_DISPLAY_CONFIG, DisplayDistanceDetail,
-                                   getParameter(params, "displayDistanceDetail") == "on");
   theObsConfig->setProperty(0, ObsConfig::PROPERTY_CONFIRMATION_TIME_SECONDS,
                             atoi(getParameter(params, "confirmationTimeWindow").c_str()));
   theObsConfig->setProperty(0, ObsConfig::PROPERTY_BLUETOOTH,
@@ -1819,27 +1774,17 @@ static void handleConfig(Request *, Response * res) {
 
   const uint displayConfig = (uint) theObsConfig->getProperty<uint>(
     ObsConfig::PROPERTY_DISPLAY_CONFIG);
-  bool displaySimple = displayConfig & DisplaySimple;
-  bool displayGPS = displayConfig & DisplaySatellites;
-  bool displayLeft = displayConfig & DisplayLeft;
-  bool displayRight = displayConfig & DisplayRight;
-  bool displayVelo = displayConfig & DisplayVelocity;
+  const auto layout = display::mode(displayConfig);
+  replaceHtml(html, "{minimal}", layout == display::Mode::Minimal ? "selected" : "");
+  replaceHtml(html, "{standard}", layout == display::Mode::Standard ? "selected" : "");
+  replaceHtml(html, "{nerd}", layout == display::Mode::Nerd ? "selected" : "");
   bool displaySwapSensors = displayConfig & DisplaySwapSensors;
   bool displayInvert = displayConfig & DisplayInvert;
   bool displayFlip = displayConfig & DisplayFlip;
-  bool displayNumConfirmed = displayConfig & DisplayNumConfirmed;
-  bool displayDistanceDetail = displayConfig & DisplayDistanceDetail;
 
-  replaceHtml(html, "{displaySimple}", displaySimple ? "checked" : "");
-  replaceHtml(html, "{displayGPS}", displayGPS ? "checked" : "");
-  replaceHtml(html, "{displayVELO}", displayVelo ? "checked" : "");
-  replaceHtml(html, "{displayLeft}", displayLeft ? "checked" : "");
-  replaceHtml(html, "{displayRight}", displayRight ? "checked" : "");
   replaceHtml(html, "{displaySwapSensors}", displaySwapSensors ? "checked" : "");
   replaceHtml(html, "{displayInvert}", displayInvert ? "checked" : "");
   replaceHtml(html, "{displayFlip}", displayFlip ? "checked" : "");
-  replaceHtml(html, "{displayNumConfirmed}", displayNumConfirmed ? "checked" : "");
-  replaceHtml(html, "{displayDistanceDetail}", displayDistanceDetail ? "checked" : "");
 
   replaceHtml(html, "{bluetooth}",
                theObsConfig->getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH) ? "checked" : "");
@@ -2503,8 +2448,10 @@ static bool checkHttpPin(const String &incomingPassword) {
     theObsConfig->saveConfig();
   }
 
+  static bool pinVisible = false;
   if (httpPin.length() && incomingPassword == httpPin) {
-    obsDisplay->cleanGridCell(1, 3);
+    if (pinVisible) showNetworkDetails();
+    pinVisible = false;
     return true;
   }
 
@@ -2516,7 +2463,9 @@ static bool checkHttpPin(const String &incomingPassword) {
   // Intentionally expose the PIN over USB as well as on the display.
   // It guards against unexpected remote access, not possession of a lost device.
   log_i("HTTP password: %s", httpPin.c_str());
-  obsDisplay->showTextOnGrid(1, 3, httpPin, MEDIUM_FONT);
+  pinVisible = true;
+  obsDisplay->showTextOnGrid(0, 3, "PIN");
+  obsDisplay->showTextOnGrid(1, 3, httpPin, httpPin.length() > 7 ? u8g2_font_7x13B_tr : MEDIUM_FONT);
   return false;
 }
 

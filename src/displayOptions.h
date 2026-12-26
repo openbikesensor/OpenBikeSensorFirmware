@@ -13,3 +13,24 @@ enum DisplayOptions {
   DisplayNumConfirmed = 0x100, //256
   DisplayDistanceDetail = 0x200 // 512
 };
+
+// Keep the low ten bits readable by older firmware. Zero in a field means
+// the original left/rate/right assignment for that position.
+namespace display {
+constexpr unsigned LayoutMask = DisplaySatellites | DisplayVelocity | DisplayLeft | DisplayRight |
+                                DisplaySimple | DisplayNumConfirmed | DisplayDistanceDetail;
+enum class Mode { Minimal, Standard, Nerd };
+constexpr Mode mode(unsigned bits) {
+  return bits & DisplayDistanceDetail ? Mode::Nerd :
+         bits & DisplaySimple ? Mode::Minimal : Mode::Standard;
+}
+enum class Field { Default, Left, Rate, Right, Satellites, Speed, Voltage, Confirmations };
+constexpr Field field(unsigned bits, unsigned index) {
+  const unsigned code = (bits >> (10 + 3 * index)) & 7;
+  return Field(code ? code : index + 1);
+}
+constexpr unsigned AutoContrast = 1u << 19;
+constexpr unsigned DimStopped = 1u << 20;
+constexpr unsigned PixelShift = 1u << 21;
+constexpr unsigned OptionsMask = (1u << 22) - 1;
+}

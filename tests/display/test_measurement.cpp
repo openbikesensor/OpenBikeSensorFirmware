@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "displayPreview.h"
+#include "displayRide.h"
 #include "displayUpdate.h"
 #include <U8g2lib.h>
 #include <array>
@@ -26,7 +27,6 @@ static void checkUpdates(unsigned options) {
   screen.clearBuffer();
   for (int i = 0; i < 80; ++i) {
     d.distance = i % 4 ? 100 + i : MAX_SENSOR_VALUE;
-    d.right = i % 3 ? 230 : MAX_SENSOR_VALUE;
     d.rawLeft = 100 + i;
     d.rawRight = 260 - i;
     d.rate = 15 + i % 3;
@@ -34,9 +34,11 @@ static void checkUpdates(unsigned options) {
     d.speed = i % 2 ? -1 : 42;
     d.satellites = i % 20;
     d.battery = i % 7 ? 100 - i : -1;
-    d.temperature = i % 5 ? i - 30 : INT16_MIN;
+    d.marker = Marker(i % 3);
+    d.gps = Reception(i % 6);
+    d.shift = i % 9 == 0;
+    d.stopped = i % 11 < 2;
     d.confirmed = 50 + i;
-    d.pressed = 120 - i;
     drawMeasurement(screen, dirty, d, i ? &old : nullptr);
     dirty.forEachSpan([&](unsigned x, unsigned y, unsigned width) {
       auto offset = 128 * y + x * 8;
@@ -56,7 +58,8 @@ static void checkUpdates(unsigned options) {
 // Render each distinct option combination through both the web preview and
 // the riding renderer. Export fixtures for the local web server on request.
 static void checkPreview(const char *directory) {
-  for (unsigned bits = 0; bits < 1024; ++bits) {
+  for (unsigned n = 0; n < 1024 + 512; ++n) {
+    const unsigned bits = n < 1024 ? n : (528 | ((n - 1024) << 10));
     if (bits & (DisplaySwapSensors | DisplayFlip | DisplayInvert)) continue;
     const auto data = previewData(bits);
     DirtyTiles dirty;
@@ -87,11 +90,51 @@ static void checkPreview(const char *directory) {
   assert(calls == 2 && bytes == 0 && transactions == 0);
 }
 
+static void checkRide() {
+  static_assert(mode(528) == Mode::Nerd && mode(15) == Mode::Standard && mode(16) == Mode::Minimal);
+  Ride ride;
+  auto d = previewData(528 | PixelShift);
+  constexpr uint32_t start = UINT32_MAX - 500;
+  ride.update(d, start, 110);
+  assert(d.marker == Marker::Minimum && d.distance == 110);
+  ride.confirm(start, 110);
+  ride.update(d, start + 200, 135);
+  assert(d.marker == Marker::Confirmed && d.distance == 110);
+  ride.confirm(start + 300, 135);
+  ride.update(d, start + 1100, 144);
+  assert(d.marker == Marker::Confirmed && d.distance == 135);
+  ride.update(d, start + 1300, 144);
+  assert(d.marker == Marker::Minimum && d.distance == 144);
+  d.speed = 0;
+  ride.update(d, start + 31299, MAX_SENSOR_VALUE);
+  assert(!d.stopped && d.marker == Marker::None && d.distance == MAX_SENSOR_VALUE);
+  ride.update(d, start + 60000, MAX_SENSOR_VALUE);
+  assert(d.stopped && d.shift && d.minutes == 1);
+  d.speed = -1;
+  ride.update(d, start + 60200, 120);
+  assert(!d.stopped);
+}
+
 int main(int argc, char **argv) {
+  checkRide();
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(screen.getU8g2(), U8G2_R0, countBytes, u8x8_dummy_cb);
   screen.setFontPosTop();
   screen.setFontMode(1);
   screen.setDrawColor(1);
+  for (int shift : {0, 1}) {
+    MeasurementData wide = previewData(DisplaySimple);
+    wide.distance = 888;
+    wide.shift = shift;
+    DirtyTiles ignored;
+    drawMeasurement(screen, ignored, wide, nullptr);
+    for (int row = 0; row < 8; ++row) {
+      const auto pixels = screen.getBufferPtr() + row * 128;
+      assert(!pixels[0] && !pixels[95]);
+      assert(!memcmp(pixels, pixels + 32, 32));
+      assert(!memcmp(pixels, pixels + 64, 32));
+    }
+    assert(screen.getBufferPtr()[128 * 4 + 1 + shift]);
+  }
   checkPreview(argc > 1 ? argv[1] : nullptr);
   for (unsigned layout : {int(DisplaySimple), DisplayLeft | DisplayRight}) {
     for (unsigned row : {0, DisplayDistanceDetail | DisplayNumConfirmed,
@@ -100,6 +143,7 @@ int main(int argc, char **argv) {
     }
   }
 
+  for (unsigned i = 1; i <= 7; ++i) checkUpdates(528 | (i << 10) | (i << 13) | (i << 16));
   MeasurementData d{};
   d.options = DisplaySimple | DisplayDistanceDetail;
   d.distance = 110;
@@ -132,15 +176,29 @@ int main(int argc, char **argv) {
   ++d.distance;
   drawMeasurement(screen, dirty, d, &old);
   send();
-  assert(bytes == 450 && transactions == 30);
+  assert(bytes == 424 && transactions == 24);
   ++d.rawLeft;
   drawMeasurement(screen, dirty, d, &old);
   send();
-  assert(bytes == 843 && transactions == 51);
+  assert(bytes == 536 && transactions == 32);
   old = d;
   d.battery = 82;
   drawMeasurement(screen, dirty, d, &old);
-  dirty.forEachSpan([](unsigned x, unsigned y, unsigned) { assert(x == 13 && y == 0); });
   send();
-  assert(bytes == 31 && transactions == 3);
+  assert(bytes == 0);
+  old = d;
+  d.marker = Marker::Confirmed;
+  drawMeasurement(screen, dirty, d, &old);
+  assert(!dirty.empty());
+  dirty.forEachSpan([](unsigned x, unsigned y, unsigned w) {
+    assert(x == 12 && w == 4 && (y == 2 || y == 3));
+  });
+  dirty.clear();
+  old = d;
+  ++d.rawRight;
+  drawMeasurement(screen, dirty, d, &old);
+  assert(!dirty.empty());
+  dirty.forEachSpan([](unsigned x, unsigned y, unsigned w) {
+    assert(x == 10 && w == 6 && y >= 6);
+  });
 }

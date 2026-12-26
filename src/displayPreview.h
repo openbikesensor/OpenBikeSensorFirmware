@@ -10,24 +10,19 @@ inline MeasurementData previewData(unsigned options) {
   MeasurementData d{};
   d.options = options;
   d.distance = 128;
-  d.right = 91;
   d.rawLeft = 157;
   d.rawRight = 122;
   d.rate = 19;
   d.speed = 21;
   d.satellites = 12;
-  d.pressed = 17;
   d.confirmed = 4;
   d.battery = 82;
-  d.temperature = INT16_MIN;
-#ifdef NERD_GPS
-  d.hdop = 95;
-  d.noise = 83;
-#elif defined(NERD_VOLT)
+  d.marker = Marker::Minimum;
+  d.gps = Reception::Excellent;
+  d.sd = Storage::Ready;
+  d.recording = true;
+  d.ble = Bluetooth::Connected;
   d.centivolts = 397;
-#elif defined(NERD_HEAP)
-  d.freeKiB = 92;
-#endif
   return d;
 }
 

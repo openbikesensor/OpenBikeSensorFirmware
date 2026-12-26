@@ -1221,14 +1221,8 @@ PrivacyArea Gps::newPrivacyArea(double latitude, double longitude, int radius) {
   return newPrivacyArea;
 }
 
-bool Gps::hasFix(DisplayDevice *display) const {
-  bool result = false;
-  if (mCurrentGpsRecord.hasValidFix() && mLastTimeTimeSet) {
-    log_d("Got location...");
-    display->showTextOnGrid(2, 4, "Got location");
-    result = true;
-  }
-  return result;
+bool Gps::hasFix() const {
+  return mCurrentGpsRecord.hasValidFix() && mLastTimeTimeSet;
 }
 
 int32_t Gps::getValidMessageCount() const {
@@ -1243,39 +1237,18 @@ uint32_t Gps::getRxOverflowCount() const {
   return mSerial.overflows();
 }
 
-void Gps::showWaitStatus(DisplayDevice const * display) const {
-  static bool clear = false;
-  if (!clear) {
-     obsDisplay->clear();
-     clear = true;
-  }
+void Gps::showWaitStatus() const {
   if (is_neo6()) {
     showNeo6WaitStatus();
     return;
   }
-  String satellitesString[2];
-  if (mValidMessagesReceived == 0) { // could not get any valid char from GPS module
-    satellitesString[0] = "OFF?";
-  } else if (mLastTimeTimeSet == 0) {
-    satellitesString[0] = "aGain:" + String(mLastGain);
-    satellitesString[1] = String(mCurrentGpsRecord.mSatellitesUsed) + "sats SN:" + String(mLastNoiseLevel);
-  } else {
-    satellitesString[0] = String(hw()).substring(1) + TimeUtils::timeToString();
-    satellitesString[1] = String(mCurrentGpsRecord.mSatellitesUsed) + "sats SN:" + String(mLastNoiseLevel);
-  }
-  obsDisplay->showTextOnGrid(2, display->currentLine() - 1, satellitesString[0]);
-  obsDisplay->showTextOnGrid(2, display->currentLine(), satellitesString[1]);
-  obsDisplay->showTextOnGrid(0, 1, String(hw())+" GPS");
-  obsDisplay->showTextOnGrid(2, 1, "HDOP: " + getHdopAsString() + "D");
-
-  obsDisplay->showTextOnGrid(0, 2, "Jam: " + String(mLastJamInd));
-  obsDisplay->showTextOnGrid(2, 2, "Msgs: " + String(mValidMessagesReceived));
-  obsDisplay->showTextOnGrid(2, 3, "Fix: " + String(mCurrentGpsRecord.mFixStatus) + "D");
-  obsDisplay->showTextOnGrid(0, 3, "lat,lon:");
-
-
-  obsDisplay->showTextOnGrid(0, 4, String(mCurrentGpsRecord.mLatitude));
-  obsDisplay->showTextOnGrid(0, 5, String(mCurrentGpsRecord.mLongitude));
+  obsDisplay->showTextOnGrid(0, 0, mValidMessagesReceived ? String(hw()) + " GPS" : "GPS not responding");
+  obsDisplay->showTextOnGrid(0, 1, "Sat " + String(mCurrentGpsRecord.mSatellitesUsed)
+                                  + "  HDOP " + getHdopAsString());
+  obsDisplay->showTextOnGrid(0, 2, "Fix " + String(mCurrentGpsRecord.mFixStatus)
+                                  + "D  Msgs " + String(mValidMessagesReceived));
+  obsDisplay->showTextOnGrid(0, 3, "Noise " + String(mLastNoiseLevel) + "  Jam " + String(mLastJamInd));
+  obsDisplay->showTextOnGrid(0, 4, mLastTimeTimeSet ? TimeUtils::timeToString() : String("Waiting for time"));
 }
 
 void Gps::showNeo6WaitStatus() const {
@@ -1316,6 +1289,7 @@ uint8_t Gps::getValidSatellites() const {
 }
 
 double Gps::getSpeed() const {
+  if (!mCurrentGpsRecord.mVelocitySet) return -1;
   return (double) mCurrentGpsRecord.mSpeed * (60.0 * 60.0) / 100.0 / 1000.0;
 }
 

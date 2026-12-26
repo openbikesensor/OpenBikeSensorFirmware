@@ -65,6 +65,7 @@ class FileWriter {
     virtual bool append(DataSet &) = 0;
     bool appendString(const String &s);
     bool flush();
+    bool writeFailed() const { return mWriteFailed; }
     unsigned long getWriteTimeMillis() const;
 
   protected:
@@ -78,6 +79,7 @@ class FileWriter {
     String mFileExtension;
     String mFileName;
     const unsigned long mStartedMillis = millis();
+    bool mWriteFailed = false;
     bool mFinalFileName = false;
     unsigned long mWriteTimeMillis = 0;
 

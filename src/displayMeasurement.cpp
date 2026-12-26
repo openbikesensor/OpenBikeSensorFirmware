@@ -1,119 +1,161 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "displayMeasurement.h"
-#include "fonts/fonts.h"
-#include "fonts/logos.h"
+#include "fonts/OBS-Icons.h"
+#include <U8g2lib.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace display {
 namespace {
-int batteryIcon(int percent) {
-  if (percent < 0) return -1;
-  return (percent > 10) + (percent > 30) + (percent > 50)
-       + (percent > 70) + (percent > 90);
+using Icon = const uint8_t *;
+
+Icon status(const MeasurementData &d, int slot) {
+  using namespace ObsIcons;
+  static const Icon reception[] = {gpsError, gpsSatellite, gpsNoFix, gps2, gps3, gps4};
+  switch (slot) {
+    case 0: return reception[int(d.gps)];
+    case 1: return d.sd == Storage::Ready ? sd : d.sd == Storage::Missing ? sdMissing : sdError;
+    case 2: return d.recording ? record : recordOff;
+    case 3: return d.insidePrivacyArea ? privacy : nullptr;
+    case 4: return d.ble == Bluetooth::Connected ? bleConnected :
+                   d.ble == Bluetooth::Advertising ? bleAdv : nullptr;
+    case 5: return nullptr; // Wi-Fi is powered off during measurement.
+    case 6: return d.warning ? warn : nullptr;
+    default: return d.battery < 0 ? nullptr : d.battery <= 5 ? batteryLow :
+                    d.battery <= 10 ? battery0 : d.battery <= 30 ? battery1 :
+                    d.battery <= 55 ? battery2 : d.battery <= 80 ? battery3 : battery4;
+  }
+}
+
+int liveValue(const MeasurementData &d, Field f) {
+  switch (f) {
+    case Field::Left: return d.rawLeft && d.rawLeft < MAX_SENSOR_VALUE ? d.rawLeft : -1;
+    case Field::Right: return d.rawRight && d.rawRight < MAX_SENSOR_VALUE ? d.rawRight : -1;
+    case Field::Rate: return d.rate;
+    case Field::Satellites: return d.satellites;
+    case Field::Speed: return d.speed;
+    case Field::Voltage: return d.centivolts;
+    case Field::Confirmations: return d.confirmed;
+    default: return -1;
+  }
 }
 }
 
-void drawMeasurement(U8G2 &screen, DirtyTiles &dirty, const MeasurementData &d,
+void drawMeasurement(U8G2 &s, DirtyTiles &dirty, const MeasurementData &d,
                      const MeasurementData *previous) {
-  const bool first = previous == nullptr;
-  const auto &old = first ? d : *previous;
-  const bool simple = d.options & DisplaySimple;
-
-  // Preserve the legacy text origins. Each field owns its clearing and clipping area.
-  auto text = [&](Rect r, int x, int y, const uint8_t *font, const char *value) {
-    screen.setClipWindow(r.x, r.y, r.x + r.width, r.y + r.height);
-    screen.setDrawColor(0);
-    screen.drawBox(r.x, r.y, r.width, r.height);
-    screen.setDrawColor(1);
-    screen.setFont(font);
-    screen.drawStr(x, y, value);
-    screen.setMaxClipWindow();
+  const auto &old = previous ? *previous : d;
+  const bool first = !previous || d.shift != old.shift || d.stopped != old.stopped ||
+                     d.options != old.options;
+  const Mode layout = mode(d.options);
+  const int dx = d.shift ? 1 : 0;
+  auto clear = [&](Rect r) {
+    s.setClipWindow(r.x, r.y, r.x + r.width, r.y + r.height);
+    s.setDrawColor(0);
+    s.drawBox(r.x, r.y, r.width, r.height);
+    s.setDrawColor(1);
     dirty.mark(r);
   };
-  auto icon = [&](int x, const uint8_t *bitmap) {
-    screen.setDrawColor(0);
-    screen.drawBox(x, 2, 8, 9);
-    screen.setDrawColor(1);
-    if (bitmap) screen.drawXBM(x, 2, 8, 9, bitmap);
-    dirty.mark({x, 2, 8, 9});
+  auto text = [&](Rect r, const char *str, Icon font = u8g2_font_7x13B_tr) {
+    s.setFont(font);
+    const int x = r.x + (r.width - s.getStrWidth(str)) / 2;
+    const int y = r.y + (r.height - s.getAscent()) / 2 - 1;
+    s.drawStr(x + dx, y, str);
   };
-  char buf[48];
-  auto distance = [&](int value, bool right) {
-    const bool valid = value != MAX_SENSOR_VALUE;
-    if (valid) snprintf(buf, sizeof(buf), "%03d", value);
-    if (simple) {
-      text({0, 0, 80, 40}, 1, 1, OpenSans_Regular_33, valid ? buf : "");
+  if (first) clear({0, 0, 128, 64});
+  if (layout != Mode::Minimal || d.stopped) {
+    for (int i = 0; i < 8; ++i) {
+      Icon icon = status(d, i);
+      if (!first && status(old, i) == icon) continue;
+      clear({16 * i, 0, 16, 16});
+      // Full-width bitmaps must stay inside their slots.
+      const bool room = (i == 0 && icon != ObsIcons::gpsSatellite) || (i >= 1 && i <= 3);
+      if (icon) s.drawXBMP(16 * i + (room ? dx : 0), 0, 16, 16, icon);
+    }
+  }
+  char buf[32];
+  if (d.stopped) {
+    if (first || d.minutes != old.minutes || d.temperature != old.temperature) {
+      clear({0, 16, 128, 24});
+      snprintf(buf, sizeof(buf), "%uh %02umin", d.minutes / 60, d.minutes % 60);
+      if (d.temperature != INT16_MIN) {
+        text({0, 16, 80, 24}, buf);
+        snprintf(buf, sizeof(buf), "%dC", d.temperature);
+        text({80, 16, 48, 24}, buf);
+      } else text({0, 16, 128, 24}, buf);
+    }
+    if (first || d.confirmed != old.confirmed) {
+      clear({0, 40, 64, 24});
+      s.drawXBMP(2 + dx, 44, 16, 16, ObsIcons::confirm);
+      snprintf(buf, sizeof(buf), "%d", d.confirmed);
+      text({18, 40, 46, 24}, buf);
+    }
+    if (first || d.battery != old.battery) {
+      clear({64, 40, 64, 24});
+      snprintf(buf, sizeof(buf), "%d%%", d.battery);
+      text({64, 40, 64, 24}, d.battery >= 0 ? buf : "--");
+    }
+    s.setMaxClipWindow();
+    return;
+  }
+  const int top = layout == Mode::Minimal ? 0 : 16;
+  const int height = layout == Mode::Nerd ? 32 : 64 - top;
+  if (first || d.distance != old.distance) {
+    Rect area{0, top, 96, height};
+    clear(area);
+    snprintf(buf, sizeof(buf), "%u", unsigned(d.distance));
+    const char *digits = d.distance < MAX_SENSOR_VALUE ? buf : "---";
+    if (layout == Mode::Minimal) {
+      // The 29 px glyphs have a 37 px advance. Pack them into 32 px
+      // columns, retaining the full 58 px height and three clear pixels.
+      s.setFont(u8g2_font_logisoso58_tn);
+      int x = (96 - 32 * int(strlen(digits))) / 2 - 3 + dx;
+      for (; *digits; ++digits, x += 32) s.drawGlyph(x, 2, *digits);
     } else {
-      text({right ? 64 : 0, 11, 64, 29}, right ? 73 : 8, 11,
-           OpenSans_Regular_24, valid ? buf : "---");
+      text(area, digits, height == 48 ? u8g2_font_logisoso42_tn : u8g2_font_logisoso30_tn);
     }
-  };
-  if (simple && first) text({88, 16, 40, 24}, 91, 16, OpenSans_Regular_14, "cm");
-  if (simple || (d.options & DisplayLeft)) {
-    if (!simple && (first || old.insidePrivacyArea != d.insidePrivacyArea)) {
-      text({0, 0, 30, 11}, d.insidePrivacyArea ? 6 : 8, 1, OpenSans_Regular_7, d.insidePrivacyArea ? "(Left)" : "Left");
-    }
-    if (first || d.distance != old.distance) distance(d.distance, false);
   }
-  if (!simple && (d.options & DisplayRight)) {
-    if (first) text({96, 0, 32, 11}, 98, 1, OpenSans_Regular_7, "Right");
-    if (first || d.right != old.right) distance(d.right, true);
-  }
-
-  if (d.options & DisplayDistanceDetail) {
-#ifdef NERD_GPS
-    if (first || d.satellites != old.satellites || d.hdop != old.hdop || d.noise != old.noise) {
-      char hdop[16]{};
-      if (d.hdop) snprintf(hdop, sizeof(hdop), "%d.%02d", d.hdop / 100, d.hdop % 100);
-      snprintf(buf, sizeof(buf), "%02ds|%s|%03d", d.satellites, hdop, d.noise);
-#elif defined(NERD_VOLT)
-    if (first || d.rawLeft != old.rawLeft || d.rate != old.rate || d.centivolts != old.centivolts) {
-      snprintf(buf, sizeof(buf), "%03d|%02d|%d.%02dV", d.rawLeft, d.rate, d.centivolts / 100, d.centivolts % 100);
-#elif defined(NERD_HEAP)
-    if (first || d.rawLeft != old.rawLeft || d.rate != old.rate || d.freeKiB != old.freeKiB) {
-      snprintf(buf, sizeof(buf), "%03d|%02d|%uk", d.rawLeft, d.rate, d.freeKiB);
-#else
-    if (first || d.rawLeft != old.rawLeft || d.rate != old.rate || d.rawRight != old.rawRight) {
-      snprintf(buf, sizeof(buf), "%03d|%02d|%03d", d.rawLeft, d.rate, d.rawRight);
-#endif
-      text({8, 40, 120, 24}, 8, 41, OpenSans_Regular_14, buf);
+  if (first || d.marker != old.marker) {
+    clear({96, top, 32, height / 2});
+    if (d.marker == Marker::Minimum && layout != Mode::Nerd) {
+      text({96, top, 32, height / 2}, "MIN");
+    } else if (d.marker != Marker::None) {
+      s.drawXBMP(104 + dx, top + height / 4 - 8, 16, 16,
+                 d.marker == Marker::Confirmed ? ObsIcons::confirm : ObsIcons::min);
     }
-  } else {
-    auto number = [&](bool right, int value, int before, const char *label) {
-      const int x = right ? 68 : 8;
-      if (first || value != before) {
-        if (value >= 0) snprintf(buf, sizeof(buf), "%02d", value);
-        // Keep three-digit counts clear of the adjacent label.
-        text({x - 4, 40, 34, 24}, value >= 100 ? x - 4 : x, 41,
-             value >= 1000 ? OpenSans_Regular_7 : OpenSans_Regular_14, value >= 0 ? buf : "--");
+  }
+  if (first) {
+    Rect unit{96, top + height / 2, 32, height / 2};
+    clear(unit);
+    text(unit, "cm");
+  }
+  if (layout == Mode::Nerd) {
+    for (int i = 0; i < 3; ++i) {
+      const auto f = field(d.options, i);
+      const int v = liveValue(d, f);
+      if (!first && v == liveValue(old, f)) continue;
+      Rect r{43 * i, 48, 42, 16};
+      clear(r);
+      if (f == Field::Left || f == Field::Right) {
+        const bool left = f == Field::Left;
+        s.drawXBMP(r.x + (left ? 0 : 25) + dx, 48, 16, 16,
+                   left ? ObsIcons::left : ObsIcons::right);
+        if (left) r.x += 16;
+        r.width -= 16;
       }
-      if (first) text({x + 30, 48, 26, 16}, x + 30, 51, OpenSans_Regular_7, label);
-    };
-    if (d.options & DisplayNumConfirmed) {
-      number(false, d.pressed, old.pressed, "press");
-      number(true, d.confirmed, old.confirmed, "conf");
-    } else {
-      if (d.options & DisplayVelocity) number(false, d.speed, old.speed, "km/h");
-      if (d.options & DisplaySatellites) number(true, d.satellites, old.satellites, "sats");
+      if (v < 0) snprintf(buf, sizeof(buf), "--");
+      else if (f == Field::Voltage) snprintf(buf, sizeof(buf), "%d.%02dV", v / 100, v % 100);
+      else {
+        const char *suffix = f == Field::Rate ? "Hz" : f == Field::Speed ? "km/h" :
+                             f == Field::Satellites ? "sat" : f == Field::Confirmations ? "x" : "";
+        snprintf(buf, sizeof(buf), "%d%s", v, suffix);
+      }
+      text(r, buf, strlen(buf) > 5 ? u8g2_font_6x10_tr : u8g2_font_7x13B_tr);
+    }
+    if (first) {
+      s.setMaxClipWindow();
+      for (int x : {42, 85}) s.drawVLine(x, 50, 12);
     }
   }
-
-  const int level = batteryIcon(d.battery);
-  if (first || level != batteryIcon(old.battery)) {
-    static const uint8_t *const images[] = {BatterieLogo6, BatterieLogo5, BatterieLogo4,
-                                            BatterieLogo3, BatterieLogo2, BatterieLogo1};
-    icon(simple ? 97 : 65, level < 0 ? nullptr : images[level]);
-  }
-  if (first || d.battery != old.battery) {
-    const int x = simple ? 105 : 73;
-    if (level >= 0) snprintf(buf, sizeof(buf), "%d%%", d.battery);
-    text({x, 0, 23, 8}, x + 1, 1, OpenSans_Regular_6, level < 0 ? "" : buf);
-  }
-  if (!simple && (first || d.temperature != old.temperature)) {
-    const bool valid = d.temperature != INT16_MIN;
-    if (first || valid != (old.temperature != INT16_MIN)) icon(30, valid ? TempLogo : nullptr);
-    if (valid) snprintf(buf, sizeof(buf), "%d°C", d.temperature);
-    text({38, 0, 27, 11}, 38, 1, OpenSans_Regular_6, valid ? buf : "");
-  }
+  s.setMaxClipWindow();
 }
 } // namespace display

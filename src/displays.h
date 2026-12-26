@@ -52,10 +52,11 @@ class DisplayDevice {
   void normalDisplay() { mInverted = false; applyInversion(); }
   void flipScreen();
   void enterPowerSave();
-  void highlight(uint32_t duration = 500);
 
   void clear();
-  void showLogo();
+  void showLogo(const char *version);
+  void startupIcon(unsigned slot, const uint8_t *icon, const char *error = nullptr);
+  void showNetwork(const uint8_t *icon, const String &ssid, const String &ip, bool ap);
   void showValues(const display::MeasurementData &data);
   void drawProgressBar(uint8_t y, uint32_t current, uint32_t target);
   void drawProgressBar(uint8_t y, uint8_t progress);
@@ -63,9 +64,6 @@ class DisplayDevice {
   void clearProgressBar(uint8_t y);
 
   // Legacy startup and server layout.
-  uint8_t currentLine() const { return mCurrentLine; }
-  uint8_t startLine() { return mCurrentLine = 0; }
-  uint8_t newLine();
   void showTextOnGrid(int x, int y, const String &text, const uint8_t *font = SMALL_FONT);
   void clearTextLine(uint8_t y);
   void cleanGridCell(int x, int y);
@@ -79,9 +77,8 @@ class DisplayDevice {
   bool mSleeping = false;
   bool mInverted = false;
   bool mFlipped;
+  bool mOled;
   uint8_t mContrast;
-  uint32_t mHighlightTill = 0;
-  bool mHighlighted = false;
   void applyInversion();
   void flush();
   void resetBuffer();
@@ -96,7 +93,6 @@ class DisplayDevice {
     const uint8_t *font = nullptr;
   };
   Cell grid[4][6];
-  uint8_t mCurrentLine = 0;
   void stageText(int x, int y, const String &text, const uint8_t *font);
 };
 

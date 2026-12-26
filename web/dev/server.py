@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings["presets"] = json.loads(data["presets"])
                 settings["display"] = settings["display"] & ~32 | (32 if "swap" in data else 0)
             elif section in ("privacy", "display"):
-                settings[section] = int(data["bits"])
+                settings[section] = int(data["bits"]) | (settings["display"] & 32 if section == "display" else 0)
             elif section == "bluetooth":
                 settings[section] = "bluetooth" in data
             elif section == "portal":
@@ -176,10 +176,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "method"}, 405)
             # A border and a moving column in the OLED's vertical byte layout.
             if key == "display/preview":
-                if not data.get("bits", "").isdigit() or int(data["bits"]) > 1023:
+                if not data.get("bits", "").isdigit() or int(data["bits"]) > 4194303:
                     return self.send({"error": "invalid"}, 400)
                 # Sensor swap is applied before rendering, flip and inversion by the browser.
-                layout = int(data["bits"]) & ~(32 | 64 | 128)
+                bits = int(data["bits"])
+                layout = (528 | (bits & 0x7fc00)) if bits & 512 else (16 if bits & 16 else 12)
                 if args.display_frames:
                     path = args.display_frames / f"{layout}.bin"
                     if not path.is_file() or path.stat().st_size != 1024:

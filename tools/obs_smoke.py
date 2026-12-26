@@ -631,7 +631,7 @@ def check_routes(pool, headers):
     request("GET", "/api/v1/selftest/frame", 401, auth=False)
     request("GET", "/api/v1/display/preview?bits=16", 401, auth=False)
     request("POST", "/api/v1/selftest/display", 401, auth=False)
-    request("GET", "/api/v1/display/preview?bits=1024", 400)
+    request("GET", "/api/v1/display/preview?bits=4194304", 400)
     status = request("GET", "/api/v1/status", 200)
     check("no-store" in status.headers["Cache-Control"] and b'"firmware"' in status.data,
           "Missing or cacheable API status")
