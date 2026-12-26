@@ -19,24 +19,27 @@ public:
 int main() {
   TestRecord record;
   record.reset(0, 0, 0);
+  assert(record.getHdopHundredths() == 0);
   assert(record.getLatString().empty());
   assert(record.getLongString().empty());
 
-  record.setPosition(-1, -9999999, 0);
+  record.setPosition(-1, -9999999, 0, 0);
   assert(record.getLongString() == "-0.0000001");
   assert(record.getLatString() == "-0.9999999");
 
-  record.setPosition(12345678, -23456789, 12340);
+  record.setPosition(12345678, -23456789, 12340, 2345);
+  assert(record.horizontalAccuracyMm() == 2345);
   assert(record.getLongString() == "1.2345678");
   assert(record.getLatString() == "-2.3456789");
   assert(record.getAltitudeMetersString() == "12.34");
 
-  record.setPosition(std::numeric_limits<int32_t>::min(), 1, 0);
+  record.setPosition(std::numeric_limits<int32_t>::min(), 1, 0, 1234);
   assert(record.getLongString() == "-214.7483648");
   assert(record.getLatString() == "0.0000001");
 
   record.setVelocity(1000, 9000000);
   record.setHdop(99);
+  assert(record.getHdopHundredths() == 99);
   assert(record.getSpeedKmHString() == "36.0");
   assert(record.getCourseString() == "90.00000");
   assert(record.getHdopString() == "0.99");
@@ -48,4 +51,5 @@ int main() {
   record.reset(0, 0, 0);
   assert(!record.hasValidFix());
   assert(record.getFixStatusFlags() == 0);
+  assert(record.horizontalAccuracyMm() == 0);
 }

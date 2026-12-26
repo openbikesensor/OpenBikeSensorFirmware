@@ -10,7 +10,7 @@ import time
 import serial
 
 from generate_http_assets import assets
-from obs_smoke import CertificateCheck, check, server, warn_low_heap
+from obs_smoke import CertificateCheck, check, check_display_values, server, warn_low_heap
 
 
 def exercise(pool, headers, rounds, scan, idle_seconds=0, sd_write=False):
@@ -66,15 +66,7 @@ def exercise(pool, headers, rounds, scan, idle_seconds=0, sd_write=False):
         sample = api("selftest/sd", "POST")
         check(sample["bytes"] == 10 * 1024 and sample["writeUs"] > 0, "Invalid SD write result")
         print(f"SD write and readback OK, 10 KiB in {sample['writeUs'] / 1000:.1f} ms")
-    spi = test["variant"] == "OBS Pro v2.1"
-    check(test["panel"] == ("ST7567 · SPI" if spi else "SSD1306 · I²C"), "Wrong display type")
-    fields = ("i2cClock", "i2cTimeout", "i2cError")
-    if spi:
-        check(not any(k in test for k in (*fields, "displayAck")), "I²C diagnostics on SPI display")
-    else:
-        check(all(type(test.get(k)) is int for k in fields), "Missing I²C diagnostics")
-    if status["hardware"] == "Classic":
-        check(type(test.get("displayAck")) is bool, "Missing OLED startup result")
+    check_display_values(test)
     details = api("device?details=1")
     check(details["partitions"]["running"] and details["HTTP"]["protocol"] == "HTTPS",
           "Missing partition or connection details")

@@ -38,6 +38,15 @@ You can use this to feed data to the
 [SimRa](https://www.tu.berlin/mcc/forschung/projekte) App or
 any other app collecting heart-rate BLE data. 
 
+### Riding display
+
+![Nerd mode with status icons, a minimum distance of 128 cm, hDOP of 0.95, a measurement rate of 19 Hz and GPS accuracy of 2.4 m](docs/software/firmware/classic/display-nerd-status.png)
+
+In **Nerd** mode, you can choose three live readings to show below the distance.
+**MIN** marks the distance you can confirm with the button.
+See the [display settings](docs/software/firmware/classic/README.md#display-and-bluetooth)
+and [icon guide](docs/software/firmware/classic/README.md#display-icons).
+
 ## Initial ESP installation
 
 There are various ways to flash the ESP, if you are an expert feel

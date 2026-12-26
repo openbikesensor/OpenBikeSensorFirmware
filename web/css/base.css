@@ -332,16 +332,27 @@ canvas {
   max-width: 100%;
   margin: auto;
 }
-#oled {
-  background: #020409;
-  color: #30baff;
-  font: bold 1.15rem/1.4 monospace;
-  width: 16rem;
-  max-width: 100%;
-  min-height: 8rem;
-  margin: auto;
-  padding: 0.6rem;
-  white-space: pre-wrap;
+.display-legend {
+  padding: 0;
+}
+.display-legend .stack > div {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+}
+.display-legend canvas {
+  background: #000;
+  padding: 4px;
+  border-radius: 4px;
+  width: auto;
+  height: 40px;
+  image-rendering: pixelated;
+}
+.display-frame {
+  width: 24rem;
+  image-rendering: pixelated;
 }
 .columns {
   display: grid;
@@ -552,10 +563,6 @@ dd {
     top: 50%;
     transform: translateY(-50%);
   }
-}
-#oled.inverse {
-  color: #020409;
-  background: #30baff;
 }
 #ride {
   position: relative;

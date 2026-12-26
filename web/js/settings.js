@@ -134,42 +134,144 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
-function displaySettings(s) {
-  const preview = el("div", { id: "oled" });
+function displayLegend() {
+  const key = details("displayIcons");
+  key.className = "display-legend";
+  key.ontoggle = () => {
+    if (!key.open) return;
+    key.ontoggle = null;
+    // The packager reads the exact XBM rows from OBS-Icons.h, LSB first.
+    function entry(label, encoded) {
+      const bytes = atob(encoded);
+      const width = (bytes.length / 32) * 18 - 2; // Two blank pixels between icons.
+      const canvas = el("canvas", { width, height: 16, ariaHidden: "true" });
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#40beff";
+      for (let i = 0; i < bytes.length; i++) {
+        const x = Math.floor(i / 32) * 18 + (i % 2) * 8;
+        const y = Math.floor((i % 32) / 2);
+        for (let bit = 0; bit < 8; bit++)
+          if (bytes.charCodeAt(i) & (1 << bit)) ctx.fillRect(x + bit, y, 1, 1);
+      }
+      key.lastChild.append(el("div", {}, canvas, el("span", {}, t(label))));
+    }
+    entry("iconSearching", "@icons:gpsSearch gpsSatellite@");
+    entry("iconAccuracy", "@icons:gps2 gps3 gps4@");
+    entry("iconLost", "@icons:gpsNoFix@");
+    entry("iconReceiver", "@icons:gpsError@");
+    entry("iconStorage", "@icons:sd sdMissing sdError@");
+    entry("iconRecording", "@icons:record recordOff@");
+    entry("iconPrivacy", "@icons:privacy@");
+    entry("iconBluetooth", "@icons:bleAdv bleConnected@");
+    entry("iconWarning", "@icons:warn@");
+    entry("iconBattery", "@icons:battery0 battery2 battery4@");
+    entry("iconLow", "@icons:batteryLow@");
+    entry("iconMinimum", "@icons:min@");
+    entry("iconConfirmed", "@icons:confirm@");
+    entry("iconDistances", "@icons:left right@");
+    entry("iconWifi", "@icons:wifiSearch wifi wifiAp@");
+    entry("iconWifiError", "@icons:wifiError@");
+    entry("iconSetup", "@icons:ok error@");
+  };
+  return key;
+}
+
+function displaySettings(s, signal) {
+  const preview = displayFrame("display", signal);
+  let stopped = false;
+  const toggle = button("previewStand", () => {
+    stopped = !stopped;
+    toggle.textContent = t(stopped ? "previewRide" : "previewStand");
+    clearTimeout(timer);
+    return draw();
+  });
+  // Keep the numeric encoding in sync with displayOptions.h.
+  const layout = el("select", { name: "layout" });
+  let selected = s.display & 16 ? 16 : 12;
+  if (s.display & 512) selected = 528;
+  for (const [label, bits] of [
+    ["Minimal", 16],
+    ["Standard", 12],
+    ["Nerd", 528],
+  ])
+    layout.add(new Option(label, bits, false, selected === bits));
+  const values = [
+    "showLeft",
+    "rateHz",
+    "showRight",
+    "satellites",
+    "speed",
+    "volts",
+    "passes",
+    "hdopField",
+    "hAccField",
+  ];
+  const fields = ["slotLeft", "slotMiddle", "slotRight"].map((key, index) => {
+    const select = el("select", { name: key });
+    const code = ((s.display >> (10 + 3 * index)) & 7) | (((s.display >> (22 + index)) & 1) << 3);
+    values.forEach((v, i) =>
+      select.add(new Option(t(v), i + 1, false, (code || index + 1) === i + 1)),
+    );
+    return select;
+  });
+  const live = el(
+    "div",
+    {},
+    ...fields.map((field) => el("label", {}, t(field.name), field)),
+  );
   const flags = {
-    simple: 16,
     invert: 64,
     flip: 128,
-    showLeft: 4,
-    showRight: 8,
-    satellites: 1,
-    speed: 2,
-    stats: 256,
-    raw: 512,
+    autoContrast: 1 << 19,
+    dimStopped: 1 << 20,
+    pixelShift: 1 << 21,
+    hideStatus: 1 << 25,
   };
   const f = settingsForm(
     "display",
-    preview,
+    preview.node,
+    toggle,
     hint("simulated"),
+    displayLegend(),
+    el("label", {}, t("rideMode"), layout),
+    live,
     ...Object.entries(flags).map(([k, v]) => check(k, s.display & v)),
   );
-  const on = (k) => f.elements[k].checked;
-  function draw() {
-    preview.style.transform = on("flip") ? "rotate(180deg)" : "";
-    preview.classList.toggle("inverse", on("invert"));
-    preview.textContent = on("simple")
-      ? "   128 cm"
-      : [
-          [on("satellites") ? "GPS 12" : "", on("speed") ? "21 km/h" : ""].join("   "),
-          [on("showLeft") ? "← 128" : "", on("showRight") ? "91 →" : ""].join("    "),
-          on("stats") ? "✓  4 / 17" : "",
-          on("raw") ? "157 | 12 | 122" : "",
-        ].join("\n");
+  function bits() {
+    let mask = +layout.value;
+    fields.forEach((field, i) => {
+      const code = +field.value === i + 1 ? 0 : +field.value;
+      mask |= (code & 7) << (10 + 3 * i);
+      mask |= (code >> 3) << (22 + i);
+    });
+    for (const [key, bit] of Object.entries(flags))
+      if (f.elements[key].checked) mask |= bit;
+    return mask;
   }
-  f.onchange = draw;
-  draw();
+  function visibility() {
+    live.hidden = +layout.value !== 528;
+    f.elements.hideStatus.closest("label").hidden = +layout.value === 16;
+  }
+  visibility();
+  function draw() {
+    const mask = bits();
+    return preview.load("display/preview?bits=" + mask + (stopped ? "&stand=1" : ""), mask);
+  }
+  let timer;
+  f.onchange = (event) => {
+    if (stopped && !["invert", "flip", "dimStopped"].includes(event.target.name)) {
+      stopped = false;
+      toggle.textContent = t("previewStand");
+    }
+    visibility();
+    preview.invalidate();
+    clearTimeout(timer);
+    timer = setTimeout(() => draw().catch(report), 150);
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  draw().catch(report);
   f.prepare = (data) => {
-    data.bits = Object.keys(flags).reduce((bits, k) => bits | (on(k) ? flags[k] : 0), 0);
+    data.bits = bits();
   };
   return f;
 }
@@ -634,7 +736,7 @@ async function settings(section, signal) {
       view.append(bikeSettings(s, signal));
       break;
     case "display":
-      view.append(displaySettings(s));
+      view.append(displaySettings(s, signal));
       break;
     case "bluetooth":
       view.append(

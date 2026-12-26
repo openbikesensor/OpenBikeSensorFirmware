@@ -38,7 +38,6 @@
 // If set, also disable serial logging (DCORE_DEBUG_LEVEL=0 in platformio.ini)
 //#define GPS_TRANSPARENT_UART
 
-class DisplayDevice;
 
 class Gps {
   public:
@@ -56,7 +55,7 @@ class Gps {
     /* read and process data from serial, true if there was valid data. */
     bool handle();
 
-    bool hasFix(DisplayDevice *display) const;
+    bool hasFix() const;
 
     /* Returns true if valid communication with the gps module was possible. */
     bool moduleIsAlive() const;
@@ -65,12 +64,13 @@ class Gps {
 
     uint8_t getValidSatellites() const;
 
-    void showWaitStatus(const DisplayDevice *display) const;
+    void showWaitStatus() const;
 
     /* Returns current speed, negative value means unknown speed. */
     double getSpeed() const;
 
     String getHdopAsString() const;
+    int getHdopHundredths() const { return mCurrentGpsRecord.getHdopHundredths(); }
 
     uint16_t getLastNoiseLevel() const;
 

@@ -6,6 +6,7 @@ import json
 import sys
 import gzip
 import hashlib
+import re
 from pathlib import Path
 
 
@@ -28,6 +29,23 @@ def literal(name, data):
     return "\n".join(lines) + ";"
 
 
+def embed_display_icons(source):
+    """Include only the 16×16 XBM symbols used in the display key."""
+    header = (TOOLS.parent / "src/fonts/OBS-Icons.h").read_text(encoding="utf8")
+    icons = dict(re.findall(r"uint8_t (\w+)\[32\] = \{([^}]+)\}", header))
+
+    def encode_group(match):
+        data = bytearray()
+        for name in match[1].split():
+            values = re.findall(r"0x[0-9a-fA-F]+", icons.get(name, ""))
+            if len(values) != 32:
+                raise ValueError(f"Unknown or invalid display icon: {name}")
+            data.extend(int(v, 16) for v in values)
+        return base64.b64encode(data).decode("ascii")
+
+    return re.sub(r"@icons:([\w ]+)@", encode_group, source)
+
+
 def assets():
     result = {}
 
@@ -47,6 +65,7 @@ def assets():
         raise ValueError("Translation keys differ")
     scripts = ["components", "api", "files", "settings", "diagnostics", "update", "app"]
     source = "\n".join((WEB / "js" / (name + ".js")).read_text(encoding="utf8") for name in scripts)
+    source = embed_display_icons(source)
     bundle = '"use strict";\nconst locales = ' + json.dumps(locales) + ';\n'
     bundle += 'const analyzers = ' + json.dumps(analyzers) + ';\n' + source
     js = add("/ui/app.{hash}.js", bundle)

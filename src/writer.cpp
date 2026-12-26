@@ -102,6 +102,7 @@ bool FileWriter::appendString(const String &s) {
                   ESP.getFreeHeap() / 1024, getBufferLength());
   }
 #endif
+  if (!stored) mWriteFailed = true;
   return stored;
 }
 
@@ -115,6 +116,7 @@ bool FileWriter::flush() {
   log_v("Writing to concrete file.");
   const auto start = millis();
   result = FileUtil::appendFile(SD, mFileName.c_str(), mBuffer.c_str() );
+  if (!result) mWriteFailed = true;
   const unsigned int fileAppendSize = mBuffer.length();
   mBuffer.clear();
   mWriteTimeMillis = millis() - start;
