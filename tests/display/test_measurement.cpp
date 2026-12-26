@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include "displayMeasurement.h"
+#include "displayPreview.h"
 #include "displayUpdate.h"
 #include <U8g2lib.h>
 #include <array>
@@ -53,11 +53,46 @@ static void checkUpdates(unsigned options) {
   }
 }
 
-int main() {
+// Render each distinct option combination through both the web preview and
+// the riding renderer. Export fixtures for the local web server on request.
+static void checkPreview(const char *directory) {
+  for (unsigned bits = 0; bits < 1024; ++bits) {
+    if (bits & (DisplaySwapSensors | DisplayFlip | DisplayInvert)) continue;
+    const auto data = previewData(bits);
+    DirtyTiles dirty;
+    screen.clearBuffer();
+    drawMeasurement(screen, dirty, data, nullptr);
+    std::array<uint8_t, 1024> expected;
+    memcpy(expected.data(), screen.getBufferPtr(), expected.size());
+    memset(screen.getBufferPtr(), 0x55, expected.size());
+    size_t offset = 0;
+    assert(writePreview(data, [&](const uint8_t *row, size_t count) {
+      assert(count == 128 && offset + count <= expected.size());
+      assert(!memcmp(row, expected.data() + offset, count));
+      offset += count;
+      return true;
+    }));
+    assert(offset == expected.size());
+    for (size_t i = 0; i < offset; ++i) assert(screen.getBufferPtr()[i] == 0x55);
+    if (directory) {
+      char path[1024];
+      assert(snprintf(path, sizeof(path), "%s/%u.bin", directory, bits) < int(sizeof(path)));
+      auto file = fopen(path, "wb");
+      assert(file && fwrite(expected.data(), 1, offset, file) == offset);
+      assert(!fclose(file));
+    }
+  }
+  int calls = 0;
+  assert(!writePreview(previewData(16), [&](const uint8_t *, size_t) { return ++calls < 2; }));
+  assert(calls == 2 && bytes == 0 && transactions == 0);
+}
+
+int main(int argc, char **argv) {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(screen.getU8g2(), U8G2_R0, countBytes, u8x8_dummy_cb);
   screen.setFontPosTop();
   screen.setFontMode(1);
   screen.setDrawColor(1);
+  checkPreview(argc > 1 ? argv[1] : nullptr);
   for (unsigned layout : {int(DisplaySimple), DisplayLeft | DisplayRight}) {
     for (unsigned row : {0, DisplayDistanceDetail | DisplayNumConfirmed,
                          int(DisplayNumConfirmed), DisplaySatellites | DisplayVelocity}) {

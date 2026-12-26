@@ -62,11 +62,32 @@ void sensors(Request *, Response *res) {
 void displayValues(JsonDocument &d) {
   const auto variant = obsVariant();
   d["variant"] = obsVariantName();
+  const auto &recovery = obsDisplay->diagnostics();
+  const auto &stats = recovery.stats();
+  const uint32_t now = millis();
+  d["displayMaxUs"] = stats.maxUs;
+  if (stats.fullUs) {
+    d["displayFullUs"] = stats.fullUs;
+    d["displayFullAgeMs"] = now - stats.fullAt;
+  }
   if (variant == ObsVariant::Pro21) {
+    d["displayBus"] = "spi";
     d["panel"] = "ST7567 · SPI";
     return;
   }
   d["panel"] = "SSD1306 · I²C";
+#ifdef OBS_BMP280
+  d["displayBus"] = "shared";
+#else
+  d["displayBus"] = "dedicated";
+  d["displayPending"] = recovery.pending();
+  d["displayFailures"] = stats.failures;
+  d["displayRecoveries"] = stats.recoveries;
+  if (stats.failures) {
+    d["displayLastError"] = stats.lastError;
+    d["displayErrorAgeMs"] = recovery.errorAge(now);
+  }
+#endif
   if (variant == ObsVariant::Classic) d["displayAck"] = obsDisplay->startupAck();
   d["i2cError"] = obsDisplay->i2cError();
   d["i2cClock"] = DisplayDevice::i2cClockHz / 1000;
@@ -89,6 +110,19 @@ void selfTestValues(JsonDocument &d) {
 void selfTest(Request *, Response *res) {
   JsonDocument d;
   selfTestValues(d);
+  reply(res, d);
+}
+
+void displayFrame(Request *, Response *res) {
+  res->setHeader("Content-Type", "application/octet-stream");
+  res->send(reinterpret_cast<const char *>(obsDisplay->frame()), 128 * 8);
+}
+
+void testDisplay(Request *, Response *res) {
+  const uint32_t duration = obsDisplay->testTransfer();
+  if (!duration) return fail(res, "displayUnavailable", 503);
+  JsonDocument d;
+  d["transferUs"] = duration;
   reply(res, d);
 }
 
@@ -345,6 +379,15 @@ bool number(const String &value, double low, double high, bool integer = true) {
   char *end;
   double n = strtod(value.c_str(), &end);
   return value.length() && !*end && n >= low && n <= high && (!integer || trunc(n) == n);
+}
+
+void displayPreview(Request *req, Response *res) {
+  const String bits = req->query("bits", "");
+  if (!number(bits, 0, 1023)) return fail(res, "invalid");
+  res->setHeader("Content-Type", "application/octet-stream");
+  display::writePreview(display::previewData(bits.toInt()), [&](const uint8_t *row, size_t size) {
+    return res->write(row, size) == size;
+  });
 }
 
 bool clean(const String &s, size_t max) {

@@ -45,6 +45,9 @@ class DisplayDevice {
   int i2cError() const;
   bool startupAck() const { return mStartupAck; }
   void service();
+  const display::Recovery &diagnostics() const { return mRecovery; }
+  const uint8_t *frame() const { return m_display->getBufferPtr(); }
+  uint32_t testTransfer();
   void invert() { mInverted = true; applyInversion(); }
   void normalDisplay() { mInverted = false; applyInversion(); }
   void flipScreen();

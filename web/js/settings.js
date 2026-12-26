@@ -134,8 +134,8 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
-function displaySettings(s) {
-  const preview = el("div", { id: "oled" });
+function displaySettings(s, signal) {
+  const preview = displayFrame("display", signal);
   const flags = {
     simple: 16,
     invert: 64,
@@ -149,27 +149,26 @@ function displaySettings(s) {
   };
   const f = settingsForm(
     "display",
-    preview,
+    preview.node,
     hint("simulated"),
     ...Object.entries(flags).map(([k, v]) => check(k, s.display & v)),
   );
-  const on = (k) => f.elements[k].checked;
+  const bits = () =>
+    Object.keys(flags).reduce((n, k) => n | (f.elements[k].checked ? flags[k] : 0), 0);
   function draw() {
-    preview.style.transform = on("flip") ? "rotate(180deg)" : "";
-    preview.classList.toggle("inverse", on("invert"));
-    preview.textContent = on("simple")
-      ? "   128 cm"
-      : [
-          [on("satellites") ? "GPS 12" : "", on("speed") ? "21 km/h" : ""].join("   "),
-          [on("showLeft") ? "← 128" : "", on("showRight") ? "91 →" : ""].join("    "),
-          on("stats") ? "✓  4 / 17" : "",
-          on("raw") ? "157 | 12 | 122" : "",
-        ].join("\n");
+    const mask = bits();
+    return preview.load("display/preview?bits=" + mask, mask);
   }
-  f.onchange = draw;
+  let timer;
+  f.onchange = () => {
+    preview.invalidate();
+    clearTimeout(timer);
+    timer = setTimeout(draw, 150);
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   draw();
   f.prepare = (data) => {
-    data.bits = Object.keys(flags).reduce((bits, k) => bits | (on(k) ? flags[k] : 0), 0);
+    data.bits = bits();
   };
   return f;
 }
@@ -634,7 +633,7 @@ async function settings(section, signal) {
       view.append(bikeSettings(s, signal));
       break;
     case "display":
-      view.append(displaySettings(s));
+      view.append(displaySettings(s, signal));
       break;
     case "bluetooth":
       view.append(

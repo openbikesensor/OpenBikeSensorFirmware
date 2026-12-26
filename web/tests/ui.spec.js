@@ -830,6 +830,122 @@ test("self-test observes button release and new GPS data without writing", async
   await page.getByLabel("Left sensor responds on the left").check();
   await expect(page.getByLabel("Left sensor responds on the left")).toBeChecked();
 });
+test("display preview decodes vertical bytes and polls only while open", async ({ page }) => {
+  let frames = 0;
+  const image = Buffer.alloc(1024);
+  image[0] = 0x80;
+  image[128 + 1] = 0x01;
+  image[1023] = 0x80;
+  await page.route("**/api/v1/selftest/frame", (route) => {
+    expect(route.request().method()).toBe("GET");
+    frames++;
+    return route.fulfill({ contentType: "application/octet-stream", body: image });
+  });
+  await page.goto("./#selftest");
+  await expect(page.getByText("SSD1306 · I²C")).toBeVisible();
+  expect(frames).toBe(0);
+  const toggle = page.getByText("Live display preview", { exact: true });
+  await toggle.click();
+  const canvas = page.locator("canvas");
+  await expect(canvas).toBeVisible();
+  expect(
+    await canvas.evaluate((el) => {
+      const ctx = el.getContext("2d");
+      return [[0, 0], [0, 7], [0, 8], [1, 8], [127, 63]].map(
+        ([x, y]) => ctx.getImageData(x, y, 1, 1).data[0],
+      );
+    }),
+  ).toEqual([0, 255, 0, 255, 255]);
+  await page.waitForResponse("**/api/v1/selftest/frame");
+  await toggle.click();
+  const stopped = frames;
+  await page.waitForResponse("**/api/v1/selftest");
+  await expect(canvas).toBeHidden();
+  expect(frames).toBe(stopped);
+});
+
+test("display self-test separates recovered errors and resends only on request", async ({ page }) => {
+  let writes = 0;
+  await page.route("**/api/v1/selftest", (r) =>
+    r.fulfill({
+      json: {
+        displayAck: false, displayPending: false, displayFailures: 3, displayRecoveries: 1,
+        displayLastError: 263, displayErrorAgeMs: 1200, displayFullUs: 35720,
+        displayFullAgeMs: 800, displayMaxUs: 36200,
+      },
+    }),
+  );
+  await page.route("**/api/v1/selftest/display", (r) => {
+    expect(r.request().method()).toBe("POST");
+    return ++writes === 1
+      ? r.fulfill({ json: { transferUs: 36789 } })
+      : r.fulfill({ status: 503, json: { error: "displayUnavailable" } });
+  });
+  await page.goto("./#selftest");
+  await expect(page.getByText("35,720")).toBeVisible();
+  await expect(page.getByText("263")).toBeVisible();
+  await expect(page.getByText(/Check display wiring/)).toHaveCount(0);
+  expect(writes).toBe(0);
+  const resend = page.getByRole("button", { name: "Resend current image" });
+  await resend.click();
+  await expect(page.getByText("36,789")).toBeVisible();
+  await resend.click();
+  await expect(page.locator("#notice")).toContainText("Could not resend");
+  await expect(page.getByText("36,789")).toHaveCount(0);
+  expect(writes).toBe(2);
+});
+
+test("display settings preview uses unsaved flags and ignores incomplete frames", async ({ page }) => {
+  const requests = [];
+  let saved;
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: { display: 528 } }));
+  await page.route("**/api/v1/display/preview?*", (r) => {
+    expect(r.request().method()).toBe("GET");
+    requests.push(new URL(r.request().url()).searchParams.get("bits"));
+    return r.fulfill({
+      contentType: "application/octet-stream",
+      body: Buffer.alloc(requests.length === 1 ? 1023 : 1024),
+    });
+  });
+  await page.route("**/api/v1/settings/display", (r) => {
+    saved = new URLSearchParams(r.request().postData()).get("bits");
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.goto("./#display");
+  await expect(page.getByText("Transfer incomplete")).toBeVisible();
+  expect(requests).toEqual(["528"]);
+  await page.getByLabel("Rotate 180°").check();
+  await page.getByLabel("Invert colors").check();
+  const canvas = page.locator("canvas");
+  await expect(canvas).toHaveCSS("filter", "invert(1)");
+  await expect(canvas).toHaveCSS("transform", /matrix\(-1,/);
+  expect(requests.at(-1)).toBe("720");
+  expect(saved).toBeUndefined();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("#notice")).toHaveText("Saved");
+  expect(saved).toBe("720");
+});
+
+test("German display preview discards an outdated frame on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.addInitScript(() => localStorage.setItem("obs.language", "de"));
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: { display: 0 } }));
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const image = { contentType: "application/octet-stream", body: Buffer.alloc(1024) };
+  await page.route("**/api/v1/display/preview?bits=0", first.resolve);
+  await page.route("**/api/v1/display/preview?bits=16", second.resolve);
+  await page.goto("./#display");
+  const initial = await first.promise;
+  await page.locator("input[name=simple]").check();
+  await initial.fulfill(image);
+  const latest = await second.promise;
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await latest.fulfill(image);
+  await expect(page.locator("canvas")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("SD self-test shows fallback and writes only on request", async ({ page }) => {
   let writes = 0;
   await page.route("**/api/v1/selftest", (r) =>

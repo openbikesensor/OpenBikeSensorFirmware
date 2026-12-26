@@ -1,6 +1,26 @@
 # OpenBikeSensor firmware — Display abstraction
 
-**Implementation brief · Proposed specification**
+**Team handover · 2026-12-26 · `feature/oled`**
+
+The Classic bench unit runs the regular `obs` build with display diagnostics and both web previews. The transfer and measurement changes landed in `0d4749d`. The current branch retains the existing riding layouts and configuration flags. Minimal, Standard and Nerd in section 6 are design targets. No settings migration has shipped.
+
+### Where to start
+
+| To change | Entry point | Keep intact |
+| --- | --- | --- |
+| Values supplied to the screen | [measurementDisplayData](src/OpenBikeSensorFirmware.cpp) and [MeasurementData](src/displayMeasurement.h) | The application selects the confirmation candidate and rounds visible values. The renderer never reads sensors. |
+| Riding layout, fonts and icons | [drawMeasurement](src/displayMeasurement.cpp) | Compare visible values before formatting. Clear and clip each field within its bounds. A null previous snapshot means a fresh render. |
+| Preview examples | [previewData and writePreview](src/displayPreview.h) | The settings preview runs the riding renderer once per 8-pixel row using a 128-byte scratch page. Keep drawing deterministic and independent of transfers. |
+| Transfers and recovery | [DisplayDevice](src/displays.cpp), [tiles](src/displayTiles.h), [transfer](src/displayUpdate.h), [recovery](src/displayRecovery.h) | A view rebuild invalidates cached values. A resend preserves the framebuffer. Only a complete successful transfer ends recovery. |
+| Self-test | [firmware API](src/configApi.inc), [web diagnostics](web/js/diagnostics.js), [smoke tests](tools/obs_smoke.md) | Polling is passive. Only the explicit resend action writes a frame. Live pixels can contain credentials and must stay out of reports and logs. |
+
+### Lessons from the Classic
+
+- The largest saving came from skipping transfers. Previously even a static screen consumed about 179 ms of bus time per second. With the new code all 50 static updates skipped transmission. See section 7 for the workload and limits of the measurements.
+- U8g2 continues issuing blocks after an error. Latch the first error at the callback and suppress subsequent writes. On this OLED the reset pin is unconnected. Skipping its three reset waits **only on warm recovery** reduced reinitialization plus resend from about 338 to 38 ms.
+- Compare three separate things during debugging. Display settings show a sample ride, the self-test shows the current logical framebuffer, and the panel shows what the controller actually displayed. An ACK cannot detect every blank or corrupted screen.
+
+For the next team's first changes, see [section 8](#8-next-steps).
 
 ## 1. Objective and scope
 
@@ -140,14 +160,14 @@ This follows the error-triggered suggestion in [issue #219](https://github.com/o
 
 These examples guide the API and layout tests. Pixel allocations are starting points. Future features in this section are outside the first delivery.
 
-### Display self-test (optional follow-up)
+### Display self-test and development previews
 
-Start with passive diagnostics. The [self-test API](src/configApi.inc) and `OBS SELFTEST` already share a snapshot. On Classic, `displayAck` records the startup probe. The current `i2cError` can lose an earlier failure after a successful block. Keep [live polling](web/js/diagnostics.js) read-only for the display. Reading diagnostics must never probe the bus, refresh the screen, reset counters or trigger recovery.
+The [authenticated API](src/configApi.inc) and USB `OBS SELFTEST` share a passive snapshot. Reading it never probes the bus, refreshes the screen, resets counters or triggers recovery.
 
-- Prioritize failed attempts since boot, the first error code of the most recent failed attempt, time since that failure, current recovery state and successful recoveries. Count each failed logical attempt once. Show a recovered fault as history and reserve an active warning for unresolved failures. A startup ACK alone cannot establish current health.
-- For timing, report the duration and age of the last successful full-frame transfer. Measure from the first transfer call to completion, excluding drawing, initialization and retry delays. Show unavailable until a sample exists. Keep partial updates, skipped flushes and failed attempts out of this metric. The Classic baseline of about 36 ms is a reference for a full frame. Collect measurements across devices and under server load before defining any warning threshold.
-- If a fresh sample is useful, offer a separate user-triggered action in server mode, similar to the SD write test. Request one resend of the current framebuffer through the normal updater when awake and healthy. Report duration or failure and respect recovery backoff. Ask the user to check the visible image because an ACK cannot verify pixels.
-- Expose only diagnostics supported by each transport. Keep the shared Wire bus configuration intact and skip all I²C checks on Pro 2.1.
+- `displayBus` distinguishes dedicated I²C, shared Wire and SPI. Dedicated I²C reports failed attempts, successful recoveries, pending recovery and the last failure code and age. Count one failure per attempt. Retain the error history after recovery. On Classic, `displayAck` describes startup only.
+- Timing covers successful transfers, excluding drawing, initialization and retry delays. Report the maximum duration and the latest full frame duration and age when available. Partial transfers do not replace the full frame sample. The 36 ms Classic baseline is a reference, not a pass threshold.
+- `POST /api/v1/selftest/display` requests one full resend. It returns `transferUs` on success or HTTP 503 during sleep, pending recovery or transfer failure. SPI and shared Wire cannot confirm physical delivery through U8g2.
+- The [web preview](web/developers.md#preview-the-firmware-layout-locally) shows either the current logical framebuffer or an unsaved riding layout with sample data. The latter uses a separate 128-byte page and the production renderer. Neither preview writes to the controller. Check the physical image separately.
 
 ### Riding modes
 
@@ -189,8 +209,8 @@ Keep common typography, icons and branding reusable. Allow future automatic cont
 - [ ] A changed raw value with the same visible representation leaves its element untouched.
 - [ ] A changed marker with an unchanged distance updates correctly. Live values can change while the minimum stays fixed.
 - [ ] Shorter text, hidden and moved fields, changed styles and view transitions leave no stale pixels.
-- [ ] Empty, negative, edge-clipped and tile-crossing rectangles yield the expected masks. A 2 × 2 rectangle at (7, 7) touches four tiles.
-- [ ] Multiple updates accumulate before one flush. Unchanged rows are skipped. A second flush with no changes sends nothing.
+- [x] Empty, negative, edge-clipped and tile-crossing rectangles yield the expected masks. A 2 × 2 rectangle at (7, 7) touches four tiles.
+- [x] Multiple updates accumulate before one flush. Unchanged rows are skipped. A second flush with no changes sends nothing.
 - [ ] An injected early transfer failure remains visible after a later successful block. The next recovery flush resends the full frame without requiring new values.
 - [ ] Exercise full-screen startup, server, stationary and all three riding layouts using simple test views where the final design is pending.
 - [ ] Compare the final incremental framebuffer byte for byte with a fresh render of the same state in tests only. Include removal of an overlay over unchanged content, field swaps and legacy flag combinations.
@@ -254,12 +274,34 @@ After polling, the test injected three immediate timeout results at the dedicate
 
 PlatformIO reported 74,264 bytes of static RAM (+176) and 2,213,465 bytes of flash (−1,892) for the uninstrumented `obs` build compared with a rebuild of `f53a44e`. Runtime heap use was not measured.
 
-## 8. Suggested delivery sequence
+### Handover verification
 
-1. Capture the Classic baseline before changing transfer behavior. Centralize transfers and preserve errors across a flush.
-2. Add geometry, dirty-tile tracking, partial transfers and recovery tests.
-3. Introduce cached elements and migrate the measurement view using a snapshot, followed by startup, GPS, server, upload and shutdown paths. Ensure legacy drawing also marks dirty areas while both approaches coexist.
-4. Remove the old grid cache once all callers, including scrolling text, have migrated. Document measurements and hardware coverage.
+The Classic passed the USB and authenticated HTTPS portions of [obs_smoke.py](tools/obs_smoke.py), including the route checks. The manual full resend took 34,095 µs with zero reported failures. Four settings previews (flags 15, 16, 268 and 528) matched the native frames byte for byte. Chromium also reproduced all 8,192 pixels for each of those fixtures. The regular build with diagnostics used 74,416 bytes of static RAM and 2,216,513 bytes of flash.
+
+The existing CI jobs run the native display tests, Python smoke-tool tests and web tests. Local checks passed for all 128 layout combinations, 54 Python tests, web lint and 24 focused Playwright cases across Chromium and Firefox. WebKit could not launch locally because runtime libraries were missing. The hardware checks run separately from CI.
+
+From the repository root, with the [web](web/developers.md) and [smoke-test dependencies](tools/obs_smoke.md#install-dependencies) installed:
+
+```sh
+pio run -e obs
+bash tests/display/run.sh .pio/display-frames
+python3 tests/test_obs_smoke.py
+python3 web/dev/server.py --display-frames .pio/display-frames
+```
+
+Open [local display settings](https://127.0.0.1:8080/#display). Regenerate the fixtures after renderer changes. The device smoke command below resets the connected Classic and also checks normal boot. Use a bench unit with saved Wi-Fi and close other serial monitors first.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --expect 'OBS Classic' --no-csv --no-ble --https-burst 0 --https-routes
+```
+
+## 8. Next steps
+
+1. Extend the snapshot and preview fixtures together when adding held and confirmed distances. Test marker-only changes, a second immediate confirmation, and live readings changing under a held minimum. Decide how existing flag combinations map to the new layouts before changing saved settings.
+2. Split the detail row into independent fields when redesigning it. It currently redraws as one area. Measure the effect on Classic before adding scheduling or bus complexity.
+3. Migrate remaining grid text and scrolling in startup, GPS, server, upload and shutdown flows. Keep the existing grid until the last caller moves. Test restoring unchanged content after temporary overlays.
+4. Test physical OLED disconnect and brief power loss. A controller may ACK a resend before the three-failure threshold yet still need initialization. Check the visible panel and sensor gaps during recovery. Repeat throughput measurements during a real ride with GPS, BLE and SD active.
+5. Keep Classic as the performance reference. Check Pro 2.1 SPI and shutdown compatibility separately. Shared Wire/BMP280 is lower priority. Neither variant was hardware-tested during this handover.
 
 ## References
 

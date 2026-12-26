@@ -174,6 +174,8 @@ void DisplayDevice::flush() {
     m_display->setPowerSave(0);
     mNeedsInit = !transferOk();
   }
+  const bool full = mDirty.full();
+  const uint32_t started = micros();
   const bool sent = transferOk() && display::transfer(mDirty, [&] {
         m_display->updateDisplay();
         return transferOk();
@@ -182,11 +184,18 @@ void DisplayDevice::flush() {
         return transferOk();
       });
   if (sent) {
-    mRecovery.synced();
+    mRecovery.synced(millis(), micros() - started, full);
   } else {
     mDirty.markAll();
-    mRecovery.failed(millis());
+    mRecovery.failed(millis(), i2cError());
   }
+}
+
+uint32_t DisplayDevice::testTransfer() {
+  if (mSleeping || mRecovery.pending()) return 0;
+  mDirty.markAll();
+  flush();
+  return mRecovery.pending() ? 0 : mRecovery.stats().fullUs;
 }
 
 void DisplayDevice::service() {

@@ -108,6 +108,14 @@ without PIN logging, supply `OBS_PIN` or use `--no-csv`.
 - Check the SD card type and a positive battery reading. Readings outside
   3.0–4.3 V produce a warning. A USB-powered Classic can report the supply
   voltage, so the bench check uses 5.25 V as its upper warning threshold.
+- Validate display timing and bus-specific diagnostics over USB and HTTPS.
+  The authenticated check reads the live framebuffer and two sample layouts
+  (simple distance with and without the detail row). It requires uncached
+  1,024-byte frames and distinct samples. It never saves or prints the pixels.
+  A single POST to `/api/v1/selftest/display` resends the current image.
+  Its elapsed time must match the next self-test snapshot. An unavailable
+  display fails this check without further manual retries. Inspect the panel
+  separately to confirm the visible pixels.
 - After a three-second settling period, require the valid GPS message count
   to rise. New checksum errors or UART overflows during HTTPS requests
   produce a warning. Counts already present after startup are reported separately.
@@ -136,8 +144,10 @@ and `device?details=1` once before the loop. It checks display type, partition
 and connection fields, build information and SPIFFS metadata. It compares
 the certificate fingerprint with the one from USB. Keep these details local.
 Classic reports whether the OLED acknowledged address 0x3c during startup.
-The I²C values describe the bus, including the last write error. Pro v2.1
-uses SPI and omits I²C readings. Check display legibility separately.
+The dedicated OLED path reports failure and recovery counts, pending recovery
+and the last failure code and age when applicable. The shared Wire path omits
+recovery counters. Pro v2.1 uses SPI and omits I²C readings. The UI smoke
+loop only observes these values and does not request a display resend.
 
 For a sustained run with a recovery measurement, leave other clients disconnected.
 

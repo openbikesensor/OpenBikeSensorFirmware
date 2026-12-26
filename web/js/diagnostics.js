@@ -66,7 +66,11 @@ function handlebar(s, signal) {
   return stack(title("liveSensors"), graphic, hint("sensorHelp"), hint("offsetHelp"));
 }
 function displayFacts(info) {
-  return pick(info, ["variant", "panel", "displayAck", "i2cClock", "i2cTimeout", "i2cError"]);
+  return pick(info, [
+    "variant", "panel", "displayAck", "i2cClock", "i2cTimeout", "i2cError",
+    "displayPending", "displayFailures", "displayRecoveries", "displayLastError",
+    "displayErrorAgeMs", "displayFullUs", "displayFullAgeMs", "displayMaxUs",
+  ]);
 }
 function technicalGroup(key, values) {
   const group = stack(title(key));
@@ -192,8 +196,28 @@ async function diagnostics(signal) {
   );
 }
 function selfTest(signal) {
-  const values = card(),
-    screen = card();
+  const values = card();
+  const info = stack();
+  const frame = displayFrame("displayPreview", signal);
+  const preview = details("displayPreview", frame.node, hint("displayPreviewNote"));
+  function refreshPreview() {
+    if (preview.open && !document.hidden) return frame.load("selftest/frame");
+  }
+  preview.ontoggle = () => {
+    if (preview.open) refreshPreview();
+    else {
+      frame.invalidate();
+      frame.node.replaceChildren(hint("loading"));
+    }
+  };
+  const timing = el("div", { ariaLive: "polite" });
+  const resend = button("displayResend", async () => {
+    notice();
+    timing.replaceChildren();
+    const { transferUs } = await api("selftest/display", {});
+    if (!signal.aborted) timing.append(facts({ displayTestUs: transferUs }));
+  });
+  const screen = card(title("display"), preview, row(resend), timing, info);
   const checks = ["checkLeft", "checkRight", "checkDisplay"].map((key) => check(key));
   const tests = card(title("handsOn"), hint("checkGuide"), ...checks);
   const sdInfo = stack();
@@ -230,13 +254,12 @@ function selfTest(signal) {
     if (signal.aborted) return;
     initial ??= data;
     if (!data.buttonDown && data.buttonChanged !== initial.buttonChanged) released = true;
-    const warning = data.displayAck === false || data.i2cError > 0;
-    screen.replaceChildren(
-      title("display"),
+    const warning = data.displayPending ?? (data.displayAck === false || data.i2cError > 0);
+    info.replaceChildren(
       facts(displayFacts(data)),
       hint(warning ? "checkWiring" : "checkScreen"),
     );
-    screen.lastChild.className = warning ? "danger" : "";
+    info.lastChild.className = warning ? "danger" : "";
     run.disabled = !data.sd;
     sdInfo.replaceChildren(
       facts({ sdTest: data.sd, sdClock: data.sdMHz ? data.sdMHz + " MHz" : null }),
@@ -256,6 +279,7 @@ function selfTest(signal) {
       hint("sensorHelp"),
       hint("checkNote"),
     );
+    if (!pending) await refreshPreview();
   });
 }
 function requestStatistics(messages) {

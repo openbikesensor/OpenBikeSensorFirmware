@@ -628,6 +628,10 @@ def check_routes(pool, headers):
         check(url and asset(url[0].decode(), "text/html", "immutable"),
               f"Missing {analyzer.decode()} analyzer")
     request("GET", "/api/v1/status", 401, auth=False)
+    request("GET", "/api/v1/selftest/frame", 401, auth=False)
+    request("GET", "/api/v1/display/preview?bits=16", 401, auth=False)
+    request("POST", "/api/v1/selftest/display", 401, auth=False)
+    request("GET", "/api/v1/display/preview?bits=1024", 400)
     status = request("GET", "/api/v1/status", 200)
     check("no-store" in status.headers["Cache-Control"] and b'"firmware"' in status.data,
           "Missing or cacheable API status")
@@ -770,6 +774,83 @@ def check_recovery(pool, headers, client, failures):
                 recover(name)
 
 
+def check_display_values(data):
+    def integer(key, minimum=0):
+        value = data.get(key)
+        check(type(value) is int and value >= minimum, f"Invalid {key}")
+        return value
+
+    check(isinstance(data, dict), "Invalid display diagnostics")
+    spi = data["variant"] == "OBS Pro v2.1"
+    check(data["panel"] == ("ST7567 · SPI" if spi else "SSD1306 · I²C"), "Wrong display type")
+    bus = data.get("displayBus")
+    if spi:
+        check(bus == "spi", "Wrong display bus")
+        check(not any(k in data for k in ("i2cClock", "i2cTimeout", "i2cError", "displayAck")),
+              "I²C diagnostics on SPI display")
+    else:
+        check(bus in ("dedicated", "shared"), "Wrong display bus")
+        integer("i2cClock", 1)
+        integer("i2cTimeout", 1)
+        check(type(data.get("i2cError")) is int, "Missing I²C error code")
+        if data["variant"] == "OBS Classic":
+            check(type(data.get("displayAck")) is bool, "Missing OLED startup result")
+
+    maximum = integer("displayMaxUs")
+    if "displayFullUs" in data or "displayFullAgeMs" in data:
+        check(integer("displayFullUs", 1) <= maximum, "Display duration exceeds maximum")
+        integer("displayFullAgeMs")
+    else:
+        check(data.get("displayPending") is True, "Missing full-frame timing")
+
+    history = {"displayLastError", "displayErrorAgeMs"}
+    if bus != "dedicated":
+        fields = history | {"displayFailures", "displayRecoveries", "displayPending"}
+        check(fields.isdisjoint(data), "Unexpected recovery diagnostics")
+        return
+    failures = integer("displayFailures")
+    check(type(data.get("displayPending")) is bool, "Invalid displayPending")
+    check(integer("displayRecoveries") + data["displayPending"] <= failures, "Invalid display failure count")
+    if failures:
+        check(type(data.get("displayLastError")) is int and data["displayLastError"] != 0,
+              "Missing display error code")
+        integer("displayErrorAgeMs")
+    else:
+        check(history.isdisjoint(data), "Unexpected display error history")
+
+
+def check_display(pool, headers):
+    # The frame may contain credentials. Never print or save its contents.
+    headers = {**headers, "Connection": "close"}
+
+    def frame(path):
+        response = pool.request("GET", "/api/v1/" + path, headers=headers, redirect=False)
+        check(response.status == 200 and len(response.data) == 128 * 64 // 8, "Invalid display frame")
+        check("no-store" in response.headers.get("Cache-Control", ""), "Cacheable display frame")
+        check(response.headers.get("Content-Type") == "application/octet-stream", "Wrong display frame type")
+        return response.data
+
+    frame("selftest/frame")
+    simple = frame("display/preview?bits=16")
+    detail = frame("display/preview?bits=528")
+    check(any(simple) and any(detail) and simple != detail, "Missing or identical display previews")
+
+    result = pool.request("POST", "/api/v1/selftest/display", headers=headers, redirect=False, retries=False)
+    if result.status == 503:
+        check(json.loads(result.data) == {"error": "displayUnavailable"}, "Invalid display failure response")
+        raise ValueError("Display unavailable during manual resend")
+    check(result.status == 200, f"Display resend returned {result.status}")
+    duration = json.loads(result.data)["transferUs"]
+    check(type(duration) is int and duration > 0, "Invalid display transfer duration")
+    after = pool.request("GET", "/api/v1/selftest", headers=headers, redirect=False)
+    check(after.status == 200, "Missing self-test after display resend")
+    snapshot = json.loads(after.data)
+    check_display_values(snapshot)
+    check(snapshot.get("displayFullUs") == duration and not snapshot.get("displayPending"),
+          "Display resend missing from self-test")
+    print(f"Display preview OK, full frame in {duration / 1000:.2f} ms")
+
+
 @contextmanager
 def server(port, failures, expected, certificate, interface=None, reuse=False, routes=False, raw_session=False, usb=False):
     options = list(urllib3.connection.HTTPSConnection.default_socket_options)
@@ -781,6 +862,7 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
         certificate.observe_boot(fingerprint)
         if usb:
             sample = improv.self_test(port, hardware)
+            check_display_values(sample)
         with urllib3.HTTPSConnectionPool(ip, assert_fingerprint=fingerprint,
                                          cert_reqs="CERT_NONE", retries=False, timeout=30,
                                          socket_options=options) as pool:
@@ -838,8 +920,13 @@ def server(port, failures, expected, certificate, interface=None, reuse=False, r
                 check(status["variant"] == hardware and status["firmware"] == version and status["online"],
                       "Improv and HTTPS status disagree")
                 web = json.loads(get("/api/v1/selftest"))
-                check(sample.keys() == web.keys() and sample["panel"] == web["panel"]
+                check_display_values(web)
+                # Recovery between snapshots can add the first timing or error fields.
+                optional = {"displayFullUs", "displayFullAgeMs", "displayLastError", "displayErrorAgeMs"}
+                check((sample.keys() ^ web.keys()) <= optional and sample["displayBus"] == web["displayBus"]
                       and sample["variant"] == web["variant"], "Serial and HTTPS self-test disagree")
+                with test(failures, "Display self-test"):
+                    check_display(pool, headers)
                 details = json.loads(get(DEVICE + "?details=1"))
                 check(improv.hostname(port) == details["connection"]["Hostname"],
                       "Improv and HTTPS hostnames disagree")

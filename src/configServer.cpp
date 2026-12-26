@@ -37,6 +37,7 @@
 #include "utils/timeutils.h"
 #include "utils/sdCard.h"
 #include "configSerial.h"
+#include "displayPreview.h"
 #include "variant.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -686,6 +687,9 @@ static const Route routes[] = {
   {"/api/v1/update/status", HTTP_GET, api::update},
   {"/api/v1/sensors", HTTP_GET, api::sensors},
   {"/api/v1/selftest", HTTP_GET, api::selfTest},
+  {"/api/v1/selftest/frame", HTTP_GET, api::displayFrame},
+  {"/api/v1/selftest/display", HTTP_POST, api::testDisplay},
+  {"/api/v1/display/preview", HTTP_GET, api::displayPreview},
   {"/api/v1/selftest/sd", HTTP_POST, api::testSd},
   {"/api/v1/wifi/scan", HTTP_POST, api::scan},
   {"/api/v1/device", HTTP_GET, api::diagnostics},

@@ -16,4 +16,5 @@ lib="$PWD/.pio/libdeps/obs/U8g2/src"
 )
 c++ "${flags[@]}" -isystem "$lib" -DPROGMEM= -Wl,--gc-sections \
   tests/display/test_measurement.cpp src/displayMeasurement.cpp "$build"/*.o -o "$build/measurement"
-"$build/measurement"
+if [[ $# -gt 0 ]]; then mkdir -p "$1"; fi
+"$build/measurement" "$@"
