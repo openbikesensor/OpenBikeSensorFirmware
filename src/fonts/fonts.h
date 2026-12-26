@@ -1,12 +1,7 @@
-#ifndef FONTS_H_
-#define FONTS_H_
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
 
-#include <U8g2lib.h>
+#include <stdint.h>
 
-#include "OpenSans-Regular_6.h"
-#include "OpenSans-Regular_7.h"
-#include "OpenSans-Regular_14.h"
-#include "OpenSans-Regular_24.h"
-#include "OpenSans-Regular_33.h"
-
-#endif // FONTS_H_
+extern const uint8_t OpenSans_Regular_7[];
+extern const uint8_t OpenSans_Regular_14[];
