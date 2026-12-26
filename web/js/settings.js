@@ -134,6 +134,48 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
+function displayLegend() {
+  const key = details("displayIcons");
+  key.className = "display-legend";
+  key.ontoggle = () => {
+    if (!key.open) return;
+    key.ontoggle = null;
+    // The packager reads the exact XBM rows from OBS-Icons.h, LSB first.
+    function entry(label, encoded) {
+      const bytes = atob(encoded);
+      const width = (bytes.length / 32) * 18 - 2; // Two blank pixels between icons.
+      const canvas = el("canvas", { width, height: 16, ariaHidden: "true" });
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#40beff";
+      for (let i = 0; i < bytes.length; i++) {
+        const x = Math.floor(i / 32) * 18 + (i % 2) * 8;
+        const y = Math.floor((i % 32) / 2);
+        for (let bit = 0; bit < 8; bit++)
+          if (bytes.charCodeAt(i) & (1 << bit)) ctx.fillRect(x + bit, y, 1, 1);
+      }
+      key.lastChild.append(el("div", {}, canvas, el("span", {}, t(label))));
+    }
+    entry("iconSearching", "@icons:gpsSearch gpsSatellite@");
+    entry("iconAccuracy", "@icons:gps2 gps3 gps4@");
+    entry("iconLost", "@icons:gpsNoFix@");
+    entry("iconReceiver", "@icons:gpsError@");
+    entry("iconStorage", "@icons:sd sdMissing sdError@");
+    entry("iconRecording", "@icons:record recordOff@");
+    entry("iconPrivacy", "@icons:privacy@");
+    entry("iconBluetooth", "@icons:bleAdv bleConnected@");
+    entry("iconWarning", "@icons:warn@");
+    entry("iconBattery", "@icons:battery0 battery2 battery4@");
+    entry("iconLow", "@icons:batteryLow@");
+    entry("iconMinimum", "@icons:min@");
+    entry("iconConfirmed", "@icons:confirm@");
+    entry("iconDistances", "@icons:left right@");
+    entry("iconWifi", "@icons:wifiSearch wifi wifiAp@");
+    entry("iconWifiError", "@icons:wifiError@");
+    entry("iconSetup", "@icons:ok error@");
+  };
+  return key;
+}
+
 function displaySettings(s, signal) {
   const preview = displayFrame("display", signal);
   let stopped = false;
@@ -190,6 +232,7 @@ function displaySettings(s, signal) {
     preview.node,
     toggle,
     hint("simulated"),
+    displayLegend(),
     el("label", {}, t("rideMode"), layout),
     live,
     ...Object.entries(flags).map(([k, v]) => check(k, s.display & v)),

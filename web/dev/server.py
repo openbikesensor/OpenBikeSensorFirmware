@@ -45,7 +45,8 @@ if scenario == "guide":
         "/2026-06-13T16.30.00-empty.obsdata.csv": b"".join(ride.splitlines(keepends=True)[:2]),
         "/uploaded/2026-01-01T12.00.00-demo.obsdata.csv": ride,
     }
-    settings.update(name="OBS Classic", zones=[])
+    # Nerd view with hDOP, measurement rate and horizontal accuracy.
+    settings.update(name="OBS Classic", zones=[], display=528 | (1 << 22) | (1 << 24) | (1 << 16))
     versions.update(firmware="v0.24-dev", flash="v0.5.142")
 
 

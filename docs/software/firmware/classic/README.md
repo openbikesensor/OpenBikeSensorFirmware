@@ -60,6 +60,17 @@ Select **Preview stationary display** to see a sample stop without changing the 
 
 Enable **Settings → Bluetooth** and restart in recording mode before looking for the sensor on another device. Bluetooth is off in server mode to free memory. A sports device showing the heart rate service is displaying the minimum left distance in centimetres. See [Bluetooth services](../bluetooth_services.md).
 
+#### Display icons
+
+Open **Settings → Display → Display icons** below the preview. The key works offline. When several icons appear together, read their meanings from left to right.
+
+<img src="display-icons.png" width="488" alt="Display icon key for GPS, SD card, recording, privacy, Bluetooth, warnings, battery, distance, confirmation and Wi-Fi">
+
+- **GPS.** The satellite means the receiver is waiting for its first fix. A cross means the fix was lost. An exclamation mark beside the bars means no receiver data. Two to four bars indicate increasing horizontal accuracy. Two bars also cover unknown accuracy. Choose **Satellites** in Nerd mode for the actual satellite count.
+- **Recording and privacy.** The filled circle means recording is active. A slash means it is off. The padlock means you are inside a privacy zone. Your [privacy settings](#protect-locations) determine whether recording continues there.
+- **Warnings.** A crossed-out SD card means storage is unavailable. An exclamation mark on the card means a write failed. The battery warning appears at 5% or less. If you see the warning triangle, also check GPS and Bluetooth startup.
+- **Connections.** Dots on either side of the Bluetooth symbol indicate a connected device. On the network screen, **AP** means the OBS is providing its own Wi-Fi hotspot.
+
 ## Protect locations
 
 <img src="privacy.png" width="275" alt="Adding a 500 metre privacy zone centred on the example GPS position">

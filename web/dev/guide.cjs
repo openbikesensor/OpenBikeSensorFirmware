@@ -1,5 +1,5 @@
 // From web/ after npm ci and npx playwright install chromium, in separate terminals:
-//   python3 dev/server.py --scenario guide --port 8184 --strict
+//   python3 dev/server.py --scenario guide --port 8184 --strict --display-frames ../.pio/display-frames
 //   node dev/guide.cjs [existing output directory]
 // The default replaces the English guide screenshots. All external requests are blocked.
 const { chromium, expect } = require("@playwright/test");
@@ -96,7 +96,20 @@ async function capture(browser) {
       await expect(page.locator("#view")).toContainText("Release list unavailable");
       await page.getByText("Install from file").first().click();
     }
+    if (key === "display") {
+      await page.setViewportSize({ width: 375, height: 1310 });
+      await expect(page.locator("canvas.display-frame")).toBeVisible();
+    }
     await shot(key);
+    if (key === "display") {
+      // Fit the whole key above the fixed navigation bar.
+      await page.setViewportSize({ width: 544, height: 1850 });
+      const legend = page.locator(".display-legend");
+      await legend.locator("summary").click();
+      await expect(legend.locator("canvas").first()).toBeVisible();
+      await legend.screenshot({ path: path.join(out, "display-icons.png") });
+      await page.setViewportSize({ width: 375, height: 812 });
+    }
   }
   expect(errors).toEqual([]);
 }

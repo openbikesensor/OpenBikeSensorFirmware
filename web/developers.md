@@ -29,6 +29,8 @@ Open [Display settings](https://127.0.0.1:8080/#display) and switch modes and li
 
 On the device, `GET /api/v1/display/preview?bits=528` renders sample measurements off-screen with the same code as the riding view. Append `&stand=1` for the stationary summary. The toggle is local to the preview and never changes the saved ride mode. `GET /api/v1/selftest/frame` reads the current logical image only while its preview is open. The browser decodes both as 1,024 bytes with pixel (x, y) in bit `y % 8` of byte `128 * floor(y / 8) + x`. Live images can contain private information. Keep them out of logs and support reports.
 
+The collapsible display key in [settings.js](js/settings.js) uses the 16 × 16 XBM bitmaps in [OBS-Icons.h](../src/fonts/OBS-Icons.h). The UI packager replaces tokens such as `@icons:record recordOff@` with the named bitmaps in order. Update the matching English and German descriptions when a symbol changes meaning. The [guide capture](#test-and-update-screenshots) also exports the expanded key.
+
 ## Find the code
 
 | File | Responsibility |
@@ -101,11 +103,11 @@ OBS_UI_ROOT=0 npm test
 
 [check.mjs](tests/check.mjs) checks the combined browser scripts, HTML, CSS and inline analyzer code. Playwright starts its own strict fixture server on port 8183. The second test command exercises the compatibility path. To isolate one flow, try `npm test -- -g "track transfer"`.
 
-For the English guide, run the following in two terminals from `web/`. The capture blocks external requests and uses a 375 × 812 viewport. Pass an existing output directory to review images first. Omitting it replaces the guide screenshots, including hardware readings with fixture values.
+For the English guide, run the following in two terminals from `web/`. The capture blocks external requests and uses a 375 × 812 viewport except for the taller display form and expanded icon key. Generate the native frames as described [above](#preview-the-firmware-layout-locally) first. Pass an existing output directory to review images first. Omitting it replaces the guide screenshots, including hardware readings with fixture values.
 
 ```sh
 # Terminal 1
-python3 dev/server.py --scenario guide --port 8184 --strict
+python3 dev/server.py --scenario guide --port 8184 --strict --display-frames ../.pio/display-frames
 
 # Terminal 2
 mkdir -p ../.pio/guide-preview

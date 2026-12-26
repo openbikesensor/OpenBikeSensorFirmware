@@ -895,6 +895,38 @@ test("display self-test separates recovered errors and resends only on request",
   expect(writes).toBe(2);
 });
 
+test("display icon key is offline, collapsible and fits a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const calls = [];
+  page.on("request", (r) => calls.push(r.url()));
+  for (const [lang, heading, privacy] of [
+    ["en", "Display icons", "Inside a privacy zone"],
+    ["de", "Displaysymbole", "In einer Privatzone"],
+  ]) {
+    await page.goto("./#display");
+    await page.evaluate((v) => localStorage.setItem("obs.language", v), lang);
+    await page.reload();
+    await expect(page.locator("canvas.display-frame")).toBeVisible();
+    const key = page.locator(".display-legend");
+    await expect(key.locator("canvas")).toHaveCount(0);
+    const before = calls.length;
+    const toggle = key.getByText(heading, { exact: true });
+    await toggle.click();
+    await expect(key.getByText(privacy, { exact: false })).toBeVisible();
+    const bars = key.locator("canvas").nth(1);
+    // The top of the fourth GPS bar is on the right, with XBM bits read LSB first.
+    const pixel = await bars.evaluate((c) => {
+      const ctx = c.getContext("2d");
+      return [2, 49, 50, 51].map((x) => ctx.getImageData(x, 2, 1, 1).data[3]);
+    });
+    expect(pixel).toEqual([0, 255, 255, 0]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await toggle.click();
+    await expect(bars).toBeHidden();
+    expect(calls).toHaveLength(before);
+  }
+});
+
 test("display settings preview uses unsaved flags and ignores incomplete frames", async ({ page }) => {
   const requests = [];
   let saved;
