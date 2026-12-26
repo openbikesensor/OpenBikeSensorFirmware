@@ -43,14 +43,20 @@ A red dot marks a required field that is still empty. Tap **Save** within the fo
 
 ### Display and Bluetooth
 
-<img src="display.png" width="275" alt="Nerd mode preview with left distance, measurement rate and right distance">
+<img src="display.png" width="275" alt="Nerd mode preview with hDOP, measurement rate and horizontal accuracy">
 <img src="bluetooth.png" width="275" alt="Bluetooth setting with an explanation of the exposed services">
 
-**Settings → Display** previews the selected layout with sample readings. **Minimal** uses the full height for distance. **Standard** adds a status bar. **Nerd** also shows three live values. Choose each field separately, including raw sensor distances, measurement rate, speed, satellite count, voltage or confirmations.
+**Settings → Display** previews the selected layout with sample readings. **Minimal** uses the full height for distance. **Standard** adds a status bar. **Nerd** also shows three live values. Choose each field separately, including raw sensor distances, measurement rate, speed, satellite count, voltage, confirmations and two GPS readings. **hDOP** shows satellite geometry (for example `D0.95`). **hAcc** shows the receiver’s estimated horizontal accuracy in metres (for example `2.4m`). Both fields show dashes without a fresh fix.
+
+In Standard and Nerd, you can hide the status bar after 10 seconds without issues. The distance grows to fill the extra space. The three Nerd fields keep their positions. The preview shows the settled layout. A change between good and excellent GPS reception keeps the bar hidden. A weaker signal, a BLE connection change or a new battery level brings it back. The bar stays visible during GPS loss, privacy zones, recording problems, warnings and stops.
 
 **MIN** marks the distance you can confirm. Press the button to record a pass. A check mark shows the result for one second. You can confirm another pass immediately. Dashes mean there is no distance reading.
 
-After 30 seconds at rest with a valid GPS speed, the display shows elapsed time, confirmations and battery level. It returns to the ride view when you move or press the button. Optional OLED settings reduce brightness at night (19:00–06:00 UTC) or while stopped and shift the readout by one pixel every minute. Check orientation and legibility on the actual OLED.
+| Standard without status | Nerd without status | Stationary |
+| --- | --- | --- |
+| ![Full-height distance](display-standard.png) | ![Larger distance above the live row](display-nerd.png) | ![Elapsed time, confirmations and charge](display-stand.png) |
+
+Select **Preview stationary display** to see a sample stop without changing the saved ride mode. After 30 seconds at rest with a valid GPS speed, the display shows elapsed time, confirmations and battery level. It returns to the ride view when you move or press the button. Optional OLED settings reduce brightness between local sunset and sunrise (19:00–06:00 UTC until the first GPS fix, provided the clock is set) or while stopped and shift the readout by one pixel every minute. Check orientation and legibility on the actual OLED.
 
 Enable **Settings → Bluetooth** and restart in recording mode before looking for the sensor on another device. Bluetooth is off in server mode to free memory. A sports device showing the heart rate service is displaying the minimum left distance in centimetres. See [Bluetooth services](../bluetooth_services.md).
 

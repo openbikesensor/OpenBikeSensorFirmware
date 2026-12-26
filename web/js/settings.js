@@ -136,6 +136,13 @@ function bikeSettings(s, signal) {
 }
 function displaySettings(s, signal) {
   const preview = displayFrame("display", signal);
+  let stopped = false;
+  const toggle = button("previewStand", () => {
+    stopped = !stopped;
+    toggle.textContent = t(stopped ? "previewRide" : "previewStand");
+    clearTimeout(timer);
+    return draw();
+  });
   // Keep the numeric encoding in sync with displayOptions.h.
   const layout = el("select", { name: "layout" });
   const selected = s.display & 512 ? 528 : s.display & 16 ? 16 : 12;
@@ -153,10 +160,12 @@ function displaySettings(s, signal) {
     "speed",
     "volts",
     "passes",
+    "hdopField",
+    "hAccField",
   ];
   const fields = ["slotLeft", "slotMiddle", "slotRight"].map((key, index) => {
     const select = el("select", { name: key });
-    const code = (s.display >> (10 + 3 * index)) & 7;
+    const code = ((s.display >> (10 + 3 * index)) & 7) | (((s.display >> (22 + index)) & 1) << 3);
     values.forEach((v, i) =>
       select.add(new Option(t(v), i + 1, false, (code || index + 1) === i + 1)),
     );
@@ -173,10 +182,12 @@ function displaySettings(s, signal) {
     autoContrast: 1 << 19,
     dimStopped: 1 << 20,
     pixelShift: 1 << 21,
+    hideStatus: 1 << 25,
   };
   const f = settingsForm(
     "display",
     preview.node,
+    toggle,
     hint("simulated"),
     el("label", {}, t("rideMode"), layout),
     live,
@@ -185,20 +196,30 @@ function displaySettings(s, signal) {
   function bits() {
     let mask = +layout.value;
     fields.forEach((field, i) => {
-      if (+field.value !== i + 1) mask |= +field.value << (10 + 3 * i);
+      const code = +field.value === i + 1 ? 0 : +field.value;
+      mask |= (code & 7) << (10 + 3 * i);
+      mask |= (code >> 3) << (22 + i);
     });
     for (const [key, bit] of Object.entries(flags))
       if (f.elements[key].checked) mask |= bit;
     return mask;
   }
-  live.hidden = selected !== 528;
+  function visibility() {
+    live.hidden = +layout.value !== 528;
+    f.elements.hideStatus.closest("label").hidden = +layout.value === 16;
+  }
+  visibility();
   function draw() {
     const mask = bits();
-    return preview.load("display/preview?bits=" + mask, mask);
+    return preview.load("display/preview?bits=" + mask + (stopped ? "&stand=1" : ""), mask);
   }
   let timer;
-  f.onchange = () => {
-    live.hidden = +layout.value !== 528;
+  f.onchange = (event) => {
+    if (stopped && !["invert", "flip", "dimStopped"].includes(event.target.name)) {
+      stopped = false;
+      toggle.textContent = t("previewStand");
+    }
+    visibility();
     preview.invalidate();
     clearTimeout(timer);
     timer = setTimeout(draw, 150);

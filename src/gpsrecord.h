@@ -49,6 +49,7 @@ class GpsRecord {
     String getSpeedKmHString() const;
     String getHdopString() const;
     int getHdopHundredths() const { return mHdopSet ? mHdop : 0; }
+    uint32_t horizontalAccuracyMm() const { return mPositionSet ? mHAcc : 0; }
     String getLatString() const;
     String getLongString() const;
     bool hasValidFix() const;
@@ -68,7 +69,7 @@ class GpsRecord {
     /* Store tow and related date time data. */
     void setWeek(uint32_t gpsWeek);
 
-    void setPosition(int32_t lon, int32_t lat, int32_t height);
+    void setPosition(int32_t lon, int32_t lat, int32_t height, uint32_t hAcc);
 
     void setVelocity(uint32_t speedOverGround, int32_t heading);
 
@@ -93,6 +94,7 @@ class GpsRecord {
     static constexpr int INVALID_HDOP = 9999;
     int mHdop = INVALID_HDOP; // * 100
     /* millimeter */
+    uint32_t mHAcc = 0;
     int32_t mHeight; // * 10?
     uint8_t mSatellitesUsed;
     GPS_FIX mFixStatus; //

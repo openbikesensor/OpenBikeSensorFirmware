@@ -28,6 +28,7 @@
 #include "OpenBikeSensorFirmware.h"
 #include "variant.h"
 #include "displayRide.h"
+#include "displayNight.h"
 #include "fonts/OBS-Icons.h"
 #include "bluetooth/PassMeasurement.h"
 
@@ -571,9 +572,7 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
   const auto fix = gps.getCurrentGpsRecord();
   const bool fresh = gps.getValidMessageCount() && millis() - fix.getCreatedAtMillisTicks() < 3000;
   const bool valid = fresh && fix.hasValidFix();
-  static bool hadFix = false;
-  hadFix |= valid;
-  const int hdop = gps.getHdopHundredths();
+  const int hdop = fix.getHdopHundredths();
   using namespace display;
   MeasurementData data{};
   data.options = config.displayConfig;
@@ -582,11 +581,11 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
   data.rate = lastMeasurements;
   data.confirmed = numButtonReleased;
   data.speed = valid ? int(gps.getSpeed()) : -1;
+  data.hdop = valid && hdop > 0 && hdop < 9999 ? hdop : -1;
+  const uint32_t mm = fix.horizontalAccuracyMm();
+  if (valid && mm && mm != UINT32_MAX) data.accuracyDm = int((mm + 50ULL) / 100);
   data.satellites = fresh ? gps.getValidSatellites() : -1;
-  data.gps = !gps.getValidMessageCount() ? Reception::Missing :
-             !valid ? (hadFix ? Reception::Lost : Reception::Searching) :
-             hdop > 0 && hdop <= 100 ? Reception::Excellent :
-             hdop > 0 && hdop <= 200 ? Reception::Good : Reception::Basic;
+  data.gps = ride.reception(gps.getValidMessageCount() > 0, valid, mm);
   data.ble = !bluetoothStarted ? Bluetooth::Off :
              bluetoothManager->hasConnectedClients() ? Bluetooth::Connected : Bluetooth::Advertising;
   data.sd = !writer ? Storage::Missing : writer->writeFailed() ? Storage::Error : Storage::Ready;
@@ -604,8 +603,9 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
                  (bluetoothManager && !bluetoothStarted) || data.gps == Reception::Missing;
   if (data.options & AutoContrast) {
     const auto now = time(nullptr);
-    const int hour = now / 3600 % 24;
-    data.night = now > TimeUtils::PAST_TIME && (hour < 6 || hour >= 19);
+    static NightMode night;
+    if (now > TimeUtils::PAST_TIME)
+      data.night = night.update(now, valid, valid ? fix.getLatitude() : 0, valid ? fix.getLongitude() : 0);
   }
   ride.update(data, currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
   if (obsVariant() == ObsVariant::Pro21) data.shift = false;

@@ -391,7 +391,8 @@ void displayPreview(Request *req, Response *res) {
   const String bits = req->query("bits", "");
   if (!number(bits, 0, display::OptionsMask)) return fail(res, "invalid");
   res->setHeader("Content-Type", "application/octet-stream");
-  display::writePreview(display::previewData(bits.toInt()), [&](const uint8_t *row, size_t size) {
+  const auto data = display::previewData(bits.toInt(), req->query("stand", "") == "1");
+  display::writePreview(data, [&](const uint8_t *row, size_t size) {
     return res->write(row, size) == size;
   });
 }

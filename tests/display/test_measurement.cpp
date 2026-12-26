@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "displayPreview.h"
 #include "displayRide.h"
+#include "displayNight.h"
 #include "displayUpdate.h"
 #include <U8g2lib.h>
 #include <array>
@@ -31,6 +32,9 @@ static void checkUpdates(unsigned options) {
     d.rawRight = 260 - i;
     d.rate = 15 + i % 3;
     d.insidePrivacyArea = i % 2;
+    d.hdop = i % 3 ? i * 18 : -1;
+    d.accuracyDm = i % 4 ? i * 50 : -1;
+    d.statusHidden = i % 7 == 0;
     d.speed = i % 2 ? -1 : 42;
     d.satellites = i % 20;
     d.battery = i % 7 ? 100 - i : -1;
@@ -58,13 +62,30 @@ static void checkUpdates(unsigned options) {
 // Render each distinct option combination through both the web preview and
 // the riding renderer. Export fixtures for the local web server on request.
 static void checkPreview(const char *directory) {
-  for (unsigned n = 0; n < 1024 + 512; ++n) {
-    const unsigned bits = n < 1024 ? n : (528 | ((n - 1024) << 10));
+  for (unsigned n = 0; n < 1024 + 2000 + 2; ++n) {
+    const bool stopped = n == 3025;
+    unsigned bits = n < 1024 ? n : 528;
+    if (n >= 1024) {
+      unsigned codes = n - 1024;
+      for (unsigned i = 0; i < 3; ++i, codes /= 10) {
+        const unsigned code = codes % 10;
+        bits |= (code & 7) << (10 + 3*i);
+        bits |= (code >> 3) << (22 + i);
+        assert(unsigned(field(bits, i)) == (code ? code : i + 1));
+      }
+    }
+    if (n >= 2024) bits |= HideStatus;
+    if (n == 3024) bits = 12 | HideStatus;
     if (bits & (DisplaySwapSensors | DisplayFlip | DisplayInvert)) continue;
-    const auto data = previewData(bits);
+    const auto data = previewData(bits, stopped);
     DirtyTiles dirty;
     screen.clearBuffer();
     drawMeasurement(screen, dirty, data, nullptr);
+    if (bits & HideStatus) {
+      // The first page contains either the enlarged number or the restored status.
+      const auto top = screen.getBufferPtr();
+      assert(std::any_of(top, top + 96, [](uint8_t b) { return b != 0; }));
+    }
     std::array<uint8_t, 1024> expected;
     memcpy(expected.data(), screen.getBufferPtr(), expected.size());
     memset(screen.getBufferPtr(), 0x55, expected.size());
@@ -79,7 +100,9 @@ static void checkPreview(const char *directory) {
     for (size_t i = 0; i < offset; ++i) assert(screen.getBufferPtr()[i] == 0x55);
     if (directory) {
       char path[1024];
-      assert(snprintf(path, sizeof(path), "%s/%u.bin", directory, bits) < int(sizeof(path)));
+      const int length = stopped ? snprintf(path, sizeof(path), "%s/stand.bin", directory)
+                                 : snprintf(path, sizeof(path), "%s/%u.bin", directory, bits);
+      assert(length > 0 && length < int(sizeof(path)));
       auto file = fopen(path, "wb");
       assert(file && fwrite(expected.data(), 1, offset, file) == offset);
       assert(!fclose(file));
@@ -88,6 +111,99 @@ static void checkPreview(const char *directory) {
   int calls = 0;
   assert(!writePreview(previewData(16), [&](const uint8_t *, size_t) { return ++calls < 2; }));
   assert(calls == 2 && bytes == 0 && transactions == 0);
+}
+
+static void checkNight() {
+  constexpr time_t summer = 1782069300; // 21 June 2026, 19:15 UTC
+  constexpr time_t winter = 1797868800; // 21 December 2026, 16:00 UTC
+  NightMode night;
+  assert(night.update(summer, false, 0, 0));
+  assert(!night.update(summer, true, 52.52, 13.41)); // Berlin before sunset
+  assert(!night.update(summer + 60, false, 0, 0));
+  assert(night.update(summer + 3600, true, 52.52, 13.41));
+  assert(night.update(winter, true, 52.52, 13.41));
+  assert(!night.update(winter + 60, true, 40.71, -74.01)); // New York
+  assert(night.update(winter + 120, true, 80, 0));
+  assert(!night.update(summer, true, 80, 0));
+}
+
+static void checkAccuracy() {
+  Ride ride;
+  assert(ride.reception(false, false, 0) == Reception::Missing);
+  assert(ride.reception(true, false, 1000) == Reception::Searching);
+  assert(ride.reception(true, true, 2500) == Reception::Excellent);
+  assert(ride.reception(true, true, 3000) == Reception::Excellent);
+  assert(ride.reception(true, true, 3001) == Reception::Good);
+  assert(ride.reception(true, true, 2501) == Reception::Good);
+  assert(ride.reception(true, true, 5500) == Reception::Good);
+  assert(ride.reception(true, true, 5501) == Reception::Basic);
+  assert(ride.reception(true, true, 5001) == Reception::Basic);
+  assert(ride.reception(true, true, 5000) == Reception::Good);
+  assert(ride.reception(true, true, 0) == Reception::Basic);
+  assert(ride.reception(true, true, UINT32_MAX) == Reception::Basic);
+  assert(ride.reception(true, false, 1000) == Reception::Lost);
+}
+
+static void checkResize() {
+  DirtyTiles dirty;
+  std::array<uint8_t, 1024> original, minimal;
+  drawMeasurement(screen, dirty, previewData(16), nullptr);
+  memcpy(minimal.data(), screen.getBufferPtr(), minimal.size());
+  for (unsigned bits : {12u, 528u}) {
+    auto normal = previewData(bits);
+    auto hidden = normal;
+    hidden.statusHidden = true;
+    drawMeasurement(screen, dirty, normal, nullptr);
+    memcpy(original.data(), screen.getBufferPtr(), original.size());
+    dirty.clear();
+    drawMeasurement(screen, dirty, hidden, &normal);
+    if (bits == 12) {
+      assert(!memcmp(minimal.data(), screen.getBufferPtr(), minimal.size()));
+    } else {
+      dirty.forEachSpan([](unsigned, unsigned y, unsigned) { assert(y < 6); });
+      assert(!memcmp(original.data() + 768, screen.getBufferPtr() + 768, 256));
+      std::array<uint8_t, 768> enlarged;
+      memcpy(enlarged.data(), screen.getBufferPtr(), enlarged.size());
+      drawMeasurement(screen, dirty, previewData(12), nullptr);
+      assert(!memcmp(enlarged.data(), screen.getBufferPtr() + 256, enlarged.size()));
+      drawMeasurement(screen, dirty, hidden, nullptr);
+    }
+    drawMeasurement(screen, dirty, normal, &hidden);
+    assert(!memcmp(original.data(), screen.getBufferPtr(), original.size()));
+  }
+}
+
+static void checkStatus() {
+  Ride ride;
+  auto d = previewData(528 | HideStatus);
+  constexpr uint32_t start = UINT32_MAX - 1000;
+  auto visible = [&](unsigned elapsed) {
+    ride.update(d, start + elapsed, 120);
+    return !d.statusHidden;
+  };
+  assert(visible(0));
+  d.gps = Reception::Good;
+  assert(visible(9999) && !visible(10000));
+  d.gps = Reception::Excellent;
+  assert(!visible(11000));
+  d.gps = Reception::Basic;
+  assert(visible(12000) && !visible(22000));
+  d.ble = Bluetooth::Advertising;
+  assert(visible(23000) && !visible(33000));
+  d.battery = 79;
+  assert(visible(34000) && !visible(44000));
+  d.insidePrivacyArea = true;
+  assert(visible(45000) && visible(56000));
+  d.insidePrivacyArea = false;
+  assert(visible(57000) && !visible(67000));
+  d.warning = true;
+  assert(visible(68000) && visible(79000));
+  d.warning = false;
+  d.gps = Reception::Lost;
+  assert(visible(80000) && visible(91000));
+  d.options = 12;
+  d.gps = Reception::Good;
+  assert(visible(92000) && visible(103000));
 }
 
 static void checkRide() {
@@ -116,6 +232,9 @@ static void checkRide() {
 }
 
 int main(int argc, char **argv) {
+  checkNight();
+  checkAccuracy();
+  checkStatus();
   checkRide();
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(screen.getU8g2(), U8G2_R0, countBytes, u8x8_dummy_cb);
   screen.setFontPosTop();
@@ -135,6 +254,7 @@ int main(int argc, char **argv) {
     }
     assert(screen.getBufferPtr()[128 * 4 + 1 + shift]);
   }
+  checkResize();
   checkPreview(argc > 1 ? argv[1] : nullptr);
   for (unsigned layout : {int(DisplaySimple), DisplayLeft | DisplayRight}) {
     for (unsigned row : {0, DisplayDistanceDetail | DisplayNumConfirmed,
@@ -144,6 +264,7 @@ int main(int argc, char **argv) {
   }
 
   for (unsigned i = 1; i <= 7; ++i) checkUpdates(528 | (i << 10) | (i << 13) | (i << 16));
+  checkUpdates(528 | (7 << 22) | (1 << 13));
   MeasurementData d{};
   d.options = DisplaySimple | DisplayDistanceDetail;
   d.distance = 110;

@@ -1729,7 +1729,8 @@ void Gps::parseUbxMessage() {
             mGpsBuffer.navPosllh.height, mGpsBuffer.navPosllh.hMsl, mGpsBuffer.navPosllh.hAcc,
             mGpsBuffer.navPosllh.vAcc, delayMs);
       prepareGpsData(mGpsBuffer.navPosllh.iTow, mMessageStarted);
-      mIncomingGpsRecord.setPosition(mGpsBuffer.navPosllh.lon, mGpsBuffer.navPosllh.lat, mGpsBuffer.navPosllh.hMsl);
+      const auto &position = mGpsBuffer.navPosllh;
+      mIncomingGpsRecord.setPosition(position.lon, position.lat, position.hMsl, position.hAcc);
     }
       break;
     case (uint16_t) UBX_MSG::NAV_TIMEGPS:

@@ -176,17 +176,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "method"}, 405)
             # A border and a moving column in the OLED's vertical byte layout.
             if key == "display/preview":
-                if not data.get("bits", "").isdigit() or int(data["bits"]) > 4194303:
+                if not data.get("bits", "").isdigit() or int(data["bits"]) > 67108863:
                     return self.send({"error": "invalid"}, 400)
                 # Sensor swap is applied before rendering, flip and inversion by the browser.
                 bits = int(data["bits"])
-                layout = (528 | (bits & 0x7fc00)) if bits & 512 else (16 if bits & 16 else 12)
+                layout = (528 | (bits & 0x1c7fc00)) if bits & 512 else (16 if bits & 16 else 12)
+                if layout != 16:
+                    layout |= bits & (1 << 25)
+                if data.get("stand") == "1":
+                    layout = "stand"
                 if args.display_frames:
                     path = args.display_frames / f"{layout}.bin"
                     if not path.is_file() or path.stat().st_size != 1024:
                         return self.send({"error": "incomplete"}, 503)
                     return self.send(path.read_bytes(), mime="application/octet-stream")
-                x = 1 + layout % 126
+                x = 64 if layout == "stand" else 1 + layout % 126
             else:
                 x = int(time.monotonic()) % 128
             frame = bytearray(1024)

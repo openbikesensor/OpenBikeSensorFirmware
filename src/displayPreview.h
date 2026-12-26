@@ -6,14 +6,20 @@
 
 namespace display {
 
-inline MeasurementData previewData(unsigned options) {
+inline MeasurementData previewData(unsigned options, bool stopped = false) {
   MeasurementData d{};
   d.options = options;
+  // Show the steady state after ten seconds of trouble-free riding.
+  d.stopped = stopped;
+  d.minutes = 83;
+  d.statusHidden = !stopped && (options & HideStatus);
   d.distance = 128;
   d.rawLeft = 157;
   d.rawRight = 122;
   d.rate = 19;
   d.speed = 21;
+  d.hdop = 95;
+  d.accuracyDm = 24;
   d.satellites = 12;
   d.confirmed = 4;
   d.battery = 82;

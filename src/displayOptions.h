@@ -24,13 +24,16 @@ constexpr Mode mode(unsigned bits) {
   return bits & DisplayDistanceDetail ? Mode::Nerd :
          bits & DisplaySimple ? Mode::Minimal : Mode::Standard;
 }
-enum class Field { Default, Left, Rate, Right, Satellites, Speed, Voltage, Confirmations };
+enum class Field { Default, Left, Rate, Right, Satellites, Speed, Voltage, Confirmations, Hdop, HAcc };
 constexpr Field field(unsigned bits, unsigned index) {
-  const unsigned code = (bits >> (10 + 3 * index)) & 7;
+  // Extend each field by one high bit without moving the OLED controls.
+  const unsigned code = ((bits >> (10 + 3 * index)) & 7) | (((bits >> (22 + index)) & 1) << 3);
+  if (code > unsigned(Field::HAcc)) return Field(index + 1);
   return Field(code ? code : index + 1);
 }
 constexpr unsigned AutoContrast = 1u << 19;
 constexpr unsigned DimStopped = 1u << 20;
 constexpr unsigned PixelShift = 1u << 21;
-constexpr unsigned OptionsMask = (1u << 22) - 1;
+constexpr unsigned HideStatus = 1u << 25;
+constexpr unsigned OptionsMask = (1u << 26) - 1;
 }

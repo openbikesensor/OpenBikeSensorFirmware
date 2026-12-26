@@ -855,7 +855,7 @@ test("display preview decodes vertical bytes and polls only while open", async (
         ([x, y]) => ctx.getImageData(x, y, 1, 1).data[0],
       );
     }),
-  ).toEqual([0, 255, 0, 255, 255]);
+  ).toEqual([0, 64, 0, 64, 64]);
   await page.waitForResponse("**/api/v1/selftest/frame");
   await toggle.click();
   const stopped = frames;
@@ -917,7 +917,9 @@ test("display settings preview uses unsaved flags and ignores incomplete frames"
   await page.getByLabel("Rotate 180°").check();
   await page.getByLabel("Invert colors").check();
   const canvas = page.locator("canvas");
-  await expect(canvas).toHaveCSS("filter", "invert(1)");
+  await expect(canvas).toBeVisible();
+  expect(await canvas.evaluate((el) => [...el.getContext("2d").getImageData(0, 0, 1, 1).data]))
+    .toEqual([64, 190, 255, 255]);
   await expect(canvas).toHaveCSS("transform", /matrix\(-1,/);
   expect(requests.at(-1)).toBe("720");
   expect(saved).toBeUndefined();
@@ -950,6 +952,48 @@ test("display preserves Nerd fields across mode changes and saves OLED controls"
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator("#notice")).toHaveText("Saved");
   expect(saved).toBe(bits | (1 << 10) | (1 << 21));
+});
+
+test("display saves GPS fields independently of the OLED and status flags", async ({ page }) => {
+  const initial = 528 | (1 << 22) | (1 << 23) | (1 << 13) | (1 << 19);
+  let saved;
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: { display: initial } }));
+  await page.route("**/api/v1/display/preview?*", (r) => r.fulfill({ body: Buffer.alloc(1024) }));
+  await page.route("**/api/v1/settings/display", (r) => {
+    saved = Number(new URLSearchParams(r.request().postData()).get("bits"));
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.goto("./#display");
+  await expect(page.locator("select[name=slotLeft]")).toHaveValue("8");
+  await expect(page.locator("select[name=slotMiddle]")).toHaveValue("9");
+  await expect(page.locator("input[name=autoContrast]")).toBeChecked();
+  const hide = page.locator("input[name=hideStatus]");
+  await expect(hide).not.toBeChecked();
+  await page.getByLabel("Ride mode").selectOption("16");
+  await expect(hide).toBeHidden();
+  await page.getByLabel("Ride mode").selectOption("12");
+  await hide.check();
+  await page.getByLabel("Ride mode").selectOption("528");
+  await page.locator("select[name=slotRight]").selectOption("8");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("#notice")).toHaveText("Saved");
+  expect(saved).toBe(initial | (1 << 24) | (1 << 25));
+});
+
+test("stationary display is a temporary preview, independent of the ride mode", async ({ page }) => {
+  const requests = [];
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: { display: 528 } }));
+  await page.route("**/api/v1/display/preview?*", (r) => {
+    requests.push(new URL(r.request().url()).search);
+    return r.fulfill({ body: Buffer.alloc(1024) });
+  });
+  await page.goto("./#display");
+  await expect(page.locator("canvas")).toBeVisible();
+  await page.getByRole("button", { name: "Preview stationary display" }).click();
+  await expect(page.getByRole("button", { name: "Preview ride display" })).toBeEnabled();
+  await expect(page.locator("select[name=layout]")).toHaveValue("528");
+  await page.getByRole("button", { name: "Preview ride display" }).click();
+  await expect.poll(() => requests).toEqual(["?bits=528", "?bits=528&stand=1", "?bits=528"]);
 });
 
 test("German display preview discards an outdated frame on a narrow phone", async ({ page }) => {
