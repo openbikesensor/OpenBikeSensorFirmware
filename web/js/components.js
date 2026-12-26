@@ -109,7 +109,7 @@ function facts(obj) {
 }
 // Both preview endpoints send columns of eight vertical pixels, low bit on top.
 function drawDisplayFrame(canvas, bytes, inverted) {
-  if (bytes.length !== 1024) throw Error("incomplete");
+  if (bytes.length !== 1024) throw new Error("incomplete");
   const context = canvas.getContext("2d");
   const image = context.createImageData(128, 64);
   const color = device.variant === "OBS Pro v2.1" ? [255, 255, 255] : [64, 190, 255];

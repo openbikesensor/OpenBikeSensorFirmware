@@ -145,7 +145,8 @@ function displaySettings(s, signal) {
   });
   // Keep the numeric encoding in sync with displayOptions.h.
   const layout = el("select", { name: "layout" });
-  const selected = s.display & 512 ? 528 : s.display & 16 ? 16 : 12;
+  let selected = s.display & 16 ? 16 : 12;
+  if (s.display & 512) selected = 528;
   for (const [label, bits] of [
     ["Minimal", 16],
     ["Standard", 12],
@@ -222,10 +223,10 @@ function displaySettings(s, signal) {
     visibility();
     preview.invalidate();
     clearTimeout(timer);
-    timer = setTimeout(draw, 150);
+    timer = setTimeout(() => draw().catch(report), 150);
   };
   signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  draw();
+  draw().catch(report);
   f.prepare = (data) => {
     data.bits = bits();
   };

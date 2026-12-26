@@ -200,11 +200,11 @@ function selfTest(signal) {
   const info = stack();
   const frame = displayFrame("displayPreview", signal);
   const preview = details("displayPreview", frame.node, hint("displayPreviewNote"));
-  function refreshPreview() {
+  async function refreshPreview() {
     if (preview.open && !document.hidden) return frame.load("selftest/frame");
   }
   preview.ontoggle = () => {
-    if (preview.open) refreshPreview();
+    if (preview.open) refreshPreview().catch(report);
     else {
       frame.invalidate();
       frame.node.replaceChildren(hint("loading"));
