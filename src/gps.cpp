@@ -851,7 +851,8 @@ bool Gps::setBaud() {
   }
   if (foundBaudRate == 0) {
     log_e("NO GPS????");
-    delay(5000);
+    if (mStartupPoll) handle(5000);
+    else delay(5000);
     return false;
   }
   mFoundBaudRate = foundBaudRate;
@@ -1015,6 +1016,7 @@ void Gps::handle(uint32_t milliSeconds) {
 GpsCapture gpsCapture;
 
 bool Gps::handle() {
+  if (mStartupPoll) mStartupPoll();
   const bool capture = gpsCapture.active();
   auto handleStart = millis();
   auto messageStarted = mMessageStarted;

@@ -103,12 +103,18 @@ class ApplicationOnlyUploadTests(unittest.TestCase):
         self.assert_rejected("Expected a stable ota_0 selection")
 
     def test_obs9_stock_metadata(self):
+        self.check_stock_metadata("OBS9_BOOTLOADER_SHA256")
+
+    def test_pro_no_digest_stock_metadata(self):
+        self.check_stock_metadata("PRO_NO_DIGEST_BOOTLOADER_SHA256")
+
+    def check_stock_metadata(self, bootloader):
         # Stock records have erased labels, unlike the zero-filled simulator labels.
         records = tuple(r[:4] + b"\xff" * 20 + r[24:] for r in PRO_OTA_RECORDS)
         self.simulate_flash(records=records)
         self.assert_rejected("invalid sequence or CRC")
         digest = hashlib.sha256(self.args.bootloader.read_bytes()).hexdigest()
-        with patch.object(uploader, "OBS9_BOOTLOADER_SHA256", digest):
+        with patch.object(uploader, bootloader, digest):
             self.simulate_flash(records=PRO_OTA_RECORDS)
             self.assert_rejected("invalid sequence or CRC")
             self.simulate_flash(records=records)

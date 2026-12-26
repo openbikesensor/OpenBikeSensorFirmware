@@ -95,7 +95,7 @@ class ObsConfig {
     ~ObsConfig() = default;
     bool loadConfig();
     bool loadConfig(File &file);
-    bool saveConfig() const;
+    bool saveConfig();
     void printConfig() const;
     bool removeConfig();
 
@@ -121,6 +121,8 @@ class ObsConfig {
     int getNumberOfPrivacyAreas(int profile) const;
     WifiConfig getWifiConfig(int wifiId) const;
     int getNumberOfWifiConfigs() const;
+    bool saveWifiHostname(const String &name);
+    bool saveVerifiedWifi(const String &ssid, const String &password);
     bool removeWifiConfig(int wifiId);
     bool addWifiConfig(WifiConfig const &wifiConfig);
     bool setWifiConfig(int wifiId, WifiConfig const &wifiConfig);
@@ -143,6 +145,7 @@ class ObsConfig {
     static const String PROPERTY_BLUETOOTH;
     static const String PROPERTY_OFFSET;
     static const String PROPERTY_SIM_RA;
+    static const String PROPERTY_WIFI_HOSTNAME;
     static const String PROPERTY_WIFI_SSID;
     static const String PROPERTY_WIFI_PASSWORD;
     static const String PROPERTY_WIFI_NETWORKS;
@@ -170,6 +173,7 @@ class ObsConfig {
     void parseOldJsonDocument(const JsonDocument &document);
     void makeSureSystemDefaultsAreSet();
     template<typename T> bool ensureSet(JsonObject data, const String &key, T value);
+    bool commitCandidate(ObsConfig &candidate);
     JsonObject getProfile(int profile);
     JsonObjectConst getProfileConst(int profile) const;
     JsonVariantConst getPropertyValue(const String &key) const;
@@ -180,6 +184,7 @@ class ObsConfig {
 
     JsonDocument jsonData;
     int selectedProfile = 0;
+    bool loadedFromBackup = false;
 };
 
 #endif

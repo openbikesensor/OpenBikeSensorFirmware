@@ -12,11 +12,135 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import obs_improv as improv
+import obs_smoke
 from obs_ui_smoke import exercise
 from obs_ui_update import flash_marker, flash_start, image_id, parse_args as update_args
 from obs_smoke import (CertificateCheck, check_ble_advertisement, bluetooth_disabled, diagnostics, tracks, check_measurements, check_csv_measurements, check_recording, check_recovery, check_reuse, check_voltage,
                        check_response_framing, check_routes, concurrent_https, parse_args, tls_memory, wait_for_button, wait_for_recording,
                        wait_for_usb_button, ble_sessions, check_ble, monitor_ble, recording_line)
+
+
+class ImprovTests(unittest.TestCase):
+    def test_capabilities_schema(self):
+        for value in (True, False):
+            line = improv.CAPABILITIES + json.dumps({"selftest": 1, "ready": value}).encode()
+            self.assertIs(improv.capabilities(line), value)
+        for data in ({"ready": False}, {"selftest": 1, "ready": 0}, {"selftest": True, "ready": False},
+                     {"selftest": 1, "ready": True, "ssid": "private"}):
+            with self.assertRaises(ValueError):
+                improv.capabilities(improv.CAPABILITIES + json.dumps(data).encode())
+
+    def test_startup_probe(self):
+        port = Mock()
+        info = ["OpenBikeSensor", "version", "OBS Classic", "id"]
+        with patch.object(obs_smoke.time, "monotonic", return_value=0.12) as now, \
+                patch.object(improv, "read_event") as event, patch.object(improv, "parse_self_test"):
+            probe = obs_smoke.StartupProbe(port, 0)
+
+            def receive(t, item):
+                now.return_value = t
+                event.return_value = item
+                probe.read("OBS Classic")
+
+            receive(2.8, (1, 2, []))
+            receive(2.81, b'OBS CAPABILITIES {"selftest":1,"ready":false}')
+            receive(2.83, (4, 3, info))
+            receive(3, b"OBS SELFTEST {}")
+            with self.assertRaisesRegex(ValueError, "Unexpected early"):
+                receive(3.1, b"OBS SELFTEST {}")
+            receive(3.2, b'OBS CAPABILITIES {"selftest":1,"ready":true}')
+            receive(3.84, b"log")
+            receive(3.86, (4, 3, info))
+            receive(4.84, b"Native HTTPS ready")
+            with self.assertRaisesRegex(ValueError, "Missing device"):
+                probe.finish()
+            receive(4.88, (4, 3, info))
+            self.assertEqual(probe.finish(), info)
+            self.assertAlmostEqual(max(probe.delays), 0.04)
+            probe.delays.append(1)
+            with self.assertRaisesRegex(ValueError, "follow-up"):
+                probe.finish()
+
+    def test_log_and_binary_with_embedded_newline(self):
+        data = improv.frame(4, b"\x07\x0b\x0a1234567890")
+        port = io.BytesIO(b"log\r\n" + data)
+        self.assertEqual(improv.read_event(port), b"log\r")
+        self.assertEqual(improv.read_event(port), (4, 7, ["1234567890"]))
+
+    def test_corruption(self):
+        packet = improv.frame(1, b"\x02")
+        for data in [packet[:-2], packet[:-2] + b"\x00", improv.frame(4, b"\x03\x01\x05"),
+                     improv.frame(4, b"\x07\x00\x00")]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                improv.read_event(io.BytesIO(data))
+
+    def test_clear_error_then_provisioning(self):
+        port = io.BytesIO(improv.frame(2, b"\0") + improv.frame(1, b"\3") + improv.frame(2, b"\3"))
+        self.assertEqual(improv.expect(port, 1, 3), [])
+        self.assertEqual(improv.expect(port, 2, 3), [])
+
+    def test_hostname_wire_format(self):
+        port = Mock()
+        port.read.side_effect = io.BytesIO(improv.frame(4, b"\x05\x07\x06obs-42")).read
+        self.assertEqual(improv.hostname(port, "obs-42"), "obs-42")
+        port.write.assert_called_once_with(improv.frame(3, b"\x05\x06obs-42"))
+
+    def test_device_id_mismatch(self):
+        port = Mock()
+        port.read.side_effect = io.BytesIO(improv.frame(4, b"\x06\x04\x03abc")).read
+        with self.assertRaisesRegex(ValueError, "device name"):
+            improv.check_names(port, "other")
+
+    def test_hostname_cleanup_after_reboot_failure(self):
+        port = Mock()
+        with patch.object(obs_smoke, "improv") as usb, patch.object(obs_smoke, "server") as server:
+            usb.hostname.return_value = "obs"
+            usb.device_info.return_value = ["OpenBikeSensor", "v1", "OBS Classic", "device"]
+            usb.check_names.side_effect = lambda *_: usb.hostname.call_args.args[1]
+            server.return_value.__enter__.side_effect = ValueError("unavailable")
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                obs_smoke.hostname_test(port, [], Mock(), Mock())
+            usb.hostname.assert_called_with(port, "obs")
+
+    def test_guest_requires_server(self):
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            parse_args(["usb", "--serial-only", "--improv-guest", "guest.txt"])
+
+    def test_guest_cleanup_only_removes_exact_append(self):
+        original = [{"ssid": "home", "trusted": True}]
+        guest = {"ssid": "test", "trusted": False}
+        args = Mock()
+        args.improv_guest.expanduser.return_value.read_bytes.return_value = b"test\npassword\n"
+        for saved in (original + [guest], [guest] + original, original + [dict(guest, trusted=True)]):
+            pool = Mock()
+            pool.request.side_effect = [Mock(status=200, data=json.dumps({"wifi": saved})),
+                                        Mock(status=200), Mock(status=200, data=json.dumps({"wifi": original}))]
+            with self.subTest(saved=saved), patch.object(obs_smoke, "server") as server, \
+                    patch.object(obs_smoke, "improv") as usb:
+                server.return_value.__enter__.return_value = (pool, {})
+                usb.expect.side_effect = [[], [], ["https://192.168.1.2/"]]
+                if saved == original + [guest]:
+                    obs_smoke.guest_test(Mock(), [], args, Mock(), original)
+                    self.assertEqual(pool.request.call_args_list[1].kwargs["body"], "index=1&remove=on")
+                    self.assertEqual(pool.request.call_count, 3)
+                else:
+                    with self.assertRaisesRegex(ValueError, "refusing automatic deletion"):
+                        obs_smoke.guest_test(Mock(), [], args, Mock(), original)
+                    self.assertEqual(pool.request.call_count, 1)
+
+    def test_existing_guest_never_submits_credentials(self):
+        args = Mock()
+        args.improv_guest.expanduser.return_value.read_bytes.return_value = b"test\npassword\n"
+        port = Mock()
+        with self.assertRaisesRegex(ValueError, "new guest SSID"):
+            obs_smoke.guest_test(port, [], args, Mock(), [{"ssid": "test", "trusted": True}])
+        port.write.assert_not_called()
+
+    def test_binary_wifi_request(self):
+        port = io.BytesIO()
+        improv.request(port, 1, b"guest", b"secret")
+        self.assertEqual(port.getvalue(), improv.frame(3, b"\x01\x0d\x05guest\x06secret"))
 
 
 class BleAdvertisementTests(unittest.TestCase):

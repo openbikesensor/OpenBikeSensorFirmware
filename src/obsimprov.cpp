@@ -40,18 +40,26 @@ void ObsImprov::setDeviceInfo(const std::string &firmwareName,
 }
 
 void ObsImprov::handle() {
+  processPending();
   while (mSerial->available() > 0) {
-    handle(mSerial->read());
+    const int value = mSerial->read();
+    if (value < 0) break;
+    handle(static_cast<char>(value));
+  }
+}
+
+void ObsImprov::processPending() {
+  if (!mStarting && !mPending.empty()) {
+    handleImprovMessage(std::move(mPending));
+    mPending.clear();
   }
 }
 
 void ObsImprov::handle(char c) {
-  log_d("in improv read(0x%02x) %d/%d ", c, mHeaderPos, HEADER_LENGTH);
   if (mHeaderPos < HEADER_LENGTH) {
     if (c == HEADER[mHeaderPos]) {
       mHeaderPos++;
     } else {
-      log_w("unexpected header char read(0x%02x)", c);
       mHeaderPos = (c == HEADER[0]) ? 1 : 0;
     }
   } else {
@@ -74,102 +82,116 @@ void ObsImprov::handleImprovBody() {
       }
     } else {
       log_w("ignoring invalid message.");
-      ESP_LOG_BUFFER_HEXDUMP(__FILE__, mBuffer.data(), mBuffer.size(), ESP_LOG_WARN);
     }
     mHeaderPos = 0;
     mBuffer.clear();
-  } else if (mBuffer.size() > 256) {
+  } else if (mBuffer.size() > 258) {
     log_w("Garbage data on serial, ignoring.");
     mHeaderPos = 0;
     mBuffer.clear();
   }
 }
 
+bool ObsImprov::validHostname(const std::string &name) {
+  // Arduino-ESP32 stores the default hostname in a 32-byte buffer including NUL.
+  if (name.empty() || name.size() > 31 || name.front() == '-' || name.back() == '-') return false;
+  for (char c : name) {
+    if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') &&
+        !(c >= '0' && c <= '9') && c != '-') return false;
+  }
+  return true;
+}
+
 void ObsImprov::handleImprovMessage(std::vector<uint8_t> buffer) {
-  if (buffer[static_cast<int>(Offset::TYPE)] == static_cast<int>(Type::RPC_COMMAND)) {
-    log_d("received RPC command 0x%02x", buffer[2]);
-    switch (static_cast<Command>(buffer[static_cast<int>(Offset::RPC_COMMAND)])) {
-      case Command::WIFI_SETTINGS:
-        handleRpcWifiSettings(buffer);
+  const auto type = buffer[static_cast<int>(Offset::TYPE)];
+  if (type != static_cast<int>(Type::RPC_COMMAND)) {
+    log_w("Unsupported improv message type 0x%02x ignored.", type);
+    return;
+  }
+  if (buffer[1] < 2 || buffer[3] != buffer[1] - 2) {
+    sendErrorState(Error::INVALID_RPC);
+    return;
+  }
+  const auto command = static_cast<Command>(buffer[2]);
+  if (mStarting && (command == Command::WIFI_SETTINGS || command == Command::GET_WIFI_NETWORKS ||
+                    (command == Command::HOSTNAME && buffer[3]))) {
+    // Keep reading status queries without overwriting an earlier request.
+    if (mPending.empty()) mPending = std::move(buffer);
+    else sendErrorState(Error::UNKNOWN);
+    return;
+  }
+  sendErrorState(Error::NONE);
+  switch (command) {
+    case Command::WIFI_SETTINGS:
+      handleRpcWifiSettings(buffer);
+      break;
+    case Command::GET_CURRENT_STATE:
+      handleRpcGetCurrentState();
+      break;
+    case Command::GET_DEVICE_INFO:
+      sendResult(command, {mFirmwareName, mFirmwareVersion, mHardwareVariant, mDeviceName});
+      break;
+    case Command::GET_WIFI_NETWORKS:
+      handleRpcGetWifiNetworks();
+      break;
+    case Command::HOSTNAME: {
+      // Unlike WIFI_SETTINGS, the name is the entire RPC data payload.
+      const std::string name(buffer.begin() + 4, buffer.end() - 1);
+      if (!name.empty() && !validHostname(name)) {
+        sendErrorState(Error::BAD_HOSTNAME);
         break;
-      case Command::GET_CURRENT_STATE:
-        handleRpcGetCurrentState();
-        break;
-      case Command::GET_DEVICE_INFO:
-        handleRpcGetDeviceInfo();
-        break;
-      case Command::GET_WIFI_NETWORKS:
-        handleRpcGetWifiNetworks();
-        break;
-      default:
-        log_w("Unsupported improv rpc command 0x%02x ignored.",
-              buffer[static_cast<int>(Offset::RPC_COMMAND)]);
+      }
+      const auto effective = mHostname(name);
+      if (effective.empty()) sendErrorState(Error::UNKNOWN);
+      else sendResult(command, {effective});
+      break;
     }
-  } else {
-    log_w("Unsupported improv message type 0x%02x ignored.",
-          buffer[static_cast<int>(Offset::TYPE)]);
+    case Command::DEVICE_NAME:
+      // GET_DEVICE_INFO field four is the stable eFuse-based OBS identifier.
+      if (buffer[3]) sendErrorState(Error::INVALID_RPC);
+      else sendResult(command, {mDeviceName});
+      break;
+    case Command::GET_NETWORK_STATE:
+      sendNetworkResult(Command::GET_NETWORK_STATE, deviceUrl());
+      break;
+    default:
+      sendErrorState(Error::UNKNOWN_RPC);
   }
 }
 
 void ObsImprov::handleRpcGetCurrentState() const {
-  State state = mWifiStatus();
-  log_i("get current state -> 0x%02x", state);
-  sendCurrentState(state);
-  if (state == State::PROVISIONED) {
-    sendWifiSuccess(Command::GET_CURRENT_STATE);
-  }
+  const auto url = deviceUrl();
+  sendCurrentState(url.empty() ? State::READY : State::PROVISIONED);
+  if (!url.empty()) sendNetworkResult(Command::GET_CURRENT_STATE, url);
 }
 
 void ObsImprov::handleRpcWifiSettings(std::vector<uint8_t> &buffer) const {
+  // Both length-prefixed strings must fit exactly before the checksum.
+  if (buffer[3] < 2 || buffer[4] > buffer[3] - 2 ||
+      buffer[5 + buffer[4]] != buffer[3] - 2 - buffer[4]) {
+    sendErrorState(Error::INVALID_RPC);
+    return;
+  }
   const std::string ssid((char *) &buffer.data()[5], (size_t) buffer.data()[4]);
   const std::string password((char *) &buffer.data()[6 + buffer[4]], (size_t) buffer.data()[5 + buffer[4]]);
   log_i("received wifi ssid: %s.", ssid.c_str());
+  sendCurrentState(State::PROVISIONING);
   if (mInitWifi(ssid, password)) {
     sendCurrentState(State::PROVISIONED);
-    sendWifiSuccess();
+    sendNetworkResult(Command::WIFI_SETTINGS, deviceUrl());
   } else {
     sendErrorState(Error::UNABLE_TO_CONNECT);
   }
 }
 
-void ObsImprov::handleRpcGetDeviceInfo() const {
-  log_i("get device info.");
-  std::vector<uint8_t> response;
-  response.push_back(static_cast<int>(Type::RPC_RESULT));
-  response.push_back(0x00 /* LENGTH, to be set */);
-  response.push_back(static_cast<int>(Command::GET_DEVICE_INFO));
-  response.push_back(0x00 /* LENGTH payload to be set */);
-  appendStringAndLength(response, mFirmwareName);
-  appendStringAndLength(response, mFirmwareVersion);
-  appendStringAndLength(response, mHardwareVariant);
-  appendStringAndLength(response, mDeviceName);
-  response[static_cast<int>(Offset::LENGTH)] = response.size() - 2;
-  response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = response.size() - 4;
-  sendPayload(mSerial, response);
-}
-
 void ObsImprov::handleRpcGetWifiNetworks() const {
-  log_i("scan Networks.");
-  std::vector<uint8_t> response;
-  int n = WiFi.scanNetworks();
-  for (int i = 0; i < n; ++i) {
-    response.push_back(static_cast<int>(Type::RPC_RESULT));
-    response.push_back(0x00 /* LENGTH, to be set */);
-    response.push_back(static_cast<int>(Command::GET_WIFI_NETWORKS));
-    response.push_back(0x00 /* LENGTH payload to be set */);
-    appendStringAndLength(response, WiFi.SSID(i).c_str());
-    appendStringAndLength(response, String(WiFi.RSSI(i)).c_str());
-    appendStringAndLength(response, WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "NO" : "YES");
-    response[static_cast<int>(Offset::LENGTH)] = response.size() - 2;
-    response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = response.size() - 4;
-    sendPayload(mSerial, response);
-    response.clear();
+  const int count = WiFi.scanNetworks();
+  for (int i = 0; i < count; ++i) {
+    sendResult(Command::GET_WIFI_NETWORKS, {WiFi.SSID(i).c_str(), String(WiFi.RSSI(i)).c_str(),
+                                          WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "NO" : "YES"});
   }
-  response.push_back(static_cast<int>(Type::RPC_RESULT));
-  response.push_back(0x02);
-  response.push_back(static_cast<int>(Command::GET_WIFI_NETWORKS));
-  response.push_back(0x00);
-  sendPayload(mSerial, response);
+  WiFi.scanDelete();
+  sendResult(Command::GET_WIFI_NETWORKS, {});
 }
 
 void ObsImprov::sendCurrentState(State state) const {
@@ -188,22 +210,33 @@ void ObsImprov::sendErrorState(Error error) const {
   sendPayload(mSerial, response);
 }
 
-void ObsImprov::sendWifiSuccess(Command cmd) const {
-  std::vector<uint8_t> response;
-  response.push_back(static_cast<int>(Type::RPC_RESULT));
-  response.push_back(0x00 /* */); // LENGTH
-  response.push_back(static_cast<int>(cmd));
-  response.push_back(0x00 /* */); // LENGTH
-  appendStringAndLength(response, mDeviceUrl());
-  response[static_cast<int>(Offset::LENGTH)] = response.size() - 2;
-  response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = response.size() - 4;
-  sendPayload(mSerial, response);
+void ObsImprov::sendNetworkResult(Command cmd, const std::string &url) const {
+  if (cmd == Command::GET_NETWORK_STATE) {
+    // Decimal bitmask: WiFi supported (2), station connected (1).
+    if (url.empty()) sendResult(cmd, {"2"});
+    else sendResult(cmd, {"3", url});
+  } else if (url.empty()) {
+    sendResult(cmd, {});
+  } else {
+    sendResult(cmd, {url});
+  }
 }
 
-void ObsImprov::appendStringAndLength(std::vector<uint8_t> &response, std::string data) const {
-  response.push_back(data.size());
-  response.insert(response.end(), data.begin(), data.end());
-  log_d("insert '%s'", data.c_str());
+void ObsImprov::sendResult(Command command, std::initializer_list<std::string> fields) const {
+  std::vector<uint8_t> response{uint8_t(Type::RPC_RESULT), 0, uint8_t(command), 0};
+  for (const auto &field : fields) {
+    // The one-byte payload length includes command, data length and each field prefix.
+    const size_t payloadSize = response.size() - 2;
+    if (field.size() >= UINT8_MAX - payloadSize) {
+      sendErrorState(Error::UNKNOWN);
+      return;
+    }
+    response.push_back(static_cast<uint8_t>(field.size()));
+    response.insert(response.end(), field.begin(), field.end());
+  }
+  response[static_cast<int>(Offset::LENGTH)] = static_cast<uint8_t>(response.size() - 2);
+  response[static_cast<int>(Offset::RPC_DATA_LENGTH)] = static_cast<uint8_t>(response.size() - 4);
+  sendPayload(mSerial, response);
 }
 
 void ObsImprov::sendPayload(Stream *stream, std::vector<uint8_t> payload) const {
@@ -231,7 +264,7 @@ bool ObsImprov::isCompleteImprovMessage(std::vector<uint8_t> buffer) const {
   if (buffer.size() <= 2) {
     return false;
   }
-  if (buffer.size() < (3 + buffer[1])) {
+  if (buffer.size() < (3u + buffer[1])) {
     return false;
   }
   return true;
@@ -239,7 +272,6 @@ bool ObsImprov::isCompleteImprovMessage(std::vector<uint8_t> buffer) const {
 
 bool ObsImprov::isValidImprovMessage(std::vector<uint8_t> buffer) const {
   log_d("received message of type: 0x%02x", buffer[0]);
-  ESP_LOG_BUFFER_HEXDUMP(__FILE__ "<-receive", buffer.data(), buffer.size(), ESP_LOG_INFO);
   int dataLength = buffer[1];
   uint8_t calculated_checksum = 0xDE; /* from header */
   for (int pos = 0; pos < dataLength + 2; pos++) {

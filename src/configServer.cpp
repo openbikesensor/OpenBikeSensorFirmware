@@ -36,10 +36,9 @@
 #include "Firmware.h"
 #include "utils/timeutils.h"
 #include "utils/sdCard.h"
-#include "obsimprov.h"
+#include "configSerial.h"
 #include "variant.h"
 #include <WiFi.h>
-#include <WiFiMulti.h>
 #include <esp_wifi.h>
 #include <ff.h>
 #include <esp_arduino_version.h>
@@ -47,6 +46,7 @@
 #include <mbedtls/base64.h>
 #include <cstdlib>
 #include <mbedtls/x509_crt.h>
+#include <array>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -113,9 +113,9 @@ static String firmwareDownloadStatus;
 static bool firmwareDownloadFailed;
 static String OBS_ID;
 static String OBS_ID_SHORT;
-static DNSServer *dnsServer = nullptr;
+static std::unique_ptr<DNSServer> dnsServer;
 static ObsImprov *obsImprov = nullptr;
-static WiFiMulti wifiMulti;
+static bool alpPending;
 
 // TODO
 //  - Fix CSS Style for mobile && desktop
@@ -892,7 +892,29 @@ static void handleNotFound(Request * req, Response * res) {
   res->print(footer);
 }
 
-bool CreateWifiSoftAP() {
+static void handleConfigSerial(bool ready) {
+  static ConfigSerial configSerial;
+  if (!configSerial.poll(Serial, *obsImprov, ready)) return;
+  JsonDocument data;
+  api::selfTestValues(data);
+  String line;
+  serializeJson(data, line);
+  if (!data.overflowed() && line.length() == measureJson(data)) {
+    Serial.printf("OBS SELFTEST %s\n", line.c_str());
+  }
+}
+
+// Keep the UART on the main task. The ESP32 logger bypasses Serial's lock
+// and can split frames if another task is writing to the same port.
+static void pollServerStartup() {
+  gps.handle();
+  sensorManager->pollDistancesAlternating();
+  button.handle();
+  handleConfigSerial(true);
+  delay(5);
+}
+
+static bool CreateWifiSoftAP(bool starting = false) {
   bool softAccOK;
   // disconnect(bool wifioff = true, bool eraseap = true) 
   // in the hopes of fixing an occasional issue when ap is not connectable any more after fw upgrade
@@ -908,19 +930,23 @@ bool CreateWifiSoftAP() {
 
   softAccOK  =  WiFi.softAP(apName.c_str(), APPassword.c_str(), 1, 0, 2);
 
-  delay(2000); // Without delay I've seen the IP address blank
+  // Allow the AP interface to come up. During provisioning we are already
+  // inside the parser, so never re-enter it from the error path.
+  const auto start = millis();
+  while (millis() - start < 2000) {
+    if (starting) pollServerStartup();
+    else delay(10);
+  }
   /* Soft AP network parameters */
   IPAddress apIP = obsApAddress;
   IPAddress netMsk(255, 255, 255, 0);
 
-  WiFi.softAPsetHostname("obs");
+  WiFi.softAPsetHostname(WiFi.getHostname());
   softAccOK = softAccOK && WiFi.softAPConfig(apIP, apIP, netMsk);
-  WiFi.softAPsetHostname("obs");
+  WiFi.softAPsetHostname(WiFi.getHostname());
   if (softAccOK) {
-    dnsServer = new DNSServer();
-    // with "*" we get a lot of requests from all sort of apps,
-    // use obs.local here
-    dnsServer->start(53, "obs.local", apIP);
+    dnsServer = std::make_unique<DNSServer>();
+    dnsServer->start(53, String(WiFi.getHostname()) + ".local", apIP);
     log_i("AP successful IP: %s", apIP.toString().c_str());
   } else {
     log_e("Soft AP Error. Name: %s Pass: %s", apName.c_str(), APPassword.c_str());
@@ -935,22 +961,16 @@ static void wifiConnectedActions() {
   ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
   log_i("Connected to %s, IP: %s",
         WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-  if (dnsServer) { // was used to announce AP ip
-    dnsServer->start(53, "obs.local", WiFi.localIP());
-  }
   updateDisplay(obsDisplay);
-  if (MDNS.begin("obs")) {
+  if (MDNS.begin(WiFi.getHostname())) {
     log_i("MDNS responder started");
   } else {
     log_e("Error setting up MDNS responder!");
   }
-  if (WiFi.status() == WL_CONNECTED) {
-    TimeUtils::setClockByNtpAndWait(WiFi.gatewayIP().toString().c_str());
-  }
-  if (ObsSD::mount() && WiFi.status() == WL_CONNECTED
-       && (!gps.moduleIsAlive() || gps.is_neo6())) {
-    AlpData::update(obsDisplay);
-  }
+  // SNTP can take minutes. Neither Improv nor a stored TLS identity needs
+  // to wait for it. ALP downloads do need a valid clock for TLS.
+  TimeUtils::setClockByNtp(WiFi.gatewayIP().toString().c_str());
+  alpPending = true;
 
   String ssid = WiFi.SSID();
   int configs = theObsConfig->getNumberOfWifiConfigs();
@@ -963,60 +983,87 @@ static void wifiConnectedActions() {
   }
 }
 
-/* callback function called if wifi data is received via improv */
-bool initWifi(const std::string & ssid, const std::string & password) {
-  log_i("Received WiFi credentials for SSID '%s'", ssid.c_str());
-  theObsConfig->setProperty(0, ObsConfig::PROPERTY_WIFI_SSID, ssid);
-  theObsConfig->setProperty(0, ObsConfig::PROPERTY_WIFI_PASSWORD, password);
+static std::string improvCallbackGetDeviceUrl() {
+  if (WiFi.status() != WL_CONNECTED) return {};
+  const IPAddress ip = WiFi.localIP();
+  if (!uint32_t(ip) || uint32_t(ip) == UINT32_MAX) return {};
+  return std::string("https://") + ip.toString().c_str() + "/";
+}
+
+static bool initWifi(const std::string &ssid, const std::string &password) {
+  const String name(ssid.c_str());
+  const String key(password.c_str());
+  if (name.length() != ssid.size() || key.length() != password.size() ||
+      !api::validWifiCredentials(name, key)) return false;
+
   obsDisplay->clear();
   obsDisplay->showTextOnGrid(0, 1, "SSID:");
-  obsDisplay->showTextOnGrid(1, 1, ssid.c_str());
+  obsDisplay->showTextOnGrid(1, 1, name);
   obsDisplay->showTextOnGrid(0, 2, "Connecting (IMPROV)...");
-
   httpOptIn = wifiNetworkIsTrusted = false;
-  WiFi.disconnect();
-  tryWiFiConnect();
-  bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected) {
-    theObsConfig->saveConfig();
+  // mDNS retains netif pointers across WiFi events. Stop its task before
+  // switching modes destroys the old interface, then bind to the new one.
+  MDNS.end();
+  if (dnsServer) {
+    dnsServer->stop();
+    dnsServer.reset();
+  }
+
+  // Force a fresh association even when only the password changed.
+  const bool reconnect = WiFi.getAutoReconnect();
+  WiFi.setAutoReconnect(false);
+  bool connected = false;
+  if (WiFi.mode(WIFI_MODE_NULL) && WiFi.STA.begin() && WiFi.STA.connect(name.c_str(), key.c_str())) {
+    const auto start = millis();
+    while (millis() - start < 10000) {
+      if (!improvCallbackGetDeviceUrl().empty() && WiFi.SSID() == name) {
+        connected = true;
+        break;
+      }
+      delay(50);
+    }
+  }
+  if (connected && nativeHttpsReady && theObsConfig->saveVerifiedWifi(name, key)) {
+    WiFi.setAutoReconnect(reconnect);
     wifiConnectedActions();
-  } else {
-    CreateWifiSoftAP();
-    obsDisplay->showTextOnGrid(0, 4, "Connect failed.");
+    return true;
   }
-  return connected;
+
+  if (CreateWifiSoftAP()) MDNS.begin(WiFi.getHostname());
+  WiFi.setAutoReconnect(reconnect);
+  obsDisplay->showTextOnGrid(0, 4, connected ? "Save failed." : "Connect failed.");
+  return false;
 }
 
-/* Callback for improv - status of device */
-static ObsImprov::State improvCallbackGetWifiStatus() {
-  ObsImprov::State result;
-  if (WiFi.status() == WL_CONNECTED) {
-    result = ObsImprov::State::PROVISIONED;
-  } else  { // not sure for STATE_PROVISIONING
-    result = ObsImprov::State::READY;
-  }
-  return result;
+static bool applyWifiHostname(const char *name) {
+  // WiFi.setHostname supplies the default for future interfaces. Update
+  // the live interface too, without disconnecting an active HTTPS client.
+  if (!WiFi.setHostname(name)) return false;
+  const auto mode = WiFi.getMode();
+  if ((mode & WIFI_MODE_STA) && !WiFi.STA.setHostname(name)) return false;
+  if ((mode & WIFI_MODE_AP) && !WiFi.softAPsetHostname(name)) return false;
+  if (dnsServer && !dnsServer->start(53, String(name) + ".local", WiFi.softAPIP())) return false;
+  return mdns_hostname_set(name) == ESP_OK;
 }
 
-static std::string improvCallbackGetDeviceUrl() {
-  std::string url = "";
-  if (WiFi.status() == WL_CONNECTED) {
-    theObsConfig->saveConfig();
-    url += "https://";
-    url += WiFi.localIP().toString().c_str();
-    url += "/";
+static std::string improvHostname(const std::string &name) {
+  const std::string previous = WiFi.getHostname();
+  if (name.empty() || name == previous) return previous;
+  const String value(name.c_str());
+  if (value.length() != name.size()) return {};
+  if (!applyWifiHostname(name.c_str()) || !theObsConfig->saveWifiHostname(value)) {
+    if (!applyWifiHostname(previous.c_str())) log_e("Could not restore WiFi hostname");
+    return {};
   }
-  log_d("Device URL: '%s'", url.c_str());
-  return url;
+  return name;
 }
 
 static void createImprovServer() {
-  obsImprov = new ObsImprov(initWifi,
-                            improvCallbackGetWifiStatus,
-                            improvCallbackGetDeviceUrl,
-                            &Serial);
+  obsImprov = new ObsImprov(initWifi, [] {
+    return nativeHttpsReady ? improvCallbackGetDeviceUrl() : std::string();
+  }, improvHostname, &Serial);
   obsImprov->setDeviceInfo("OpenBikeSensor", OBSVersion,
-                           ESP.getChipModel(),
+                           obsVariantName(),
                            OBS_ID.c_str());
 }
 
@@ -1054,21 +1101,40 @@ void startServer(ObsConfig *obsConfig) {
   // The main purpose seems to be to slightly speed up wifi 
   // config which is not so relevant for us.
   WiFi.persistent(false);
+  const char *hostname = theObsConfig->getProperty<const char *>(ObsConfig::PROPERTY_WIFI_HOSTNAME);
+  if (!WiFi.setHostname(hostname && ObsImprov::validHostname(hostname) ? hostname : "obs")) {
+    log_e("Failed to set hostname");
+  }
 
-  tryWiFiConnect();
+  createImprovServer();
+  obsImprov->setStarting(true);
+  handleConfigSerial(false);
 
-  // WiFiMulti can block for several navigation bursts. Open UART2 only
-  // afterwards, before the connected actions check the receiver for ALP.
   obsDisplay->showTextOnGrid(0, 3, "Start GPS...");
+  gps.setStartupPoll([] {
+    if (Serial.available()) handleConfigSerial(false);
+  });
   gps.begin();
   gps.setStatisticsIntervalInSeconds(2);
+  gps.setStartupPoll(nullptr);
+
+  // A missing echo is itself a useful diagnostic. Allow a measurement
+  // cycle but do not make readiness depend on a working sensor or Wi-Fi.
+  const auto start = millis();
+  while (!sensorManager->pollDistancesAlternating() && millis() - start < 250) {
+    gps.handle();
+    handleConfigSerial(false);
+    delay(5);
+  }
+  pollServerStartup();
+  tryWiFiConnect();
+  pollServerStartup();
 
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.mode(WIFI_MODE_NULL);
-    WiFi.setHostname("obs");
-    CreateWifiSoftAP();
+    CreateWifiSoftAP(true);
     touchConfigServerHttp(); // side effect do not allow track upload via button
-    MDNS.begin("obs");
+    MDNS.begin(WiFi.getHostname());
   } else {
     wifiConnectedActions();
   }
@@ -1077,38 +1143,49 @@ void startServer(ObsConfig *obsConfig) {
   ESP_ERROR_CHECK_WITHOUT_ABORT(
     esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, HTTPS_SERVER_EVENT_ERROR, logHttpsError, nullptr));
 #endif
+  pollServerStartup();
   createNativeHttpsServer();
-  createImprovServer();
-}
-
-static void setWifiMultiAps() {
-  if (theObsConfig->getNumberOfWifiConfigs() == 0) {
-    log_w("No wifi SID set - will not try to connect.");
-    return;
-  }
-  for (int i = 0; i < theObsConfig->getNumberOfWifiConfigs(); i++) {
-    WifiConfig wifiConfig = theObsConfig->getWifiConfig(i);
-    log_i("Adding wifi SID %s", wifiConfig.ssid.c_str());
-    wifiMulti.addAP(wifiConfig.ssid.c_str(), wifiConfig.password.c_str());
-  }
+  obsImprov->setStarting(false);
 }
 
 static void tryWiFiConnect() {
-  if (!WiFiClass::setHostname("obs")) {
-    log_e("Failed to set hostname to 'obs'.");
-  }
-  if (theObsConfig->getNumberOfWifiConfigs() == 0) {
-    log_w("No wifi SID set - will not try to connect.");
-    return;
-  }
-  setWifiMultiAps();
+  const int count = theObsConfig->getNumberOfWifiConfigs();
+  if (!count) return;
+  std::vector<WifiConfig> saved;
+  for (int i = 0; i < count; ++i) saved.push_back(theObsConfig->getWifiConfig(i));
 
-  log_w("Connection to wifi.");
-  if (wifiMulti.run(10000) == WL_CONNECTED) {
-    log_i("Connected to wifi SID: %s strength %ddBm ip: %s.",
-          WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str());
-  } else {
-    log_w("Failed to connect to wifi.");
+  // WiFiMulti.run blocks through the entire scan and association. Use
+  // the same strongest-visible-network policy with cooperative waits.
+  int found = WiFi.scanNetworks(true);
+  while (found == WIFI_SCAN_RUNNING) {
+    pollServerStartup();
+    found = WiFi.scanComplete();
+  }
+  const WifiConfig *best = nullptr;
+  int32_t strongest = INT32_MIN;
+  int32_t channel = 0;
+  std::array<uint8_t, 6> bssid{};
+  for (int i = 0; i < found && i < 256; ++i) {
+    const auto ssid = WiFi.SSID(i);
+    const auto rssi = WiFi.RSSI(i);
+    if (ssid.isEmpty() || rssi <= strongest) continue;
+    for (const auto &network : saved) {
+      if (network.ssid != ssid ||
+          network.password.isEmpty() != (WiFi.encryptionType(i) == WIFI_AUTH_OPEN)) continue;
+      best = &network;
+      strongest = rssi;
+      channel = WiFi.channel(i);
+      memcpy(bssid.data(), WiFi.BSSID(i), bssid.size());
+      break;
+    }
+  }
+  WiFi.scanDelete();
+  if (!best) return;
+
+  WiFi.begin(best->ssid.c_str(), best->password.c_str(), channel, bssid.data());
+  const auto start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+    pollServerStartup();
   }
 }
 
@@ -2474,8 +2551,10 @@ PowerAction configServerHandle() {
   if (dnsServer) {
     dnsServer->processNextRequest();
   }
-  if (obsImprov) {
-    obsImprov->handle();
+  if (obsImprov) handleConfigSerial(true);
+  if (alpPending && WiFi.status() == WL_CONNECTED && TimeUtils::systemTimeIsSet()) {
+    alpPending = false;
+    if ((!gps.moduleIsAlive() || gps.is_neo6()) && ObsSD::mount()) AlpData::update(obsDisplay);
   }
   return PowerAction::None;
 }

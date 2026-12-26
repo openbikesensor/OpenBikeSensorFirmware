@@ -30,6 +30,8 @@ TABLE_SHA256 = "de21d7594719a129d527a16d37e4747f63d48b24590e265a6c4f1d758b243ac9
 PRO_BOOTLOADER_SHA256 = "3d234a7471f67b013686dabd4dee7c1fa915c9928463616a94bc9297acf1abf8"
 
 
+# Same Arduino ESP32 2.0.17 Pro ELF built with --dont-append-digest.
+PRO_NO_DIGEST_BOOTLOADER_SHA256 = "ab38d52a092f752e7c2cdf42fefe8f8c086847e9f1379cea75aaaa652230d9ec"
 # Espressif32 9.0.0 OBS bootloader and complete stock boot_app0.bin.
 # Both boards booted ota_0 with this exact pair, including the unused zero record.
 OBS9_BOOTLOADER_SHA256 = "5ec0756f2ef2b3c921799e02d9df74613eb7a3ae37b4c7f668c13390e41433c1"
@@ -118,10 +120,10 @@ def upload(args):
             raise ValueError("Installed bootloader differs from the supplied known OBS bootloader")
         otadata = before[OTADATA_OFFSET:APP_OFFSET]
         digest = hashlib.sha256(bootloader).hexdigest()
-        stock_obs9 = (digest == OBS9_BOOTLOADER_SHA256 and
+        stock_pair = (digest in (OBS9_BOOTLOADER_SHA256, PRO_NO_DIGEST_BOOTLOADER_SHA256) and
                       hashlib.sha256(otadata).hexdigest() == STOCK_OTADATA_SHA256)
         sequence = check_boot_selection(
-            otadata, allow_undefined_zero=digest == PRO_BOOTLOADER_SHA256 or stock_obs9,
+            otadata, allow_undefined_zero=digest == PRO_BOOTLOADER_SHA256 or stock_pair,
         )
         original_app = before[APP_OFFSET:APP_END]
         check_image(original_app, application=True, exact=False)

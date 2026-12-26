@@ -50,6 +50,8 @@ class Gps {
 
     /* init all gps stuff, incl port and config. */
     void begin();
+    // Optional USB service during receiver detection and configuration waits.
+    void setStartupPoll(void (*poll)()) { mStartupPoll = poll; }
 
     /* read and process data from serial, true if there was valid data. */
     bool handle();
@@ -134,6 +136,7 @@ class Gps {
     bool moduleIdentified() const { return hwString[0] != 0; }
 
   private:
+    void (*mStartupPoll)() = nullptr;
     /* How the module has to be configured: legacy UBX-CFG-* messages
      * (u-blox 6 to 8) or UBX-CFG-VALSET configuration keys (u-blox 9 and newer,
      * protocol version 27+). */

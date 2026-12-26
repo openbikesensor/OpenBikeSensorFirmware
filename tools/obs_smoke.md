@@ -636,3 +636,83 @@ sustained reception, battery calibration, sensor distances, full CSV format
 compliance, long button presses, display, browser
 JavaScript, Wi-Fi provisioning, uploads or Flash App installation and OTA.
 Keep those checks manual. The USB reset also misses cold power-on behavior.
+
+## Improv Serial and self-test
+
+The first server boot sends GET_CURRENT_STATE 120 ms after reset and then
+GET_DEVICE_INFO. The first device information must arrive within five seconds.
+The test repeats GET_DEVICE_INFO every second until HTTPS starts, checks that
+all replies match and reports the slowest response (target below one second).
+It also checks that two early self-test requests produce one snapshot and
+that USB readiness changes from false to true before HTTPS starts.
+Once HTTPS is ready it checks ten pairs of state and network queries, the
+unknown-command error, and the USB self-test. When authenticated it compares
+the variant and self-test schema with the web API. Live measurements can
+change between samples. The normal ride boot does not send an Improv request.
+
+For a USB-only JSON snapshot, run the following command. This resets the board
+into configuration mode and works on the OBS hotspot without joining it.
+
+```sh
+python3 tools/obs_improv.py /dev/ttyUSB0
+```
+
+With a serial terminal already connected in configuration mode at 115200 baud,
+send `OBS CAPABILITIES` followed by LF or CRLF. During startup the reply is
+`OBS CAPABILITIES {"selftest":1,"ready":false}`. The number identifies the
+self-test schema version. Once the first measurement cycle has run, `ready`
+becomes true even without Wi-Fi. This flag does not indicate HTTPS availability.
+
+Send `OBS SELFTEST` with the same line ending to request a snapshot. Both
+commands can also initiate configuration mode during boot. Requests for a
+snapshot before readiness are combined into one pending request. The reply is
+one line starting with `OBS SELFTEST ` followed by the JSON object from
+`GET /api/v1/selftest`. This OBS-specific command is available to anyone with
+physical USB access. It returns sensor, display, button, GPS status, SD and
+battery data without coordinates, credentials, the PIN or an SD write test.
+It does not implement a private Improv command.
+
+### Optional Wi-Fi changes
+
+Both options interrupt Wi-Fi. Run on a bench unit with a working saved
+network and authenticated HTTPS access. Disable CSV and BLE to test just the
+configuration server and normal startup.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-failures
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-guest ~/gast.txt
+```
+
+The failure test rejects an oversized SSID, tries an unavailable network twice
+without a reset, checks hotspot status and offline USB diagnostics, then
+verifies recovery after reboot.
+For the guest test use a private file (mode 0600) with a new SSID on line one
+and its password on line two. The test tries a wrong password, retries with the
+correct one and checks the new URL over USB. After reboot it verifies that the
+new network is untrusted and removes it through HTTPS only if all previous
+entries still match. The test requires a route to the OBS after reboot. If
+guest isolation prevents cleanup, disable the guest AP, restart on the
+original network and remove the test entry in Wi-Fi settings. The previous
+configuration backup can still contain the guest credentials.
+
+### Improv names
+
+The default smoke test checks that command `0x06` returns the stable OBS ID
+from device information. The ID is read-only. Writing it returns INVALID_RPC
+(`0x01`). The bike name and BLE advertising name are separate from this ID.
+
+Command `0x05` reads the Wi-Fi hostname with an empty payload. To change it,
+send the single hostname label as raw RPC data, without a second length byte.
+The default is `obs`. Use 1–31 ASCII letters, digits or hyphens, with no
+leading or trailing hyphen. The ESP32 framework reserves one byte of its
+32-byte hostname buffer for NUL. Invalid names return BAD_HOSTNAME (`0x05`).
+The device updates mDNS and the hotspot DNS name. A DHCP server may display
+the old name until lease renewal. The IP-based Improv URL and existing TLS
+certificate stay unchanged.
+
+The optional test below writes a temporary hostname, checks persistence on
+reboot and restores the original name. Keep USB connected until it finishes.
+
+```sh
+python3 tools/obs_smoke.py /dev/ttyUSB0 --no-csv --no-ble --improv-hostname
+```

@@ -74,8 +74,7 @@ void displayValues(JsonDocument &d) {
 }
 
 // Observe the server loop without consuming button events or writing to the card.
-void selfTest(Request *, Response *res) {
-  JsonDocument d;
+void selfTestValues(JsonDocument &d) {
   sensorValues(d);
   displayValues(d);
   d["buttonChanged"] = button.lastChangeMillis();
@@ -85,6 +84,11 @@ void selfTest(Request *, Response *res) {
   d["sd"] = ensureSdIsAvailable().isEmpty();
   d["sdMHz"] = ObsSD::clockMHz();
   if (voltageMeter) d["voltage"] = voltageMeter->read();
+}
+
+void selfTest(Request *, Response *res) {
+  JsonDocument d;
+  selfTestValues(d);
   reply(res, d);
 }
 
@@ -347,6 +351,10 @@ bool clean(const String &s, size_t max) {
   return s.length() <= max && s.indexOf('\r') < 0 && s.indexOf('\n') < 0;
 }
 
+bool validWifiCredentials(const String &ssid, const String &password) {
+  return !ssid.isEmpty() && clean(ssid, 32) && clean(password, 64);
+}
+
 bool edit(C &c, Request *req, const String &section) {
   auto get = [&](const char *name) { return getParameter(req->fields, name); };
   auto checked = [&](const char *name) { return get(name) == "on"; };
@@ -368,7 +376,7 @@ bool edit(C &c, Request *req, const String &section) {
     w.ssid = get("ssid");
     w.password = get("password");
     w.trusted = checked("trusted");
-    if (w.ssid.isEmpty() || !clean(w.ssid, 32) || !clean(w.password, 64)) return false;
+    if (!validWifiCredentials(w.ssid, w.password)) return false;
     if (i < count && w.password.isEmpty() && !checked("clear")) {
       auto old = c.getWifiConfig(i);
       if (old.ssid != w.ssid) return false;
