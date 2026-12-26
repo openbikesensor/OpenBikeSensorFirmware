@@ -21,8 +21,8 @@ constexpr unsigned LayoutMask = DisplaySatellites | DisplayVelocity | DisplayLef
                                 DisplaySimple | DisplayNumConfirmed | DisplayDistanceDetail;
 enum class Mode { Minimal, Standard, Nerd };
 constexpr Mode mode(unsigned bits) {
-  return bits & DisplayDistanceDetail ? Mode::Nerd :
-         bits & DisplaySimple ? Mode::Minimal : Mode::Standard;
+  if (bits & DisplayDistanceDetail) return Mode::Nerd;
+  return bits & DisplaySimple ? Mode::Minimal : Mode::Standard;
 }
 enum class Field { Default, Left, Rate, Right, Satellites, Speed, Voltage, Confirmations, Hdop, HAcc };
 constexpr Field field(unsigned bits, unsigned index) {

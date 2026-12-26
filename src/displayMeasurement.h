@@ -14,9 +14,16 @@ enum class Bluetooth { Off, Advertising, Connected };
 enum class Storage { Missing, Ready, Error };
 
 inline int batteryLevel(int percent) {
-  return percent < 0 ? -1 : percent <= 5 ? 0 : percent <= 10 ? 1 :
-         percent <= 30 ? 2 : percent <= 55 ? 3 : percent <= 80 ? 4 : 5;
+  if (percent < 0) return -1;
+  if (percent <= 5) return 0;
+  if (percent <= 10) return 1;
+  if (percent <= 30) return 2;
+  if (percent <= 55) return 3;
+  if (percent <= 80) return 4;
+  return 5;
 }
+
+const uint8_t *batteryIcon(int percent);
 
 struct MeasurementData {
   unsigned options;

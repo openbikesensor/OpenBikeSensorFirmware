@@ -384,8 +384,7 @@ void setup() {
   voltageMeter = new VoltageMeter; // takes a moment, so do it here
   if (voltageMeter->hasReadings()) {
     const int percent = voltageMeter->readPercentage();
-    obsDisplay->startupIcon(3, percent > 80 ? ObsIcons::battery4 : percent > 55 ? ObsIcons::battery3 :
-                            percent > 30 ? ObsIcons::battery2 : percent > 10 ? ObsIcons::battery1 : ObsIcons::battery0);
+    if (const auto *icon = display::batteryIcon(percent)) obsDisplay->startupIcon(3, icon);
     delay(333); // Added for user experience
   }
   if (voltageMeter->isWarningLevel()) {
@@ -566,13 +565,29 @@ void writeDataset(const uint8_t confirmationSensorID, DataSet *dataset) {
   }
 }
 
-static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
-  const auto &left = sensorManager->reading(LEFT_SENSOR_ID);
-  const auto &right = sensorManager->reading(RIGHT_SENSOR_ID);
+static void updateDisplayGps(display::MeasurementData &data) {
+  using namespace display;
   const auto fix = gps.getCurrentGpsRecord();
   const bool fresh = gps.getValidMessageCount() && millis() - fix.getCreatedAtMillisTicks() < 3000;
   const bool valid = fresh && fix.hasValidFix();
   const int hdop = fix.getHdopHundredths();
+  data.speed = valid ? int(gps.getSpeed()) : -1;
+  data.hdop = valid && hdop > 0 && hdop < 9999 ? hdop : -1;
+  const uint32_t mm = fix.horizontalAccuracyMm();
+  if (valid && mm && mm != UINT32_MAX) data.accuracyDm = int((mm + 50ULL) / 100);
+  data.satellites = fresh ? gps.getValidSatellites() : -1;
+  data.gps = ride.reception(gps.getValidMessageCount() > 0, valid, mm);
+  if (data.options & AutoContrast) {
+    const auto now = time(nullptr);
+    static NightMode night;
+    if (now > TimeUtils::PAST_TIME)
+      data.night = night.update(now, valid, valid ? fix.getLatitude() : 0, valid ? fix.getLongitude() : 0);
+  }
+}
+
+static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
+  const auto &left = sensorManager->reading(LEFT_SENSOR_ID);
+  const auto &right = sensorManager->reading(RIGHT_SENSOR_ID);
   using namespace display;
   MeasurementData data{};
   data.options = config.displayConfig;
@@ -580,15 +595,10 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
   data.rawRight = right.rawDistance;
   data.rate = lastMeasurements;
   data.confirmed = numButtonReleased;
-  data.speed = valid ? int(gps.getSpeed()) : -1;
-  data.hdop = valid && hdop > 0 && hdop < 9999 ? hdop : -1;
-  const uint32_t mm = fix.horizontalAccuracyMm();
-  if (valid && mm && mm != UINT32_MAX) data.accuracyDm = int((mm + 50ULL) / 100);
-  data.satellites = fresh ? gps.getValidSatellites() : -1;
-  data.gps = ride.reception(gps.getValidMessageCount() > 0, valid, mm);
-  data.ble = !bluetoothStarted ? Bluetooth::Off :
-             bluetoothManager->hasConnectedClients() ? Bluetooth::Connected : Bluetooth::Advertising;
-  data.sd = !writer ? Storage::Missing : writer->writeFailed() ? Storage::Error : Storage::Ready;
+  updateDisplayGps(data);
+  if (bluetoothStarted)
+    data.ble = bluetoothManager->hasConnectedClients() ? Bluetooth::Connected : Bluetooth::Advertising;
+  if (writer) data.sd = writer->writeFailed() ? Storage::Error : Storage::Ready;
   data.temperature = isfinite(temperature) ? int(temperature) : INT16_MIN;
   data.battery = voltageMeter->readPercentage();
   if (mode(data.options) == Mode::Nerd && data.battery >= 0 &&
@@ -601,12 +611,6 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
                    !(insidePrivacyArea && (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy)));
   data.warning = data.sd != Storage::Ready || (data.battery >= 0 && data.battery <= 5) ||
                  (bluetoothManager && !bluetoothStarted) || data.gps == Reception::Missing;
-  if (data.options & AutoContrast) {
-    const auto now = time(nullptr);
-    static NightMode night;
-    if (now > TimeUtils::PAST_TIME)
-      data.night = night.update(now, valid, valid ? fix.getLatitude() : 0, valid ? fix.getLongitude() : 0);
-  }
   ride.update(data, currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
   if (obsVariant() == ObsVariant::Pro21) data.shift = false;
   return data;

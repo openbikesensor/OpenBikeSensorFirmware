@@ -142,6 +142,26 @@ static void checkAccuracy() {
   assert(ride.reception(true, true, 0) == Reception::Basic);
   assert(ride.reception(true, true, UINT32_MAX) == Reception::Basic);
   assert(ride.reception(true, false, 1000) == Reception::Lost);
+  // A new fix must qualify on its own, without the previous fix's hysteresis.
+  assert(ride.reception(true, true, 2000) == Reception::Excellent);
+  assert(ride.reception(true, false, 2000) == Reception::Lost);
+  assert(ride.reception(true, true, 2800) == Reception::Good);
+}
+
+static void checkBattery() {
+  assert(batteryIcon(-1) == nullptr);
+  assert(batteryLevel(-1) == -1);
+  constexpr std::array<int, 6> thresholds{5, 10, 30, 55, 80, 100};
+  int first = 0;
+  int level = 0;
+  for (int last : thresholds) {
+    assert(batteryLevel(first) == level);
+    assert(batteryLevel(last) == level);
+    assert(batteryIcon(first) != batteryIcon(first - 1));
+    assert(batteryIcon(first) == batteryIcon(last));
+    first = last + 1;
+    ++level;
+  }
 }
 
 static void checkResize() {
@@ -234,6 +254,7 @@ static void checkRide() {
 int main(int argc, char **argv) {
   checkNight();
   checkAccuracy();
+  checkBattery();
   checkStatus();
   checkRide();
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(screen.getU8g2(), U8G2_R0, countBytes, u8x8_dummy_cb);

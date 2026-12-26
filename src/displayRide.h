@@ -10,15 +10,13 @@ class Ride {
   // hAcc is the horizontal error estimate in millimetres. Retain the
   // current level for an extra 0.5 m when accuracy deteriorates.
   Reception reception(bool receiver, bool fix, uint32_t mm) {
-    if (!receiver) return quality = Reception::Missing;
-    if (!fix) return quality = hadFix ? Reception::Lost : Reception::Searching;
-    hadFix = true;
-    if (!mm || mm == UINT32_MAX) return quality = Reception::Basic;
-    if (mm <= (quality == Reception::Excellent ? 3000u : 2500u))
-      return quality = Reception::Excellent;
-    if (mm <= (quality >= Reception::Good ? 5500u : 5000u))
-      return quality = Reception::Good;
-    return quality = Reception::Basic;
+    if (!receiver) quality = Reception::Missing;
+    else if (!fix) quality = hadFix ? Reception::Lost : Reception::Searching;
+    else {
+      hadFix = true;
+      quality = accuracyLevel(mm);
+    }
+    return quality;
   }
 
   void confirm(uint32_t now, uint16_t value) {
@@ -31,7 +29,8 @@ class Ride {
   void update(MeasurementData &d, uint32_t now, uint16_t candidate) {
     if (!started) {
       started = true;
-      start = lastMotion = now;
+      start = now;
+      lastMotion = now;
     }
     if (d.speed != 0) lastMotion = now; // Includes missing or stale fixes.
     d.stopped = now - lastMotion >= 30000;
@@ -55,11 +54,18 @@ class Ride {
     d.shift = (d.options & PixelShift) && (d.minutes & 1);
     if (feedback && now - confirmedAt >= 1000) feedback = false;
     d.distance = feedback ? confirmedValue : candidate;
-    d.marker = feedback ? Marker::Confirmed :
-               candidate < MAX_SENSOR_VALUE ? Marker::Minimum : Marker::None;
+    d.marker = candidate < MAX_SENSOR_VALUE ? Marker::Minimum : Marker::None;
+    if (feedback) d.marker = Marker::Confirmed;
   }
 
  private:
+  Reception accuracyLevel(uint32_t mm) const {
+    if (!mm || mm == UINT32_MAX) return Reception::Basic;
+    if (mm <= (quality == Reception::Excellent ? 3000u : 2500u)) return Reception::Excellent;
+    if (mm <= (quality >= Reception::Good ? 5500u : 5000u)) return Reception::Good;
+    return Reception::Basic;
+  }
+
   bool hadFix = false;
   Reception quality = Reception::Missing;
   uint32_t statusSince = 0;
@@ -67,8 +73,11 @@ class Ride {
   int lastLevel = -1;
   Bluetooth lastBle = Bluetooth::Off;
   Reception lastGps = Reception::Missing;
-  bool started = false, feedback = false;
-  uint32_t start = 0, lastMotion = 0, confirmedAt = 0;
+  bool started = false;
+  bool feedback = false;
+  uint32_t start = 0;
+  uint32_t lastMotion = 0;
+  uint32_t confirmedAt = 0;
   uint16_t confirmedValue = MAX_SENSOR_VALUE;
 };
 }
