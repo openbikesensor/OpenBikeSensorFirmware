@@ -347,18 +347,46 @@ static bool pro21RequestsServerMode() {
   return false;
 }
 
+// Retain the request for one software restart only, without writing flash.
+static constexpr uint32_t SERVER_BOOT = 0x4f425357;
+static constexpr uint32_t PAIR_SHUTTER_BOOT = 0x4f425048;
+static constexpr uint32_t PAIR_REMOTE_BOOT = 0x4f425052;
+RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
+RTC_NOINIT_ATTR static volatile uint32_t pairingResult;
+
+/** Handles a wireless press that began before recording. Returns true to skip waiting. */
+static bool handleStartupPress(const AccessoryManager::Press &press) {
+  const auto action = remote::actionOf(press.type, true);
+  accessoryManager->answer(press, action);
+  if (action == remote::Result::ConfigMode) {
+    log_i("Configuration mode requested by wireless button %u", press.accessory);
+    obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
+    accessoryManager->leave(); // also tells the buttons that were not pressed
+    nextBoot = SERVER_BOOT;
+    esp_restart();
+  }
+  return action == remote::Result::GpsSkipped;
+}
+
 static void waitForGpsFix(bool pro21) {
   const uint32_t started = millis();
   uint32_t lastDetails = started;
   bool details = false;
+  bool batteryLow = false;
   while (!gps.hasFix()) {
     obsDisplay->service();
     currentTimeMillis = millis();
     gps.handle();
     gps.superviseAcquisition();
     reportBluetooth();
-    if (AccessoryManager::Press press; accessoryManager && accessoryManager->takePress(press)) {
-      accessoryManager->answer(press, remote::Result::NoFunction);
+    if (AccessoryManager::Press press; accessoryManager && accessoryManager->takePress(press)
+        && handleStartupPress(press)) {
+      log_d("Skipped get GPS by wireless button");
+      break;
+    }
+    if (!batteryLow && !details && accessoryManager && accessoryManager->isBatteryLow()) {
+      batteryLow = true;
+      obsDisplay->startupIcon(4, ObsIcons::batteryLow, "Button battery low");
     }
     if (pro21) {
       button.handle();
@@ -382,13 +410,6 @@ static void waitForGpsFix(bool pro21) {
     gps.superviseAcquisition();
   }
 }
-
-// Retain the request for one software restart only, without writing flash.
-static constexpr uint32_t SERVER_BOOT = 0x4f425357;
-static constexpr uint32_t PAIR_SHUTTER_BOOT = 0x4f425048;
-static constexpr uint32_t PAIR_REMOTE_BOOT = 0x4f425052;
-RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
-RTC_NOINIT_ATTR static volatile uint32_t pairingResult;
 
 // Server mode leaves too little memory for BLE, so pairing gets a boot of its own.
 [[noreturn]] static void pairAccessory(AccessoryKind kind, const ObsConfig &cfg) {
@@ -508,6 +529,11 @@ void setup() {
   }
   SPIFFS.end();
   WiFiGenericClass::mode(WIFI_OFF);
+
+  // Early, so that wireless buttons are connected when waiting for GPS begins.
+  const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
+  setupBluetooth(cfg, trackUniqueIdentifier);
+
   gps.begin();
   const bool alive = gps.getValidMessageCount() > 0;
   obsDisplay->startupIcon(0, alive ? ObsIcons::gpsSatellite : ObsIcons::gpsError,
@@ -516,9 +542,6 @@ void setup() {
   //##############################################################
   // Prepare CSV file
   //##############################################################
-
-  const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
-
 
   if (ObsSD::mount()) {
     writer = new CSVFileWriter;
@@ -541,8 +564,6 @@ void setup() {
 
   gps.handle();
 
-  setupBluetooth(cfg, trackUniqueIdentifier);
-  gps.handle();
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
   waitForGpsFix(pro21);
@@ -707,9 +728,10 @@ static void handleWirelessPress(DataSet &currentSet) {
   if (!accessoryManager || !accessoryManager->takePress(press)) {
     return;
   }
-  // A press belongs to the state in which it began.
-  if (!remote::beganBeforeRecording(press.beganAt, recordingStarted)
-      && remote::actionOf(press.type, false) == remote::Result::PassConfirmed) {
+  if (remote::beganBeforeRecording(press.beganAt, recordingStarted)) {
+    // It was meant to skip waiting for GPS or to open the configuration mode.
+    handleStartupPress(press);
+  } else if (remote::actionOf(press.type, false) == remote::Result::PassConfirmed) {
     log_i("Wireless button %u pressed %u ms ago", press.accessory, unsigned(millis() - press.pressedAt));
     accessoryManager->passConfirmed(&press, confirmPass(currentSet, press.pressedAt));
   } else {
