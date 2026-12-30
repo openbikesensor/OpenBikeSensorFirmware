@@ -24,7 +24,6 @@ class AccessoryManager : private NimBLEScanCallbacks {
       uint8_t sequence;
       uint8_t type; // remote::EventType
       uint32_t beganAt; // millis() when the button went down, as far as known
-      uint32_t pressedAt; // millis() when the press was complete, can be some seconds ago
     };
 
     /** Start after the BLE server, which cannot register services while scanning. */

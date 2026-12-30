@@ -300,7 +300,7 @@ bool AccessoryManager::subscribeShutter(uint8_t index) {
       const uint32_t now = millis();
       if (hid.report(report, data, length, now)) {
         const Press press{index, 0, hid.wasLong() ? remote::LongPress : remote::ShortPress,
-                          now - hid.duration(), now};
+                          now - hid.duration()};
         xQueueSend(mPresses, &press, 0);
       }
     };
@@ -362,7 +362,7 @@ void AccessoryManager::onRemoteEvent(uint8_t index, const uint8_t *data, size_t 
   } else if (remote::isTooOld(event)) {
     queueFeedback(index, remote::Result::Failed, event.sequence);
   } else {
-    const Press press{index, event.sequence, event.type, remote::beganAt(event, now), now - event.ageMs};
+    const Press press{index, event.sequence, event.type, remote::beganAt(event, now)};
     if (xQueueSend(mPresses, &press, 0) != pdTRUE) {
       queueFeedback(index, remote::Result::Failed, event.sequence);
     }
