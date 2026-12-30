@@ -62,6 +62,8 @@ Enable **Settings → Bluetooth** and restart in recording mode before looking f
 
 **Settings → Bluetooth** also pairs up to two **wireless buttons** that confirm a pass like the wired button. Choose the type, tap **Pair button**, put the button into pairing mode and hold it close to the OpenBikeSensor. The OpenBikeSensor restarts, and its Wi-Fi is off for up to a minute. Then reconnect and refresh the page to see the result. Supported are camera shutter buttons that use Bluetooth Low Energy, and buttons that implement the [OBS Remote interface](../bluetooth_remote.md). Shutter buttons that only use Bluetooth Classic do not work. Paired buttons connect in recording mode even if the Bluetooth setting is off. While the OpenBikeSensor waits for GPS, a short press skips waiting and holding the button for two seconds restarts it in server mode. While recording, every press confirms a pass, no matter how long it is.
 
+After pairing, the page asks whether a wired button is connected as well. If not, the recording only starts once a wireless button is connected, or once you ride faster than 10 km/h for five seconds. Both need a GPS fix. A short press of any button starts the recording right away.
+
 #### Display icons
 
 Open **Settings → Display → Display icons** below the preview. The key works offline. When several icons appear together, read their meanings from left to right.

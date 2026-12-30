@@ -33,6 +33,7 @@
 #include "fonts/OBS-Icons.h"
 #include "bluetooth/AccessoryManager.h"
 #include "bluetooth/PassMeasurement.h"
+#include "bluetooth/StartCondition.h"
 
 #include "SPIFFS.h"
 #ifdef OBS_BMP280
@@ -368,12 +369,24 @@ static bool handleStartupPress(const AccessoryManager::Press &press) {
   return action == remote::Result::GpsSkipped;
 }
 
-static void waitForGpsFix(bool pro21) {
+/** Tells if the recording can start without a press. Speed only counts while it is up to date. */
+static bool canStartRecording(StartCondition &condition) {
+  // Signed, because the time of the measurement is calculated and can be slightly ahead.
+  const bool fresh = int32_t(millis() - gps.getCurrentGpsRecord().getCreatedAtMillisTicks()) < 3000;
+  return condition.update(gps.hasFix(), fresh ? gps.getSpeed() : -1,
+                          accessoryManager && accessoryManager->isAnyReady(), millis());
+}
+
+/** Waits for a GPS fix, and for a wireless button if there is no wired one. */
+static void waitForStart(bool pro21) {
+  enum class Screen { Startup, Gps, Button };
   const uint32_t started = millis();
   uint32_t lastDetails = started;
-  bool details = false;
+  Screen screen = Screen::Startup;
   bool batteryLow = false;
-  while (!gps.hasFix()) {
+  StartCondition condition(accessoryManager
+                           && AccessoryStore::wiredButton() == AccessoryStore::WiredButton::Missing);
+  while (!canStartRecording(condition)) {
     obsDisplay->service();
     currentTimeMillis = millis();
     gps.handle();
@@ -381,10 +394,10 @@ static void waitForGpsFix(bool pro21) {
     reportBluetooth();
     if (AccessoryManager::Press press; accessoryManager && accessoryManager->takePress(press)
         && handleStartupPress(press)) {
-      log_d("Skipped get GPS by wireless button");
+      log_d("Skipped waiting by wireless button");
       break;
     }
-    if (!batteryLow && !details && accessoryManager && accessoryManager->isBatteryLow()) {
+    if (!batteryLow && screen == Screen::Startup && accessoryManager && accessoryManager->isBatteryLow()) {
       batteryLow = true;
       obsDisplay->startupIcon(4, ObsIcons::batteryLow, "Button battery low");
     }
@@ -394,15 +407,24 @@ static void waitForGpsFix(bool pro21) {
         continue;
       }
     }
-    if (currentTimeMillis - started >= 7000 && currentTimeMillis - lastDetails >= 1000) {
-      if (!details) obsDisplay->clear();
-      details = true;
+    const Screen next = gps.hasFix() && condition.isButtonMissing() ? Screen::Button
+                        : currentTimeMillis - started >= 7000 ? Screen::Gps : screen;
+    if (next != Screen::Startup && (next != screen || currentTimeMillis - lastDetails >= 1000)) {
+      if (next != screen) obsDisplay->clear();
+      screen = next;
       lastDetails = currentTimeMillis;
-      gps.showWaitStatus();
-      obsDisplay->showTextOnGrid(0, 5, "Press to skip");
+      if (screen == Screen::Gps) {
+        gps.showWaitStatus();
+        obsDisplay->showTextOnGrid(0, 5, condition.isButtonMissing() ? "Waiting for button" : "Press to skip");
+      } else {
+        obsDisplay->showTextOnGrid(0, 0, "Waiting for button");
+        obsDisplay->showTextOnGrid(0, 2, "Press your wireless");
+        obsDisplay->showTextOnGrid(0, 3, "button once");
+        obsDisplay->showTextOnGrid(0, 5, "Or just start riding");
+      }
     }
     if (pro21 ? button.gotPressed() : button.read() == HIGH) {
-      log_d("Skipped get GPS...");
+      log_d("Skipped waiting...");
       break;
     }
   }
@@ -566,7 +588,7 @@ void setup() {
 
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
-  waitForGpsFix(pro21);
+  waitForStart(pro21);
   if (writer) writer->setFileName();
 
   // now we have a fix only rate updates, could be set to 0?

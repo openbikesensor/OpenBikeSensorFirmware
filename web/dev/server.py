@@ -34,7 +34,7 @@ home = dict(lat=48.76298, lon=9.17140)
 fingerprint = "0123456789abcdef" * 4
 settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
-                accessories=[], accessoryLimit=2, pairing="",
+                accessories=[], accessoryLimit=2, wiredButton=None, pairing="",
                 ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
 versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
 
@@ -117,6 +117,17 @@ class Handler(BaseHTTPRequestHandler):
             if len(items) == len(settings["accessories"]):
                 return self.send({"error": "invalid"}, 400)
             settings["accessories"] = items
+            if not items:
+                settings["wiredButton"] = None
+            return self.send(dict(ok=True))
+        if key == "accessories/wired":
+            if self.command != "POST":
+                return self.send({"error": "method"}, 405)
+            if data.get("connected") not in ("yes", "no"):
+                return self.send({"error": "invalid"}, 400)
+            if not settings["accessories"]:
+                return self.send({"error": "invalid"}, 409)
+            settings["wiredButton"] = data["connected"] == "yes"
             return self.send(dict(ok=True))
         if key == "settings":
             return self.send(settings)

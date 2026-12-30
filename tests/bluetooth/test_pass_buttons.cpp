@@ -1,5 +1,6 @@
 // g++ -std=c++17 -Isrc tests/bluetooth/test_pass_buttons.cpp -o /tmp/test_buttons && /tmp/test_buttons
 #include "bluetooth/PassButtonProtocol.h"
+#include "bluetooth/StartCondition.h"
 #include "passTracker.h"
 #include <cassert>
 #include <random>
@@ -247,11 +248,54 @@ static void testWiredUnchanged(bool history) {
   assert(confirmed > 100);
 }
 
+static void testStart() {
+  // With a wired button only the fix counts.
+  StartCondition wired(false);
+  assert(!wired.update(false, -1, false, 0));
+  assert(!wired.isButtonMissing());
+  assert(wired.update(true, -1, false, 10));
+
+  // Without one, a wireless button is needed as well, in any order.
+  StartCondition wireless(true);
+  assert(!wireless.update(true, 0, false, 0));
+  assert(wireless.isButtonMissing());
+  assert(!wireless.update(false, -1, true, 10));
+  assert(!wireless.isButtonMissing());
+  assert(!wireless.update(true, 0, false, 20)); // connection lost again
+  assert(wireless.update(true, 0, true, 30));
+}
+
+static void testStartWhileRiding() {
+  // Faster than 10 km/h for 5 s, across the overflow of millis()
+  const uint32_t begin = UINT32_MAX - 1000;
+  StartCondition start(true);
+  assert(!start.update(true, 10.1, false, begin));
+  assert(!start.update(true, 25, false, begin + 4999));
+  assert(start.update(true, 25, false, begin + 5000));
+
+  // Too slow, an unknown speed or a lost fix begins anew.
+  for (int reason = 0; reason < 3; ++reason) {
+    StartCondition again(true);
+    assert(!again.update(true, 20, false, 1000));
+    assert(!again.update(reason != 2, reason == 0 ? 10 : reason == 1 ? -1 : 20, false, 5000));
+    assert(!again.update(true, 20, false, 5500));
+    assert(!again.update(true, 20, false, 10499));
+    assert(again.update(true, 20, false, 10500));
+  }
+
+  // Speed does not replace the fix.
+  StartCondition noFix(true);
+  assert(!noFix.update(false, 20, false, 0));
+  assert(!noFix.update(false, 20, false, 60000));
+}
+
 int main() {
   testShutter();
   testRemote();
   testActions();
   testStateChange();
+  testStart();
+  testStartWhileRiding();
   testLatePress();
   testLatePressAfterExpiry();
   testWiredUnchanged(false);

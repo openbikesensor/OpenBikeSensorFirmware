@@ -6,6 +6,7 @@
 
 static constexpr char NVS_NAMESPACE[] = "obs_ble";
 static constexpr char NVS_KEY[] = "accessories";
+static constexpr char NVS_KEY_WIRED[] = "wiredButton";
 
 String Accessory::id() const {
   char text[13];
@@ -52,8 +53,29 @@ bool AccessoryStore::clear() {
   return save({});
 }
 
+AccessoryStore::WiredButton AccessoryStore::wiredButton() {
+  const auto stored = NvsStore(NVS_NAMESPACE).getU8(NVS_KEY_WIRED, uint8_t(WiredButton::Unknown));
+  if (stored > uint8_t(WiredButton::Connected) || load().empty()) {
+    return WiredButton::Unknown;
+  }
+  return WiredButton(stored);
+}
+
+bool AccessoryStore::setWiredButton(bool connected) {
+  if (load().empty()) {
+    return false;
+  }
+  NvsStore store(NVS_NAMESPACE, false);
+  return store.setU8(NVS_KEY_WIRED, uint8_t(connected ? WiredButton::Connected : WiredButton::Missing)) &&
+         store.commit();
+}
+
 bool AccessoryStore::save(const std::vector<Accessory> &accessories) {
   NvsStore store(NVS_NAMESPACE, false);
+  // The answer belongs to the paired buttons. Ask again when the first one is paired.
+  if (accessories.empty() && !store.setU8(NVS_KEY_WIRED, uint8_t(WiredButton::Unknown))) {
+    return false;
+  }
   return store.setBlob(NVS_KEY, accessories.data(), accessories.size() * sizeof(Accessory)) &&
          store.commit();
 }

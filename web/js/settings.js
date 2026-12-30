@@ -134,6 +134,28 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
+function wiredButtonSetting(s) {
+  const save = async (connected) => {
+    await api("accessories/wired", { connected: connected ? "yes" : "no" });
+    await navigate(true);
+    notice(t("saved"));
+  };
+  // Not answered yet, so ask instead of showing a default that is easy to miss.
+  if (typeof s.wiredButton !== "boolean")
+    return [
+      el("strong", {}, t("wiredButtonQuestion")),
+      hint("wiredButtonHint"),
+      row(
+        button("wiredButtonYes", () => save(true)),
+        button("wiredButtonNo", () => save(false)),
+      ),
+    ];
+  return [
+    el("span", {}, t(s.wiredButton ? "wiredButtonConnected" : "wiredButtonMissing")),
+    hint("wiredButtonHint"),
+    row(button(s.wiredButton ? "wiredButtonNo" : "wiredButtonYes", () => save(!s.wiredButton))),
+  ];
+}
 function accessorySettings(s) {
   const box = card(title("accessories"), hint("accessoriesHint"));
   if (s.pairing) box.append(el("p", { role: "status" }, t("pairing_" + s.pairing)));
@@ -153,6 +175,7 @@ function accessorySettings(s) {
       ),
     );
   }
+  if (s.accessories.length) box.append(...wiredButtonSetting(s));
   if (s.accessories.length >= s.accessoryLimit) {
     box.append(hint("accessoryLimit"));
     return box;

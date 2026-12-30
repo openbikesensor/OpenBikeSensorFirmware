@@ -147,6 +147,10 @@ void AccessoryManager::leave() {
   }
 }
 
+bool AccessoryManager::isAnyReady() const {
+  return std::any_of(mLinks.begin(), mLinks.end(), [](const Link &link) { return link.ready.load(); });
+}
+
 bool AccessoryManager::isBatteryLow() const {
   return std::any_of(mLinks.begin(), mLinks.end(),
                      [](const Link &link) { return remote::isBatteryLow(link.faults); });

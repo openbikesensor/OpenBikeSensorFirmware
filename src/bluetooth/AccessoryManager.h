@@ -53,6 +53,9 @@ class AccessoryManager : private NimBLEScanCallbacks {
      */
     void leave();
 
+    /** Tells if at least one button is connected and can send presses. */
+    bool isAnyReady() const;
+
     /** Tells if a connected button reports that its battery should be replaced or charged. */
     bool isBatteryLow() const;
 

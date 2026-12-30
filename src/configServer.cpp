@@ -722,6 +722,13 @@ static const Route routes[] = {
   {"/api/v1/accessories/remove", HTTP_POST, [](Request *q, Response *r) {
     if (AccessoryStore::remove(getParameter(q->fields, "id"))) api::ok(r); else api::fail(r, "invalid");
   }, {Body::Form, 32}},
+  {"/api/v1/accessories/wired", HTTP_POST, [](Request *q, Response *r) {
+    const String connected = getParameter(q->fields, "connected");
+    if (connected != "yes" && connected != "no") return api::fail(r, "invalid");
+    // Without any paired button, the wired one is the only input.
+    if (AccessoryStore::load().empty()) return api::fail(r, "invalid", 409);
+    if (AccessoryStore::setWiredButton(connected == "yes")) api::ok(r); else api::fail(r, "memory", 503);
+  }, {Body::Form, 32}},
   {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
     r->setStatusCode(202);
     api::ok(r);

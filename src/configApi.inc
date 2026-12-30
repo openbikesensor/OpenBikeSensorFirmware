@@ -368,6 +368,9 @@ void settings(Request *, Response *res) {
     entry["kind"] = AccessoryKind(accessory.kind) == AccessoryKind::Remote ? "remote" : "shutter";
   }
   d["accessoryLimit"] = AccessoryStore::MAX_ACCESSORIES;
+  const auto wired = AccessoryStore::wiredButton();
+  if (wired == AccessoryStore::WiredButton::Unknown) d["wiredButton"] = nullptr; // not answered yet
+  else d["wiredButton"] = wired == AccessoryStore::WiredButton::Connected;
   static const char *const pairing[] = {"", "paired", "notFound", "failed", "cancelled"};
   d["pairing"] = pairing[std::min<size_t>(size_t(lastPairing), 4)];
   d["ssid"] = WiFi.SSID();
