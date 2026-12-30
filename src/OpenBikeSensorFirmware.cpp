@@ -374,14 +374,13 @@ static bool canStartRecording(StartCondition &condition) {
 }
 
 /** Waits for a GPS fix, and for a wireless button if there is no wired one. */
-static void waitForStart(bool pro21) {
+static void waitForStart(bool pro21, bool wiredButton) {
   enum class Screen { Startup, Gps, Button };
   const uint32_t started = millis();
   uint32_t lastDetails = started;
   Screen screen = Screen::Startup;
   bool batteryLow = false;
-  StartCondition condition(accessoryManager
-                           && AccessoryStore::wiredButton() == AccessoryStore::WiredButton::Missing);
+  StartCondition condition(accessoryManager && !wiredButton);
   while (!canStartRecording(condition)) {
     obsDisplay->service();
     currentTimeMillis = millis();
@@ -531,6 +530,11 @@ void setup() {
     log_i("Config was freshly generated, will start in server mode.");
     triggerServerMode = true;
   }
+  const bool wiredButton = cfg.getProperty<bool>(ObsConfig::PROPERTY_WIRED_BUTTON);
+  if (hasNoButton(wiredButton, AccessoryStore::load().has_value())) {
+    log_i("No button is connected or paired, will start in server mode.");
+    triggerServerMode = true;
+  }
 
   if (serverModeRequestedAtPowerOn || button.read() == HIGH || triggerServerMode) {
     obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
@@ -583,7 +587,7 @@ void setup() {
 
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
-  waitForStart(pro21);
+  waitForStart(pro21, wiredButton);
   if (writer) writer->setFileName();
 
   // now we have a fix only rate updates, could be set to 0?

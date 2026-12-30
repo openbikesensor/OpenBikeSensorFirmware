@@ -29,16 +29,6 @@ class AccessoryStore {
     static std::optional<Accessory> load();
     static bool save(const Accessory &accessory);
     static bool clear();
-
-    enum class WiredButton : uint8_t { Missing = 0, Connected = 1, Unknown = 0xff };
-
-    /**
-     * What the user has said about the button at the cable. Unknown counts as
-     * connected. Always unknown if nothing is paired, because the OBS needs a button.
-     */
-    static WiredButton wiredButton();
-    /** Fails if nothing is paired. */
-    static bool setWiredButton(bool connected);
 };
 
 #endif

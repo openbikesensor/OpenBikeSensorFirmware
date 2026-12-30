@@ -1315,6 +1315,7 @@ test("expanded device data loads once and stays outside the support report", asy
 test("a wireless button can be paired and removed", async ({ page }) => {
   const settings = {
     bluetooth: false,
+    wiredButton: true,
     wirelessButton: null,
     pairing: "notFound",
   };
@@ -1325,7 +1326,11 @@ test("a wireless button can be paired and removed", async ({ page }) => {
     if (r.request().url().endsWith("remove")) settings.wirelessButton = null;
     return r.fulfill({ status: 202, json: { ok: true } });
   });
-  page.on("dialog", (d) => d.accept());
+  const dialogs = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    return d.accept();
+  });
   await page.goto("./#bluetooth/settings");
   await expect(page.locator("#view [role=status]")).toHaveText(/No button found/);
   await page.locator("#view select").selectOption("remote");
@@ -1343,35 +1348,37 @@ test("a wireless button can be paired and removed", async ({ page }) => {
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("button", { name: "Pair button" })).toBeVisible();
   expect(posts).toEqual(["pair?kind=remote", "remove?"]);
+  expect(dialogs.at(-1)).toBe("Remove?");
+
+  // Without a wired button, removing the paired button locks the OBS into configuration mode.
+  settings.wirelessButton = { name: "OBS Remote A1B2", kind: "remote" };
+  settings.wiredButton = false;
+  await page.reload();
+  await page.getByRole("button", { name: "Remove" }).click();
+  expect(dialogs.at(-1)).toMatch(/start in configuration mode/);
+  expect(posts).toHaveLength(3);
 });
-test("asks for the wired button after pairing", async ({ page }) => {
-  const settings = {
-    bluetooth: false,
-    wirelessButton: null,
-    wiredButton: null,
-    pairing: "",
-  };
+test("the wired button is a setting of the Bluetooth form", async ({ page }) => {
+  const settings = { bluetooth: true, wiredButton: true, wirelessButton: null, pairing: "" };
   const posts = [];
   await page.route("**/api/v1/settings", (r) => r.fulfill({ json: settings }));
-  await page.route("**/api/v1/button/wired", (r) => {
+  await page.route("**/api/v1/settings/bluetooth", (r) => {
     posts.push(r.request().postData());
-    settings.wiredButton = r.request().postData() === "connected=yes";
+    settings.wiredButton = /wiredButton=on/.test(r.request().postData());
     return r.fulfill({ json: { ok: true } });
   });
-  const question = page.getByText("Is a wired button connected as well?");
   await page.goto("./#bluetooth/settings");
-  await expect(page.getByRole("button", { name: "Pair button" })).toBeVisible();
-  await expect(question).toHaveCount(0); // without a paired button there is no choice
-
-  settings.wirelessButton = { name: "OBS Remote A1B2", kind: "remote" };
-  await page.reload();
-  await expect(question).toBeVisible();
-  await page.getByRole("button", { name: "No, wireless only" }).click();
-  await expect(page.getByText("Wired button: not connected")).toBeVisible();
-  await expect(question).toHaveCount(0);
-  await page.getByRole("button", { name: "Yes, wired button connected" }).click();
-  await expect(page.getByText("Wired button: connected")).toBeVisible();
-  expect(posts).toEqual(["connected=no", "connected=yes"]);
+  const wired = page.getByLabel("Wired button connected");
+  await expect(wired).toBeChecked(); // the default, like before the wireless buttons
+  await wired.uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved")).toBeVisible();
+  await expect(wired).not.toBeChecked();
+  await wired.check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(wired).toBeChecked();
+  // The checkboxes of one form travel together: unchecked ones are missing.
+  expect(posts).toEqual(["bluetooth=on", "bluetooth=on&wiredButton=on"]);
 });
 test("Bluetooth has one navigation parent per entry point", async ({ page }) => {
   for (const key of ["settings", "more"]) {

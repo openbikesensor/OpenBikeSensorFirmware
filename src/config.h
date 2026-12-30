@@ -132,6 +132,7 @@ class ObsConfig {
     static const String PROPERTY_OBS_NAME;
     static const String PROPERTY_NAME;
     static const String PROPERTY_BLUETOOTH;
+    static const String PROPERTY_WIRED_BUTTON;
     static const String PROPERTY_OFFSET;
     static const String PROPERTY_SIM_RA;
     static const String PROPERTY_WIFI_HOSTNAME;

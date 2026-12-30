@@ -365,9 +365,7 @@ void settings(Request *, Response *res) {
     entry["name"] = String(accessory->name);
     entry["kind"] = AccessoryKind(accessory->kind) == AccessoryKind::Remote ? "remote" : "shutter";
   } else d["wirelessButton"] = nullptr;
-  const auto wired = AccessoryStore::wiredButton();
-  if (wired == AccessoryStore::WiredButton::Unknown) d["wiredButton"] = nullptr; // not answered yet
-  else d["wiredButton"] = wired == AccessoryStore::WiredButton::Connected;
+  d["wiredButton"] = c.getProperty<bool>(C::PROPERTY_WIRED_BUTTON);
   static const char *const pairing[] = {"", "paired", "notFound", "failed", "cancelled"};
   d["pairing"] = pairing[std::min<size_t>(size_t(lastPairing), 4)];
   d["ssid"] = WiFi.SSID();
@@ -479,6 +477,7 @@ bool edit(C &c, Request *req, const String &section) {
     return c.setPrivacyArea(0, i, z);
   } else if (section == "bluetooth") {
     c.setProperty(0, C::PROPERTY_BLUETOOTH, checked("bluetooth"));
+    c.setProperty(0, C::PROPERTY_WIRED_BUTTON, checked("wiredButton"));
   } else if (section == "security") {
     auto pin = get("pin");
     if (pin.length() < 3 || pin.length() > 8 || strspn(pin.c_str(), "0123456789") != pin.length()) return false;

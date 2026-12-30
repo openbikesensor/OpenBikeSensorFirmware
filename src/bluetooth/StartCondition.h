@@ -43,3 +43,12 @@ class StartCondition {
     bool mFast = false;
     uint32_t mFastSince = 0;
 };
+
+/**
+ * Tells if the OBS has no way to confirm a pass: the rider says that no wired button is
+ * connected, and no wireless one is paired. It then starts in configuration mode until one of
+ * them changes.
+ */
+constexpr bool hasNoButton(bool wiredButtonConnected, bool wirelessButtonPaired) {
+  return !wiredButtonConnected && !wirelessButtonPaired;
+}

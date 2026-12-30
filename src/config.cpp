@@ -34,6 +34,7 @@
 const String ObsConfig::PROPERTY_OBS_NAME = String("obsName");
 const String ObsConfig::PROPERTY_NAME = String("name");
 const String ObsConfig::PROPERTY_BLUETOOTH = String("bluetooth");
+const String ObsConfig::PROPERTY_WIRED_BUTTON = String("wiredButton");
 const String ObsConfig::PROPERTY_OFFSET = String("offset");
 const String ObsConfig::PROPERTY_WIFI_HOSTNAME = String("wifiHostname");
 const String ObsConfig::PROPERTY_WIFI_SSID = String("wifiSsid");
@@ -149,6 +150,7 @@ void ObsConfig::makeSureSystemDefaultsAreSet() {
   ensureSet(data, PROPERTY_OBS_NAME, "OpenBikeSensor-" + String((uint16_t)(ESP.getEfuseMac() >> 32), 16));
   ensureSet(data, PROPERTY_NAME, "default");
   ensureSet(data, PROPERTY_BLUETOOTH, false);
+  ensureSet(data, PROPERTY_WIRED_BUTTON, true);
   data[PROPERTY_OFFSET][0] = data[PROPERTY_OFFSET][0] | 35;
   data[PROPERTY_OFFSET][1] = data[PROPERTY_OFFSET][1] | 35;
   if (ensureSet(data, PROPERTY_WIFI_SSID, "")) {

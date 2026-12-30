@@ -134,28 +134,6 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
-function wiredButtonSetting(s) {
-  const save = async (connected) => {
-    await api("button/wired", { connected: connected ? "yes" : "no" });
-    await navigate(true);
-    notice(t("saved"));
-  };
-  // Not answered yet, so ask instead of showing a default that is easy to miss.
-  if (typeof s.wiredButton !== "boolean")
-    return [
-      el("strong", {}, t("wiredButtonQuestion")),
-      hint("wiredButtonHint"),
-      row(
-        button("wiredButtonYes", () => save(true)),
-        button("wiredButtonNo", () => save(false)),
-      ),
-    ];
-  return [
-    el("span", {}, t(s.wiredButton ? "wiredButtonConnected" : "wiredButtonMissing")),
-    hint("wiredButtonHint"),
-    row(button(s.wiredButton ? "wiredButtonNo" : "wiredButtonYes", () => save(!s.wiredButton))),
-  ];
-}
 function wirelessButtonSettings(s) {
   const box = card(title("wirelessButton"), hint("wirelessButtonHint"));
   if (s.pairing) box.append(el("p", { role: "status" }, t("pairing_" + s.pairing)));
@@ -167,14 +145,14 @@ function wirelessButtonSettings(s) {
         button(
           "remove",
           async () => {
-            if (!confirm(t("remove") + "?")) return;
+            // Without a wired button, the OBS then only starts in configuration mode.
+            if (!confirm(t(s.wiredButton ? "remove" : "removeWithoutWired") + (s.wiredButton ? "?" : ""))) return;
             await api("button/remove", {});
             await navigate(true);
           },
           "danger",
         ),
       ),
-      ...wiredButtonSetting(s),
       hint("wirelessButtonLimit"),
     );
     return box;
@@ -806,7 +784,13 @@ async function settings(section, signal) {
       break;
     case "bluetooth":
       view.append(
-        settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")),
+        settingsForm(
+          section,
+          check("bluetooth", s.bluetooth),
+          hint("bleMode"),
+          check("wiredButton", s.wiredButton),
+          hint("wiredButtonHint"),
+        ),
         wirelessButtonSettings(s),
         card(title("bleServices"), t("bleObs"), t("bleStandard"), t("bleHeart")),
       );

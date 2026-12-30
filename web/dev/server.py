@@ -34,7 +34,7 @@ home = dict(lat=48.76298, lon=9.17140)
 fingerprint = "0123456789abcdef" * 4
 settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
-                wirelessButton=None, wiredButton=None, pairing="",
+                wirelessButton=None, wiredButton=True, pairing="",
                 ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
 versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
 
@@ -113,16 +113,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(ok=True), 202)
         if key == "button/remove":
             settings["wirelessButton"] = None
-            settings["wiredButton"] = None
-            return self.send(dict(ok=True))
-        if key == "button/wired":
-            if self.command != "POST":
-                return self.send({"error": "method"}, 405)
-            if data.get("connected") not in ("yes", "no"):
-                return self.send({"error": "invalid"}, 400)
-            if not settings["wirelessButton"]:
-                return self.send({"error": "invalid"}, 409)
-            settings["wiredButton"] = data["connected"] == "yes"
             return self.send(dict(ok=True))
         if key == "settings":
             return self.send(settings)
@@ -149,6 +139,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings[section] = int(data["bits"]) | (settings["display"] & 32 if section == "display" else 0)
             elif section == "bluetooth":
                 settings[section] = "bluetooth" in data
+                settings["wiredButton"] = "wiredButton" in data
             elif section == "portal":
                 settings.update(url=data["url"], tokenSet="clear" not in data and bool(data.get("token") or settings["tokenSet"]))
         if key == "tracks/counts":

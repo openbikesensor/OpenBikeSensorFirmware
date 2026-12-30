@@ -170,7 +170,15 @@ static void testStartWhileRiding() {
   assert(!noFix.update(false, 20, false, 60000));
 }
 
+static void testNoButton() {
+  assert(!hasNoButton(true, false)); // the default: a wired button
+  assert(!hasNoButton(true, true));
+  assert(!hasNoButton(false, true)); // wireless only
+  assert(hasNoButton(false, false)); // nothing to confirm a pass with
+}
+
 int main() {
+  testNoButton();
   testShutter();
   testRemote();
   testActions();
