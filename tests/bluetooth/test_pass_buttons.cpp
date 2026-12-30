@@ -61,7 +61,7 @@ static void testRemote() {
   const uint8_t noSequence[] = {0x01, 0, 0, 0};
   assert(!parseEvent(noSequence, 4, event));
 
-  // Examples from docs/software/firmware/bluetooth_remote.md
+  // See docs/software/firmware/bluetooth_services.md
   const std::array<uint8_t, 6> confirmed{0x01, 0x07, 0x84, 0x00, 0x00, 0x00};
   assert(encodeFeedback({Result::PassConfirmed, 7, 132}) == confirmed);
   const std::array<uint8_t, 6> noReading{0x01, 0x00, 0xff, 0xff, 0x00, 0x00};

@@ -7,7 +7,7 @@
 constexpr uint32_t LONG_PRESS_MS = 2000;
 
 // Protocol logic of the wireless pass buttons, free of BLE and Arduino code.
-// The OBS Remote messages are described in docs/software/firmware/bluetooth_remote.md.
+// The OBS Remote messages are described in docs/software/firmware/bluetooth_services.md.
 
 /**
  * Turns HID input reports into presses. Camera shutter buttons send volume,

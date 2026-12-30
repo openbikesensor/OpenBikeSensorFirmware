@@ -6,7 +6,7 @@
 
 enum class AccessoryKind : uint8_t {
   Shutter = 1, // generic BLE camera shutter button (HID)
-  Remote = 2,  // OBS Remote, see docs/software/firmware/bluetooth_remote.md
+  Remote = 2,  // OBS Remote, see docs/software/firmware/bluetooth_services.md
 };
 
 enum class PairingResult : uint8_t { None, Paired, NotFound, Failed, Cancelled };
