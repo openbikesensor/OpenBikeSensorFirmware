@@ -165,7 +165,7 @@ void setupSensors() {
 }
 
 static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdentifier) {
-  const auto accessories = AccessoryStore::load();
+  const auto accessory = AccessoryStore::load();
   if (cfg.getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH)) {
     bluetoothManager = new BluetoothManager;
     bluetoothStarted = bluetoothManager->init(
@@ -178,16 +178,16 @@ static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdenti
                             bluetoothStarted ? nullptr : "Bluetooth failed");
   } else {
     bluetoothManager = nullptr;
-    if (accessories.empty()) {
+    if (!accessory) {
       ESP_ERROR_CHECK_WITHOUT_ABORT(
         esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
     }
   }
-  // Paired buttons work without the setting, which only allows other devices to connect.
-  if (!accessories.empty()) {
+  // A paired button works without the setting, which only allows other devices to connect.
+  if (accessory) {
     accessoryManager = new AccessoryManager;
-    if (!accessoryManager->begin(cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), accessories)) {
-      log_e("Accessories failed to start");
+    if (!accessoryManager->begin(cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), *accessory)) {
+      log_e("Accessory failed to start");
       obsDisplay->startupIcon(4, ObsIcons::warn, "Button failed");
     }
   }
@@ -356,9 +356,9 @@ static bool handleStartupPress(const AccessoryManager::Press &press) {
   const auto action = remote::actionOf(press.type, true);
   accessoryManager->answer(press, action);
   if (action == remote::Result::ConfigMode) {
-    log_i("Configuration mode requested by wireless button %u", press.accessory);
+    log_i("Configuration mode requested by the wireless button");
     obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
-    accessoryManager->leave(); // also tells the buttons that were not pressed
+    accessoryManager->leave();
     nextBoot = SERVER_BOOT;
     esp_restart();
   }
@@ -370,7 +370,7 @@ static bool canStartRecording(StartCondition &condition) {
   // Signed, because the time of the measurement is calculated and can be slightly ahead.
   const bool fresh = int32_t(millis() - gps.getCurrentGpsRecord().getCreatedAtMillisTicks()) < 3000;
   return condition.update(gps.hasFix(), fresh ? gps.getSpeed() : -1,
-                          accessoryManager && accessoryManager->isAnyReady(), millis());
+                          accessoryManager && accessoryManager->isReady(), millis());
 }
 
 /** Waits for a GPS fix, and for a wireless button if there is no wired one. */
@@ -547,7 +547,7 @@ void setup() {
   SPIFFS.end();
   WiFiGenericClass::mode(WIFI_OFF);
 
-  // Early, so that wireless buttons are connected when waiting for GPS begins.
+  // Early, so that a wireless button is connected when waiting for GPS begins.
   const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
   setupBluetooth(cfg, trackUniqueIdentifier);
 
@@ -750,7 +750,7 @@ static void handleWirelessPress(DataSet &currentSet) {
     // It was meant to skip waiting for GPS or to open the configuration mode.
     handleStartupPress(press);
   } else if (remote::actionOf(press.type, false) == remote::Result::PassConfirmed) {
-    log_i("Wireless button %u pressed", press.accessory);
+    log_i("Wireless button pressed");
     accessoryManager->passConfirmed(&press, confirmPass(currentSet));
   } else {
     accessoryManager->answer(press, remote::Result::NoFunction);

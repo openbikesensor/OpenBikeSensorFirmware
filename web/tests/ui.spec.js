@@ -1312,18 +1312,17 @@ test("expanded device data loads once and stays outside the support report", asy
   expect(reads).toBe(1);
   expect(await page.locator("textarea").inputValue()).not.toMatch(/Workshop|A1B2C3D4E5F6|config.json|0123456789abcdef/);
 });
-test("wireless buttons can be paired and removed", async ({ page }) => {
+test("a wireless button can be paired and removed", async ({ page }) => {
   const settings = {
     bluetooth: false,
-    accessories: [],
-    accessoryLimit: 2,
+    wirelessButton: null,
     pairing: "notFound",
   };
   const posts = [];
   await page.route("**/api/v1/settings", (r) => r.fulfill({ json: settings }));
-  await page.route("**/api/v1/accessories/*", (r) => {
-    posts.push(r.request().url().split("/").pop() + "?" + r.request().postData());
-    if (r.request().url().endsWith("remove")) settings.accessories.pop();
+  await page.route("**/api/v1/button/*", (r) => {
+    posts.push(r.request().url().split("/").pop() + "?" + (r.request().postData() ?? ""));
+    if (r.request().url().endsWith("remove")) settings.wirelessButton = null;
     return r.fulfill({ status: 202, json: { ok: true } });
   });
   page.on("dialog", (d) => d.accept());
@@ -1334,30 +1333,27 @@ test("wireless buttons can be paired and removed", async ({ page }) => {
   await expect(page.locator("#view")).toHaveText(/reconnect to Wi-Fi/);
 
   settings.pairing = "paired";
-  settings.accessories = [
-    { id: "c0ffee000001", name: "<b>Shutter</b>", kind: "shutter" },
-    { id: "c0ffee000002", name: "", kind: "remote" },
-  ];
+  settings.wirelessButton = { name: "<b>Shutter</b>", kind: "shutter" };
   await page.reload();
   await expect(page.locator("#view")).toContainText("<b>Shutter</b> · Camera shutter button");
-  await expect(page.locator("#view")).toContainText("c0ffee000002 · OBS Remote");
   await expect(page.getByRole("button", { name: "Pair button" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Remove" }).last().click();
-  await expect(page.locator("#view")).not.toContainText("c0ffee000002");
+  settings.wirelessButton = { name: "", kind: "remote" }; // the name is optional
+  await page.reload();
+  await expect(page.getByText("OBS Remote", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("button", { name: "Pair button" })).toBeVisible();
-  expect(posts).toEqual(["pair?kind=remote", "remove?id=c0ffee000002"]);
+  expect(posts).toEqual(["pair?kind=remote", "remove?"]);
 });
-test("asks for the wired button after the first pairing", async ({ page }) => {
+test("asks for the wired button after pairing", async ({ page }) => {
   const settings = {
     bluetooth: false,
-    accessories: [],
-    accessoryLimit: 2,
+    wirelessButton: null,
     wiredButton: null,
     pairing: "",
   };
   const posts = [];
   await page.route("**/api/v1/settings", (r) => r.fulfill({ json: settings }));
-  await page.route("**/api/v1/accessories/wired", (r) => {
+  await page.route("**/api/v1/button/wired", (r) => {
     posts.push(r.request().postData());
     settings.wiredButton = r.request().postData() === "connected=yes";
     return r.fulfill({ json: { ok: true } });
@@ -1367,7 +1363,7 @@ test("asks for the wired button after the first pairing", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Pair button" })).toBeVisible();
   await expect(question).toHaveCount(0); // without a paired button there is no choice
 
-  settings.accessories = [{ id: "c0ffee000001", name: "OBS Remote A1B2", kind: "remote" }];
+  settings.wirelessButton = { name: "OBS Remote A1B2", kind: "remote" };
   await page.reload();
   await expect(question).toBeVisible();
   await page.getByRole("button", { name: "No, wireless only" }).click();

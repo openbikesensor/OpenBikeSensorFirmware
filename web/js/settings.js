@@ -136,7 +136,7 @@ function bikeSettings(s, signal) {
 }
 function wiredButtonSetting(s) {
   const save = async (connected) => {
-    await api("accessories/wired", { connected: connected ? "yes" : "no" });
+    await api("button/wired", { connected: connected ? "yes" : "no" });
     await navigate(true);
     notice(t("saved"));
   };
@@ -156,43 +156,42 @@ function wiredButtonSetting(s) {
     row(button(s.wiredButton ? "wiredButtonNo" : "wiredButtonYes", () => save(!s.wiredButton))),
   ];
 }
-function accessorySettings(s) {
-  const box = card(title("accessories"), hint("accessoriesHint"));
+function wirelessButtonSettings(s) {
+  const box = card(title("wirelessButton"), hint("wirelessButtonHint"));
   if (s.pairing) box.append(el("p", { role: "status" }, t("pairing_" + s.pairing)));
-  for (const { id, name, kind } of s.accessories) {
+  if (s.wirelessButton) {
+    const { name, kind } = s.wirelessButton;
     box.append(
       row(
-        el("span", {}, (name || id) + " · " + t("accessory_" + kind)),
+        el("span", {}, (name ? name + " · " : "") + t("wirelessButton_" + kind)),
         button(
           "remove",
           async () => {
             if (!confirm(t("remove") + "?")) return;
-            await api("accessories/remove", { id });
+            await api("button/remove", {});
             await navigate(true);
           },
           "danger",
         ),
       ),
+      ...wiredButtonSetting(s),
+      hint("wirelessButtonLimit"),
     );
-  }
-  if (s.accessories.length) box.append(...wiredButtonSetting(s));
-  if (s.accessories.length >= s.accessoryLimit) {
-    box.append(hint("accessoryLimit"));
     return box;
   }
-  const kinds = el("select", { ariaLabel: t("accessoryKind") });
+  const kinds = el("select", { ariaLabel: t("wirelessButtonKind") });
   for (const kind of ["shutter", "remote"])
-    kinds.append(new Option(t("accessory_" + kind), kind));
+    kinds.append(new Option(t("wirelessButton_" + kind), kind));
   box.append(
     row(
       kinds,
-      button("pairAccessory", async () => {
+      button("pairButton", async () => {
         if (dirty) return notice(t("saveFirst"), true);
-        if (!confirm(t("pairAccessoryConfirm"))) return;
-        await api("accessories/pair", { kind: kinds.value });
+        if (!confirm(t("pairButtonConfirm"))) return;
+        await api("button/pair", { kind: kinds.value });
         current.abort();
         view.replaceChildren(
-          el("p", {}, t("pairAccessoryProgress")),
+          el("p", {}, t("pairButtonProgress")),
           button("refresh", () => location.reload()),
         );
         notice();
@@ -808,7 +807,7 @@ async function settings(section, signal) {
     case "bluetooth":
       view.append(
         settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")),
-        accessorySettings(s),
+        wirelessButtonSettings(s),
         card(title("bleServices"), t("bleObs"), t("bleStandard"), t("bleHeart")),
       );
       break;

@@ -360,14 +360,11 @@ void settings(Request *, Response *res) {
   d["display"] = c.getProperty<uint>(C::PROPERTY_DISPLAY_CONFIG);
   d["privacy"] = c.getProperty<uint>(C::PROPERTY_PRIVACY_CONFIG);
   d["bluetooth"] = c.getProperty<bool>(C::PROPERTY_BLUETOOTH);
-  auto accessories = d["accessories"].to<JsonArray>();
-  for (const auto &accessory : AccessoryStore::load()) {
-    auto entry = accessories.add<JsonObject>();
-    entry["id"] = accessory.id();
-    entry["name"] = String(accessory.name);
-    entry["kind"] = AccessoryKind(accessory.kind) == AccessoryKind::Remote ? "remote" : "shutter";
-  }
-  d["accessoryLimit"] = AccessoryStore::MAX_ACCESSORIES;
+  if (const auto accessory = AccessoryStore::load()) {
+    auto entry = d["wirelessButton"].to<JsonObject>();
+    entry["name"] = String(accessory->name);
+    entry["kind"] = AccessoryKind(accessory->kind) == AccessoryKind::Remote ? "remote" : "shutter";
+  } else d["wirelessButton"] = nullptr;
   const auto wired = AccessoryStore::wiredButton();
   if (wired == AccessoryStore::WiredButton::Unknown) d["wiredButton"] = nullptr; // not answered yet
   else d["wiredButton"] = wired == AccessoryStore::WiredButton::Connected;

@@ -710,23 +710,23 @@ static const Route routes[] = {
     r->setStatusCode(202);
     api::ok(r);
   }, {Body::Form, 32}},
-  {"/api/v1/accessories/pair", HTTP_POST, [](Request *q, Response *r) {
+  {"/api/v1/button/pair", HTTP_POST, [](Request *q, Response *r) {
     const String kind = getParameter(q->fields, "kind");
     if (kind != "shutter" && kind != "remote") return api::fail(r, "invalid");
-    if (AccessoryStore::load().size() >= AccessoryStore::MAX_ACCESSORIES) return api::fail(r, "accessoryLimit", 409);
+    if (AccessoryStore::load()) return api::fail(r, "wirelessButtonLimit", 409);
     pendingPower = kind == "remote" ? PowerAction::PairRemote : PowerAction::PairShutter;
     nativeHttpsReady = false;
     r->setStatusCode(202);
     api::ok(r);
   }, {Body::Form, 32}},
-  {"/api/v1/accessories/remove", HTTP_POST, [](Request *q, Response *r) {
-    if (AccessoryStore::remove(getParameter(q->fields, "id"))) api::ok(r); else api::fail(r, "invalid");
-  }, {Body::Form, 32}},
-  {"/api/v1/accessories/wired", HTTP_POST, [](Request *q, Response *r) {
+  {"/api/v1/button/remove", HTTP_POST, [](Request *, Response *r) {
+    if (AccessoryStore::clear()) api::ok(r); else api::fail(r, "memory", 503);
+  }},
+  {"/api/v1/button/wired", HTTP_POST, [](Request *q, Response *r) {
     const String connected = getParameter(q->fields, "connected");
     if (connected != "yes" && connected != "no") return api::fail(r, "invalid");
-    // Without any paired button, the wired one is the only input.
-    if (AccessoryStore::load().empty()) return api::fail(r, "invalid", 409);
+    // Without a paired button, the wired one is the only input.
+    if (!AccessoryStore::load()) return api::fail(r, "invalid", 409);
     if (AccessoryStore::setWiredButton(connected == "yes")) api::ok(r); else api::fail(r, "memory", 503);
   }, {Body::Form, 32}},
   {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
@@ -3070,7 +3070,7 @@ template<bool jsonReply> static void handleDeleteAction(Request *req, Response *
   auto selected = [&](const char *key) { return getParameter(req->fields, key) == "on"; };
   JsonDocument result;
   if ((selected("flash") || selected("flashConfig")) && !AccessoryStore::clear())
-    log_e("Accessories could not be removed");
+    log_e("Accessory could not be removed");
   if (selected("flash")) {
     pendingAction = CertificateAction::Format;
     result["flash"] = "queued";

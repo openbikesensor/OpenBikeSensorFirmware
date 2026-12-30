@@ -34,7 +34,7 @@ home = dict(lat=48.76298, lon=9.17140)
 fingerprint = "0123456789abcdef" * 4
 settings = dict(name="OBS Stuttgart", url="https://example.org", tokenSet=scenario != "fresh", left=32, right=30,
                 seconds=5, display=15, privacy=1, bluetooth=True, wifi=[dict(ssid="Demo", trusted=False)],
-                accessories=[], accessoryLimit=2, wiredButton=None, pairing="",
+                wirelessButton=None, wiredButton=None, pairing="",
                 ssid="Demo", rssi=-46, zones=[dict(**home, radius=500)], presets="[]")
 versions = dict(failed=False, firmware="v0.24.100", flash="" if scenario == "no-flash" else "v0.3.111", result="")
 
@@ -99,33 +99,28 @@ class Handler(BaseHTTPRequestHandler):
             if data not in ({"mode": "server"}, {"mode": "road"}):
                 return self.send({"error": "invalid"}, 400)
             return self.send(dict(ok=True), 202)
-        if key == "accessories/pair":
+        if key == "button/pair":
             if self.command != "POST":
                 return self.send({"error": "method"}, 405)
             if data.get("kind") not in ("shutter", "remote"):
                 return self.send({"error": "invalid"}, 400)
-            items = settings["accessories"]
-            if len(items) >= settings["accessoryLimit"]:
-                return self.send({"error": "accessoryLimit"}, 409)
+            if settings["wirelessButton"]:
+                return self.send({"error": "wirelessButtonLimit"}, 409)
             # The device restarts to pair. The fixture has the result right away.
             name = "OBS Remote A1B2" if data["kind"] == "remote" else "AB Shutter3"
-            items.append(dict(id="c0ffee00000%d" % len(items), name=name, kind=data["kind"]))
+            settings["wirelessButton"] = dict(name=name, kind=data["kind"])
             settings["pairing"] = "paired"
             return self.send(dict(ok=True), 202)
-        if key == "accessories/remove":
-            items = [a for a in settings["accessories"] if a["id"] != data.get("id")]
-            if len(items) == len(settings["accessories"]):
-                return self.send({"error": "invalid"}, 400)
-            settings["accessories"] = items
-            if not items:
-                settings["wiredButton"] = None
+        if key == "button/remove":
+            settings["wirelessButton"] = None
+            settings["wiredButton"] = None
             return self.send(dict(ok=True))
-        if key == "accessories/wired":
+        if key == "button/wired":
             if self.command != "POST":
                 return self.send({"error": "method"}, 405)
             if data.get("connected") not in ("yes", "no"):
                 return self.send({"error": "invalid"}, 400)
-            if not settings["accessories"]:
+            if not settings["wirelessButton"]:
                 return self.send({"error": "invalid"}, 409)
             settings["wiredButton"] = data["connected"] == "yes"
             return self.send(dict(ok=True))
