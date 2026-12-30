@@ -74,6 +74,7 @@ const uint8_t BatterieVoltage_PIN = 34;
 int confirmedMeasurements = 0;
 int numButtonReleased = 0;
 static PassTracker<DataSet> passTracker;
+static uint32_t recordingStarted = 0;
 
 Button button(PUSHBUTTON_PIN);
 
@@ -83,6 +84,7 @@ DisplayDevice* obsDisplay;
 std::unique_ptr<SensorManager> sensorManager;
 static BluetoothManager* bluetoothManager;
 static bool bluetoothStarted;
+static AccessoryManager* accessoryManager;
 static display::Ride ride;
 
 Gps gps;
@@ -160,6 +162,7 @@ void setupSensors() {
 }
 
 static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdentifier) {
+  const auto accessories = AccessoryStore::load();
   if (cfg.getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH)) {
     bluetoothManager = new BluetoothManager;
     bluetoothStarted = bluetoothManager->init(
@@ -172,8 +175,24 @@ static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdenti
                             bluetoothStarted ? nullptr : "Bluetooth failed");
   } else {
     bluetoothManager = nullptr;
-    ESP_ERROR_CHECK_WITHOUT_ABORT(
-      esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
+    if (accessories.empty()) {
+      ESP_ERROR_CHECK_WITHOUT_ABORT(
+        esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
+    }
+  }
+  // Paired buttons work without the setting, which only allows other devices to connect.
+  if (!accessories.empty()) {
+    accessoryManager = new AccessoryManager;
+    if (!accessoryManager->begin(cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), accessories)) {
+      log_e("Accessories failed to start");
+      obsDisplay->startupIcon(4, ObsIcons::warn, "Button failed");
+    }
+    // Only these can report a press late.
+    if (std::any_of(accessories.begin(), accessories.end(), [](const Accessory &accessory) {
+          return AccessoryKind(accessory.kind) == AccessoryKind::Remote;
+        })) {
+      passTracker.keepHistory(remote::MAX_EVENT_AGE_MS);
+    }
   }
 }
 
@@ -237,6 +256,9 @@ static void powerOffPro21() {
   obsDisplay->showTextOnGrid(0, 4, "Powering off...");
   if (writer) {
     writer->flush();
+  }
+  if (accessoryManager) {
+    accessoryManager->leave();
   }
   if (pro21PowerTimer) {
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_stop(pro21PowerTimer));
@@ -335,6 +357,9 @@ static void waitForGpsFix(bool pro21) {
     gps.handle();
     gps.superviseAcquisition();
     reportBluetooth();
+    if (AccessoryManager::Press press; accessoryManager && accessoryManager->takePress(press)) {
+      accessoryManager->answer(press, remote::Result::NoFunction);
+    }
     if (pro21) {
       button.handle();
       if (showPro21ShutdownProgress()) {
@@ -530,6 +555,8 @@ void setup() {
   gps.handle(1100); // Added for user experience
   gps.pollStatistics();
   obsDisplay->clear();
+  recordingStarted = millis();
+  if (accessoryManager) accessoryManager->recordingStarted();
 }
 
 void serverLoop() {
@@ -654,9 +681,11 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
 /**
  * Confirms the closest pass within the confirmation window, or a pass without
  * a left reading if there is none.
+ * @param pressedAt when the button was pressed, wireless presses can arrive late
+ * @return the confirmed distance in cm, MAX_SENSOR_VALUE for no reading
  */
-static void confirmPass(DataSet &currentSet) {
-  const auto pass = passTracker.confirm(currentTimeMillis);
+static uint16_t confirmPass(DataSet &currentSet, uint32_t pressedAt) {
+  const auto pass = passTracker.confirm(pressedAt, currentTimeMillis);
   ride.confirm(currentTimeMillis, pass.distance);
 
   transmitConfirmedData = true;
@@ -669,6 +698,22 @@ static void confirmPass(DataSet &currentSet) {
     currentSet.confirmedDistances.push_back(MAX_SENSOR_VALUE);
     currentSet.confirmedDistancesIndex.push_back(sensorManager->getCurrentMeasureIndex());
     buttonBluetooth(currentSet, sensorManager->getCurrentMeasureIndex(), true);
+  }
+  return pass.distance;
+}
+
+static void handleWirelessPress(DataSet &currentSet) {
+  AccessoryManager::Press press;
+  if (!accessoryManager || !accessoryManager->takePress(press)) {
+    return;
+  }
+  // A press belongs to the state in which it began.
+  if (!remote::beganBeforeRecording(press.beganAt, recordingStarted)
+      && remote::actionOf(press.type, false) == remote::Result::PassConfirmed) {
+    log_i("Wireless button %u pressed %u ms ago", press.accessory, unsigned(millis() - press.pressedAt));
+    accessoryManager->passConfirmed(&press, confirmPass(currentSet, press.pressedAt));
+  } else {
+    accessoryManager->answer(press, remote::Result::NoFunction);
   }
 }
 
@@ -742,8 +787,10 @@ void loop() {
 
     if (button.gotPressed()) { // after button was released, detect long press here
       log_i("Pass button released");
-      confirmPass(*currentSet);
+      const uint16_t distance = confirmPass(*currentSet, currentTimeMillis);
+      if (accessoryManager) accessoryManager->passConfirmed(nullptr, distance);
     }
+    handleWirelessPress(*currentSet);
 
     // TODO: Add support for temperature reading from PGA460
 #ifdef OBS_BMP280
@@ -808,7 +855,12 @@ void loop() {
     // new value to be confirmed flagged in the current set.
     // In this case the dataset is kept until we know if there are further
     // confirmed values in the set to be written.
-    if (dataBuffer.isEmpty() || dataBuffer.first()->confirmedDistancesIndex.empty()) {
+    // Sets kept for late wireless presses can be in front of it.
+    bool unsaved = false;
+    for (int i = 0; i < int(dataBuffer.size()); ++i) {
+      unsaved = unsaved || !dataBuffer[i]->confirmedDistancesIndex.empty();
+    }
+    if (!unsaved) {
       log_d("Confirmed data flushed to sd.");
       transmitConfirmedData = false;
     }

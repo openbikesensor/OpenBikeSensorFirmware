@@ -60,6 +60,8 @@ Select **Preview stationary display** to see a sample stop without changing the 
 
 Enable **Settings → Bluetooth** and restart in recording mode before looking for the sensor on another device. Bluetooth is off in server mode to free memory. A sports device showing the heart rate service is displaying the minimum left distance in centimetres. See [Bluetooth services](../bluetooth_services.md).
 
+**Settings → Bluetooth** also pairs up to two **wireless buttons** that confirm a pass like the wired button. Choose the type, tap **Pair button**, put the button into pairing mode and hold it close to the OpenBikeSensor. The OpenBikeSensor restarts, and its Wi-Fi is off for up to a minute. Then reconnect and refresh the page to see the result. Supported are camera shutter buttons that use Bluetooth Low Energy, and buttons that implement the [OBS Remote interface](../bluetooth_remote.md). Shutter buttons that only use Bluetooth Classic do not work. Paired buttons connect in recording mode even if the Bluetooth setting is off. Every press confirms a pass, no matter how long it is.
+
 #### Display icons
 
 Open **Settings → Display → Display icons** below the preview. The key works offline. When several icons appear together, read their meanings from left to right.
