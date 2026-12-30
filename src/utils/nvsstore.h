@@ -23,6 +23,11 @@ class NvsStore {
     bool setU32(const char *key, uint32_t value);
     bool setU8(const char *key, uint8_t value);
 
+    /* Returns the size in bytes, 0 if missing or larger than the buffer. */
+    size_t getBlob(const char *key, void *data, size_t capacity) const;
+    /* An empty blob removes the key. */
+    bool setBlob(const char *key, const void *data, size_t size);
+
     bool eraseAll();
     bool commit();
 

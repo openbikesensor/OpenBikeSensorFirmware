@@ -1312,6 +1312,41 @@ test("expanded device data loads once and stays outside the support report", asy
   expect(reads).toBe(1);
   expect(await page.locator("textarea").inputValue()).not.toMatch(/Workshop|A1B2C3D4E5F6|config.json|0123456789abcdef/);
 });
+test("wireless buttons can be paired and removed", async ({ page }) => {
+  const settings = {
+    bluetooth: false,
+    accessories: [],
+    accessoryLimit: 2,
+    pairing: "notFound",
+  };
+  const posts = [];
+  await page.route("**/api/v1/settings", (r) => r.fulfill({ json: settings }));
+  await page.route("**/api/v1/accessories/*", (r) => {
+    posts.push(r.request().url().split("/").pop() + "?" + r.request().postData());
+    if (r.request().url().endsWith("remove")) settings.accessories.pop();
+    return r.fulfill({ status: 202, json: { ok: true } });
+  });
+  page.on("dialog", (d) => d.accept());
+  await page.goto("./#bluetooth/settings");
+  await expect(page.locator("#view [role=status]")).toHaveText(/No button found/);
+  await page.locator("#view select").selectOption("remote");
+  await page.getByRole("button", { name: "Pair button" }).click();
+  await expect(page.locator("#view")).toHaveText(/reconnect to Wi-Fi/);
+
+  settings.pairing = "paired";
+  settings.accessories = [
+    { id: "c0ffee000001", name: "<b>Shutter</b>", kind: "shutter" },
+    { id: "c0ffee000002", name: "", kind: "remote" },
+  ];
+  await page.reload();
+  await expect(page.locator("#view")).toContainText("<b>Shutter</b> · Camera shutter button");
+  await expect(page.locator("#view")).toContainText("c0ffee000002 · OBS Remote");
+  await expect(page.getByRole("button", { name: "Pair button" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove" }).last().click();
+  await expect(page.locator("#view")).not.toContainText("c0ffee000002");
+  await expect(page.getByRole("button", { name: "Pair button" })).toBeVisible();
+  expect(posts).toEqual(["pair?kind=remote", "remove?id=c0ffee000002"]);
+});
 test("Bluetooth has one navigation parent per entry point", async ({ page }) => {
   for (const key of ["settings", "more"]) {
     await page.goto("./#" + key);

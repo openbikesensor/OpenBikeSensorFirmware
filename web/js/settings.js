@@ -134,6 +134,50 @@ function bikeSettings(s, signal) {
   };
   return f;
 }
+function accessorySettings(s) {
+  const box = card(title("accessories"), hint("accessoriesHint"));
+  if (s.pairing) box.append(el("p", { role: "status" }, t("pairing_" + s.pairing)));
+  for (const { id, name, kind } of s.accessories) {
+    box.append(
+      row(
+        el("span", {}, (name || id) + " · " + t("accessory_" + kind)),
+        button(
+          "remove",
+          async () => {
+            if (!confirm(t("remove") + "?")) return;
+            await api("accessories/remove", { id });
+            await navigate(true);
+          },
+          "danger",
+        ),
+      ),
+    );
+  }
+  if (s.accessories.length >= s.accessoryLimit) {
+    box.append(hint("accessoryLimit"));
+    return box;
+  }
+  const kinds = el("select", { ariaLabel: t("accessoryKind") });
+  for (const kind of ["shutter", "remote"])
+    kinds.append(new Option(t("accessory_" + kind), kind));
+  box.append(
+    row(
+      kinds,
+      button("pairAccessory", async () => {
+        if (dirty) return notice(t("saveFirst"), true);
+        if (!confirm(t("pairAccessoryConfirm"))) return;
+        await api("accessories/pair", { kind: kinds.value });
+        current.abort();
+        view.replaceChildren(
+          el("p", {}, t("pairAccessoryProgress")),
+          button("refresh", () => location.reload()),
+        );
+        notice();
+      }),
+    ),
+  );
+  return box;
+}
 function displayLegend() {
   const key = details("displayIcons");
   key.className = "display-legend";
@@ -741,6 +785,7 @@ async function settings(section, signal) {
     case "bluetooth":
       view.append(
         settingsForm(section, check("bluetooth", s.bluetooth), hint("bleMode")),
+        accessorySettings(s),
         card(title("bleServices"), t("bleObs"), t("bleStandard"), t("bleHeart")),
       );
       break;

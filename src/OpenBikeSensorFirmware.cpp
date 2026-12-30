@@ -31,6 +31,7 @@
 #include "displayNight.h"
 #include "passTracker.h"
 #include "fonts/OBS-Icons.h"
+#include "bluetooth/AccessoryManager.h"
 #include "bluetooth/PassMeasurement.h"
 
 #include "SPIFFS.h"
@@ -359,11 +360,40 @@ static void waitForGpsFix(bool pro21) {
 
 // Retain the request for one software restart only, without writing flash.
 static constexpr uint32_t SERVER_BOOT = 0x4f425357;
+static constexpr uint32_t PAIR_SHUTTER_BOOT = 0x4f425048;
+static constexpr uint32_t PAIR_REMOTE_BOOT = 0x4f425052;
 RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
+RTC_NOINIT_ATTR static volatile uint32_t pairingResult;
+
+// Server mode leaves too little memory for BLE, so pairing gets a boot of its own.
+[[noreturn]] static void pairAccessory(AccessoryKind kind, const ObsConfig &cfg) {
+  obsDisplay->clear();
+  obsDisplay->showTextOnGrid(0, 0, "Pairing button");
+  obsDisplay->showTextOnGrid(0, 2, "Hold it close");
+  obsDisplay->showTextOnGrid(0, 5, "Press to cancel");
+  const auto result = AccessoryManager::pair(
+    kind, cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), [] {
+      obsDisplay->service();
+      return button.read() == HIGH;
+    });
+  log_i("Pairing result %u", unsigned(result));
+  obsDisplay->clear();
+  obsDisplay->showTextOnGrid(0, 0, result == PairingResult::Paired ? "Button paired" : "Pairing failed");
+  while (button.read() == HIGH) {
+    delay(20); // Holding it during startup has a meaning of its own.
+  }
+  delay(1500);
+  pairingResult = uint32_t(result);
+  nextBoot = SERVER_BOOT;
+  esp_restart();
+}
 
 void setup() {
-  const bool restartInServer = esp_reset_reason() == ESP_RST_SW && nextBoot == SERVER_BOOT;
+  const uint32_t requestedBoot = esp_reset_reason() == ESP_RST_SW ? nextBoot : 0;
+  const bool restartInServer = requestedBoot == SERVER_BOOT;
+  if (restartInServer) setPairingResult(PairingResult(pairingResult));
   nextBoot = 0;
+  pairingResult = 0;
   Serial.begin(115200);
   log_i("openbikesensor.org - OBS/%s", OBSVersion);
 
@@ -413,6 +443,10 @@ void setup() {
     obsDisplay->startupIcon(1, ObsIcons::sd, sdCount ? OBSVersion : nullptr);
   }
   delay(333); // Added for user experience
+
+  if (requestedBoot == PAIR_SHUTTER_BOOT || requestedBoot == PAIR_REMOTE_BOOT) {
+    pairAccessory(requestedBoot == PAIR_REMOTE_BOOT ? AccessoryKind::Remote : AccessoryKind::Shutter, cfg);
+  }
 
   //##############################################################
   // Initialize distance sensors
@@ -508,7 +542,9 @@ void serverLoop() {
   if (power != PowerAction::None) {
     delay(350); // Allow the HTTP acknowledgement to reach the client.
     if (power == PowerAction::Off) powerOffPro21();
-    nextBoot = power == PowerAction::Server ? SERVER_BOOT : 0;
+    nextBoot = power == PowerAction::Server ? SERVER_BOOT
+             : power == PowerAction::PairShutter ? PAIR_SHUTTER_BOOT
+             : power == PowerAction::PairRemote ? PAIR_REMOTE_BOOT : 0;
     esp_restart();
   }
   sensorManager->pollDistancesAlternating();

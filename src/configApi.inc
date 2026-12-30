@@ -360,6 +360,16 @@ void settings(Request *, Response *res) {
   d["display"] = c.getProperty<uint>(C::PROPERTY_DISPLAY_CONFIG);
   d["privacy"] = c.getProperty<uint>(C::PROPERTY_PRIVACY_CONFIG);
   d["bluetooth"] = c.getProperty<bool>(C::PROPERTY_BLUETOOTH);
+  auto accessories = d["accessories"].to<JsonArray>();
+  for (const auto &accessory : AccessoryStore::load()) {
+    auto entry = accessories.add<JsonObject>();
+    entry["id"] = accessory.id();
+    entry["name"] = String(accessory.name);
+    entry["kind"] = AccessoryKind(accessory.kind) == AccessoryKind::Remote ? "remote" : "shutter";
+  }
+  d["accessoryLimit"] = AccessoryStore::MAX_ACCESSORIES;
+  static const char *const pairing[] = {"", "paired", "notFound", "failed", "cancelled"};
+  d["pairing"] = pairing[std::min<size_t>(size_t(lastPairing), 4)];
   d["ssid"] = WiFi.SSID();
   d["rssi"] = WiFi.RSSI();
   auto networks = d["wifi"].to<JsonArray>();

@@ -85,6 +85,11 @@ static const IPAddress obsApAddress(172, 20, 0, 1);
 enum class CertificateAction { None, Renew, Replace, Format };
 static CertificateAction pendingAction;
 static PowerAction pendingPower;
+static PairingResult lastPairing;
+
+void setPairingResult(PairingResult result) {
+  lastPairing = result;
+}
 static bool recoveryOffered;
 static bool recoveryArmed;
 static httpd_handle_t secureServer, plainServer;
@@ -704,6 +709,18 @@ static const Route routes[] = {
     nativeHttpsReady = false;
     r->setStatusCode(202);
     api::ok(r);
+  }, {Body::Form, 32}},
+  {"/api/v1/accessories/pair", HTTP_POST, [](Request *q, Response *r) {
+    const String kind = getParameter(q->fields, "kind");
+    if (kind != "shutter" && kind != "remote") return api::fail(r, "invalid");
+    if (AccessoryStore::load().size() >= AccessoryStore::MAX_ACCESSORIES) return api::fail(r, "accessoryLimit", 409);
+    pendingPower = kind == "remote" ? PowerAction::PairRemote : PowerAction::PairShutter;
+    nativeHttpsReady = false;
+    r->setStatusCode(202);
+    api::ok(r);
+  }, {Body::Form, 32}},
+  {"/api/v1/accessories/remove", HTTP_POST, [](Request *q, Response *r) {
+    if (AccessoryStore::remove(getParameter(q->fields, "id"))) api::ok(r); else api::fail(r, "invalid");
   }, {Body::Form, 32}},
   {"/api/v1/reboot", HTTP_POST, [](Request *, Response *r) {
     r->setStatusCode(202);
@@ -3045,6 +3062,8 @@ static bool deleteAllFromSd() {
 template<bool jsonReply> static void handleDeleteAction(Request *req, Response *res) {
   auto selected = [&](const char *key) { return getParameter(req->fields, key) == "on"; };
   JsonDocument result;
+  if ((selected("flash") || selected("flashConfig")) && !AccessoryStore::clear())
+    log_e("Accessories could not be removed");
   if (selected("flash")) {
     pendingAction = CertificateAction::Format;
     result["flash"] = "queued";
