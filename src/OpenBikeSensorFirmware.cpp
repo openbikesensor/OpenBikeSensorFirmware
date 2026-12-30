@@ -29,6 +29,7 @@
 #include "variant.h"
 #include "displayRide.h"
 #include "displayNight.h"
+#include "passTracker.h"
 #include "fonts/OBS-Icons.h"
 #include "bluetooth/PassMeasurement.h"
 
@@ -71,7 +72,7 @@ const uint8_t BatterieVoltage_PIN = 34;
 
 int confirmedMeasurements = 0;
 int numButtonReleased = 0;
-DataSet *datasetToConfirm = nullptr;
+static PassTracker<DataSet> passTracker;
 
 Button button(PUSHBUTTON_PIN);
 
@@ -104,12 +105,9 @@ VoltageMeter* voltageMeter;
 
 // --- Local variables ---
 unsigned long measureInterval = 1000;
-unsigned long timeOfMinimum = millis();
 unsigned long startTimeMillis = 0;
 unsigned long currentTimeMillis = millis();
 
-uint16_t minDistanceToConfirm = MAX_SENSOR_VALUE;
-uint16_t minDistanceToConfirmIndex = 0;
 bool transmitConfirmedData = false;
 
 CircularBuffer<DataSet*, 10> dataBuffer;
@@ -397,6 +395,7 @@ void setup() {
   //##############################################################
   ObsConfig cfg; // this one is valid in setup!
   bool configIsNew = loadConfig(cfg);
+  passTracker.setWindow(std::max(config.confirmationTimeWindow, 0) * 1000);
 
   //##############################################################
   // Handle SD
@@ -611,9 +610,30 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
                    !(insidePrivacyArea && (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy)));
   data.warning = data.sd != Storage::Ready || (data.battery >= 0 && data.battery <= 5) ||
                  (bluetoothManager && !bluetoothStarted) || data.gps == Reception::Missing;
-  ride.update(data, currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
+  ride.update(data, currentTimeMillis, passTracker.current().distance);
   if (obsVariant() == ObsVariant::Pro21) data.shift = false;
   return data;
+}
+
+/**
+ * Confirms the closest pass within the confirmation window, or a pass without
+ * a left reading if there is none.
+ */
+static void confirmPass(DataSet &currentSet) {
+  const auto pass = passTracker.confirm(currentTimeMillis);
+  ride.confirm(currentTimeMillis, pass.distance);
+
+  transmitConfirmedData = true;
+  numButtonReleased++;
+  if (pass.set) {
+    pass.set->confirmedDistances.push_back(pass.distance);
+    pass.set->confirmedDistancesIndex.push_back(pass.index);
+    buttonBluetooth(*pass.set, pass.index, pass.set == &currentSet);
+  } else { // confirming an overtake without left measure
+    currentSet.confirmedDistances.push_back(MAX_SENSOR_VALUE);
+    currentSet.confirmedDistancesIndex.push_back(sensorManager->getCurrentMeasureIndex());
+    buttonBluetooth(currentSet, sensorManager->getCurrentMeasureIndex(), true);
+  }
 }
 
 void loop() {
@@ -644,13 +664,7 @@ void loop() {
   sensorManager->reset(startTimeMillis);
 
   // if the detected minimum was measured more than 5s ago, it is discarded and cannot be confirmed
-  int timeDelta = (int) (currentTimeMillis - timeOfMinimum);
-  if (datasetToConfirm != nullptr &&
-      timeDelta > (config.confirmationTimeWindow * 1000)) {
-    log_d("minimum %dcm unconfirmed - resetting", minDistanceToConfirm);
-    minDistanceToConfirm = MAX_SENSOR_VALUE;
-    datasetToConfirm = nullptr;
-  }
+  passTracker.expire(currentTimeMillis);
 
   int loops = 0;
   // do loop until gps clock ticks
@@ -668,17 +682,15 @@ void loop() {
     if (sensorManager->pollDistancesAlternating()) {
       // if a new minimum on the selected sensor is detected, the value and the time of detection will be stored
       const uint16_t reading = sensorManager->sensorValues[confirmationSensorID];
-      if (reading > 0 && reading < minDistanceToConfirm) {
-        minDistanceToConfirm = reading;
-        minDistanceToConfirmIndex = sensorManager->getCurrentMeasureIndex();
+      if (passTracker.needs(reading)) {
+        uint16_t index = sensorManager->getCurrentMeasureIndex();
         // if there was no measurement of this sensor for this index, it is the
         // one before. This happens with fast confirmations.
-        while (minDistanceToConfirmIndex > 0
-               && sensorManager->reading(confirmationSensorID).echoDurationMicroseconds[minDistanceToConfirmIndex] <= 0) {
-            minDistanceToConfirmIndex--;
+        while (index > 0
+               && sensorManager->reading(confirmationSensorID).echoDurationMicroseconds[index] <= 0) {
+            index--;
         }
-        datasetToConfirm = currentSet.get();
-        timeOfMinimum = currentTimeMillis;
+        passTracker.add({currentSet.get(), uint32_t(currentTimeMillis), reading, index});
       }
     }
     gps.handle();
@@ -693,23 +705,8 @@ void loop() {
     reportBluetooth();
 
     if (button.gotPressed()) { // after button was released, detect long press here
-      ride.confirm(currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
-
-      transmitConfirmedData = true;
-      numButtonReleased++;
       log_i("Pass button released");
-      if (datasetToConfirm != nullptr) {
-        datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
-        datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
-        buttonBluetooth(*datasetToConfirm, minDistanceToConfirmIndex, datasetToConfirm == currentSet.get());
-        datasetToConfirm = nullptr;
-      } else { // confirming an overtake without left measure
-        currentSet->confirmedDistances.push_back(MAX_SENSOR_VALUE);
-        currentSet->confirmedDistancesIndex.push_back(
-          sensorManager->getCurrentMeasureIndex());
-        buttonBluetooth(*currentSet, sensorManager->getCurrentMeasureIndex(), true);
-      }
-      minDistanceToConfirm = MAX_SENSOR_VALUE; // ready for next confirmation
+      confirmPass(*currentSet);
     }
 
     // TODO: Add support for temperature reading from PGA460
@@ -737,10 +734,7 @@ void loop() {
     // If we lost time somewhere so GPS data is wrong!
     log_e("There is something wrong expected TOW: %d != gps tow: %d",
           thisLoopTow, currentSet->gpsRecord.getTow());
-    if (datasetToConfirm == currentSet.get()) {
-      datasetToConfirm = nullptr;
-      minDistanceToConfirm = MAX_SENSOR_VALUE;
-    }
+    passTracker.forget(currentSet.get());
   }
 
   // A privacy zone often ends a ride and power may be cut shortly afterwards.
@@ -751,17 +745,14 @@ void loop() {
       (config.privacyConfig & (AbsolutePrivacy | OverridePrivacy));
 
   // convert all data that does not wait for confirmation.
-  while ((!dataBuffer.isEmpty() && dataBuffer.first() != datasetToConfirm) || dataBuffer.isFull()) {
+  while ((!dataBuffer.isEmpty() && !passTracker.holds(dataBuffer.first())) || dataBuffer.isFull()) {
     DataSet* dataset = dataBuffer.shift();
     writeDataset(confirmationSensorID, dataset);
     if (suppressingRows && !dataset->isInsidePrivacyArea) {
       privacyFlushPending = true;
     }
     // if we are about to delete the to be confirmed dataset, take care for this.
-    if (datasetToConfirm == dataset) {
-      datasetToConfirm = nullptr;
-      minDistanceToConfirm = MAX_SENSOR_VALUE;
-    }
+    passTracker.forget(dataset);
     delete dataset;
   }
 

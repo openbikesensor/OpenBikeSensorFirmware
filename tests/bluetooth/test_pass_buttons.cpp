@@ -1,6 +1,9 @@
 // g++ -std=c++17 -Isrc tests/bluetooth/test_pass_buttons.cpp -o /tmp/test_buttons && /tmp/test_buttons
 #include "bluetooth/PassButtonProtocol.h"
+#include "passTracker.h"
 #include <cassert>
+#include <random>
+#include <vector>
 
 static void testShutter() {
   const uint8_t up[] = {0, 0};
@@ -128,9 +131,129 @@ static void testStateChange() {
   assert(encodeState(STATE_RECORDING | STATE_SWITCHING_OFF, 300) == off);
 }
 
+struct Set {};
+using Tracker = PassTracker<Set>;
+
+static void testLatePress() {
+  Set a, b, c;
+  Tracker tracker;
+  tracker.keepHistory(remote::MAX_EVENT_AGE_MS);
+  tracker.add({&a, 1000, 120, 3});
+  tracker.add({&b, 3000, 90, 7}); // another, closer vehicle
+
+  // Pressed for the first vehicle, received after the second one
+  auto pass = tracker.confirm(2000, 4000);
+  assert(pass.set == &a && pass.distance == 120 && pass.index == 3);
+  assert(!tracker.holds(&a) && tracker.holds(&b));
+  // The second one is still available.
+  assert(tracker.current().set == &b);
+  pass = tracker.confirm(4500);
+  assert(pass.set == &b && pass.distance == 90 && pass.index == 7);
+  assert(!tracker.holds(&b));
+  assert(!tracker.confirm(4600).set);
+
+  // A second vehicle that was farther away must not get lost either.
+  tracker.add({&a, 11000, 100, 0});
+  tracker.add({&b, 13000, 150, 0});
+  assert(tracker.current().distance == 100);
+  assert(tracker.confirm(12000, 14000).distance == 100);
+  assert(tracker.current().set == &b && tracker.confirm(14500).distance == 150);
+
+  // Pressed before the vehicle was measured: no reading, and it stays available.
+  tracker.add({&c, 21000, 80, 0});
+  pass = tracker.confirm(20500, 21500);
+  assert(!pass.set && pass.distance == MAX_SENSOR_VALUE);
+  assert(tracker.current().set == &c);
+
+  // A pass already confirmed with the wired button is not confirmed twice.
+  assert(tracker.confirm(22000).set == &c);
+  assert(!tracker.confirm(21800, 23000).set);
+}
+
+static void testLatePressAfterExpiry() {
+  Set a, b;
+  Tracker tracker;
+  tracker.keepHistory(remote::MAX_EVENT_AGE_MS);
+  // The longest supported delay: 5 s until the press and 5 s until it arrives
+  tracker.add({&a, 1000, 120, 0});
+  tracker.expire(6500);
+  assert(!tracker.current().set && tracker.holds(&a));
+  assert(tracker.confirm(6000, 11000).set == &a);
+
+  // The reading was too old already when the button was pressed.
+  tracker.add({&a, 21000, 120, 0});
+  tracker.expire(26500);
+  assert(!tracker.confirm(26600, 27000).set);
+
+  // Sets are released once no press can refer to them.
+  tracker.add({&a, 41000, 120, 0});
+  tracker.expire(51000);
+  assert(tracker.holds(&a));
+  tracker.expire(51001);
+  assert(!tracker.holds(&a));
+
+  // A set that has to be written early is gone, the others are not.
+  tracker.add({&a, 61000, 90, 0});
+  tracker.add({&b, 62000, 130, 0});
+  tracker.forget(&a);
+  assert(!tracker.holds(&a) && tracker.holds(&b));
+  assert(tracker.confirm(62500, 63000).set != &a);
+
+  // The millisecond counter wraps after 49 days.
+  Tracker wrapping;
+  wrapping.keepHistory(remote::MAX_EVENT_AGE_MS);
+  wrapping.add({&a, UINT32_MAX - 1000, 120, 0});
+  wrapping.add({&b, 1000, 90, 0});
+  assert(wrapping.confirm(UINT32_MAX - 100, 2000).set == &a);
+  assert(wrapping.confirm(2500).set == &b);
+}
+
+/** The wired button must confirm what it did before the tracker existed. */
+static void testWiredUnchanged(bool history) {
+  std::mt19937 random(42);
+  std::vector<Set> sets(10000);
+  Tracker tracker;
+  if (history) {
+    tracker.keepHistory(remote::MAX_EVENT_AGE_MS);
+  }
+  Set *set = nullptr;
+  uint16_t minimum = MAX_SENSOR_VALUE;
+  uint32_t timeOfMinimum = 0;
+  uint32_t confirmed = 0;
+  for (uint32_t now = 1000; now < 9000000; now += 50) {
+    if (now % 1000 == 0) {
+      if (set && now - timeOfMinimum > 5000) {
+        set = nullptr;
+        minimum = MAX_SENSOR_VALUE;
+      }
+      tracker.expire(now);
+    }
+    const auto reading = static_cast<uint16_t>(random() % 4 ? MAX_SENSOR_VALUE : random() % 400);
+    if (reading > 0 && reading < minimum) {
+      minimum = reading;
+      set = &sets[now / 1000];
+      timeOfMinimum = now;
+    }
+    tracker.add({&sets[now / 1000], now, reading, 0});
+    assert(tracker.current().set == set && tracker.current().distance == minimum);
+    if (random() % 100 == 0) {
+      const auto pass = tracker.confirm(now);
+      assert(pass.set == set && pass.distance == minimum);
+      confirmed += pass.set != nullptr;
+      set = nullptr;
+      minimum = MAX_SENSOR_VALUE;
+    }
+  }
+  assert(confirmed > 100);
+}
+
 int main() {
   testShutter();
   testRemote();
   testActions();
   testStateChange();
+  testLatePress();
+  testLatePressAfterExpiry();
+  testWiredUnchanged(false);
+  testWiredUnchanged(true);
 }
