@@ -1,0 +1,34 @@
+#ifndef OBS_BLUETOOTH_ACCESSORYSTORE_H
+#define OBS_BLUETOOTH_ACCESSORYSTORE_H
+
+#include <Arduino.h>
+#include <optional>
+
+enum class AccessoryKind : uint8_t {
+  Shutter = 1, // generic BLE camera shutter button (HID)
+  Remote = 2,  // OBS Remote, see docs/software/firmware/bluetooth_services.md
+};
+
+enum class PairingResult : uint8_t { None, Paired, NotFound, Failed, Cancelled };
+
+/** A paired device that the OBS connects to. Stored as is in NVS. */
+struct Accessory {
+  uint8_t kind;
+  uint8_t addressType;
+  uint8_t address[6]; // least significant byte first
+  char name[32];
+};
+
+/**
+ * The paired accessory. It is stored in NVS next to the BLE keys and not in the
+ * configuration file, because a backup would not contain the keys.
+ * Usable without a running BLE stack.
+ */
+class AccessoryStore {
+  public:
+    static std::optional<Accessory> load();
+    static bool save(const Accessory &accessory);
+    static bool clear();
+};
+
+#endif

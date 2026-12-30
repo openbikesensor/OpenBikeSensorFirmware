@@ -103,6 +103,10 @@ jobs:
           -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc \
           tests/bluetooth/test_bluetooth.cpp -o "$RUNNER_TEMP/bluetooth"
         "$RUNNER_TEMP/bluetooth"
+        c++ -std=c++17 -O2 -Wall -Wextra -Wconversion -Werror -pedantic \
+          -fsanitize=undefined -fno-sanitize-recover=undefined -Isrc \
+          tests/bluetooth/test_pass_buttons.cpp -o "$RUNNER_TEMP/pass-buttons"
+        "$RUNNER_TEMP/pass-buttons"
 
     - name: Test OBS smoke tool without a device
       run: |

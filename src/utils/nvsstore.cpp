@@ -38,6 +38,22 @@ bool NvsStore::setU8(const char *key, uint8_t value) {
   return mOpen && nvs_set_u8(mHandle, key, value) == ESP_OK;
 }
 
+size_t NvsStore::getBlob(const char *key, void *data, size_t capacity) const {
+  size_t size = capacity;
+  return mOpen && nvs_get_blob(mHandle, key, data, &size) == ESP_OK ? size : 0;
+}
+
+bool NvsStore::setBlob(const char *key, const void *data, size_t size) {
+  if (!mOpen) {
+    return false;
+  }
+  if (size == 0) {
+    const esp_err_t err = nvs_erase_key(mHandle, key);
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+  }
+  return nvs_set_blob(mHandle, key, data, size) == ESP_OK;
+}
+
 bool NvsStore::eraseAll() {
   return mOpen && nvs_erase_all(mHandle) == ESP_OK;
 }

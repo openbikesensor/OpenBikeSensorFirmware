@@ -360,6 +360,14 @@ void settings(Request *, Response *res) {
   d["display"] = c.getProperty<uint>(C::PROPERTY_DISPLAY_CONFIG);
   d["privacy"] = c.getProperty<uint>(C::PROPERTY_PRIVACY_CONFIG);
   d["bluetooth"] = c.getProperty<bool>(C::PROPERTY_BLUETOOTH);
+  if (const auto accessory = AccessoryStore::load()) {
+    auto entry = d["wirelessButton"].to<JsonObject>();
+    entry["name"] = String(accessory->name);
+    entry["kind"] = AccessoryKind(accessory->kind) == AccessoryKind::Remote ? "remote" : "shutter";
+  } else d["wirelessButton"] = nullptr;
+  d["wiredButton"] = c.getProperty<bool>(C::PROPERTY_WIRED_BUTTON);
+  static const char *const pairing[] = {"", "paired", "notFound", "failed", "cancelled"};
+  d["pairing"] = pairing[std::min<size_t>(size_t(lastPairing), 4)];
   d["ssid"] = WiFi.SSID();
   d["rssi"] = WiFi.RSSI();
   auto networks = d["wifi"].to<JsonArray>();
@@ -469,6 +477,7 @@ bool edit(C &c, Request *req, const String &section) {
     return c.setPrivacyArea(0, i, z);
   } else if (section == "bluetooth") {
     c.setProperty(0, C::PROPERTY_BLUETOOTH, checked("bluetooth"));
+    c.setProperty(0, C::PROPERTY_WIRED_BUTTON, checked("wiredButton"));
   } else if (section == "security") {
     auto pin = get("pin");
     if (pin.length() < 3 || pin.length() > 8 || strspn(pin.c_str(), "0123456789") != pin.length()) return false;

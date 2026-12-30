@@ -34,6 +34,7 @@
 #include <mutex>
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include "bluetooth/AccessoryStore.h"
 #include "utils/configHttp.h"
 
 #include "config.h"
@@ -43,8 +44,10 @@
 void startServer(ObsConfig *pConfig);
 bool configServerWasConnectedViaHttp();
 void uploadTracks(obshttp::Response *res = nullptr);
-enum class PowerAction { None, Server, Road, Off };
+enum class PowerAction { None, Server, Road, Off, PairShutter, PairRemote };
 PowerAction configServerHandle();
+/** Outcome of the pairing that preceded this start of the server. */
+void setPairingResult(PairingResult result);
 
 void processCertificateAction();
 void processServerTransfer();

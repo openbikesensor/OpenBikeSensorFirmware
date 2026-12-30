@@ -30,7 +30,9 @@
 #include "displayRide.h"
 #include "displayNight.h"
 #include "fonts/OBS-Icons.h"
+#include "bluetooth/AccessoryManager.h"
 #include "bluetooth/PassMeasurement.h"
+#include "bluetooth/StartCondition.h"
 
 #include "SPIFFS.h"
 #ifdef OBS_BMP280
@@ -72,6 +74,7 @@ const uint8_t BatterieVoltage_PIN = 34;
 int confirmedMeasurements = 0;
 int numButtonReleased = 0;
 DataSet *datasetToConfirm = nullptr;
+static uint32_t recordingStarted = 0;
 
 Button button(PUSHBUTTON_PIN);
 
@@ -81,6 +84,7 @@ DisplayDevice* obsDisplay;
 std::unique_ptr<SensorManager> sensorManager;
 static BluetoothManager* bluetoothManager;
 static bool bluetoothStarted;
+static AccessoryManager* accessoryManager;
 static display::Ride ride;
 
 Gps gps;
@@ -161,6 +165,7 @@ void setupSensors() {
 }
 
 static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdentifier) {
+  const auto accessory = AccessoryStore::load();
   if (cfg.getProperty<bool>(ObsConfig::PROPERTY_BLUETOOTH)) {
     bluetoothManager = new BluetoothManager;
     bluetoothStarted = bluetoothManager->init(
@@ -173,8 +178,18 @@ static void setupBluetooth(const ObsConfig &cfg, const String &trackUniqueIdenti
                             bluetoothStarted ? nullptr : "Bluetooth failed");
   } else {
     bluetoothManager = nullptr;
-    ESP_ERROR_CHECK_WITHOUT_ABORT(
-      esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
+    if (!accessory) {
+      ESP_ERROR_CHECK_WITHOUT_ABORT(
+        esp_bt_mem_release(ESP_BT_MODE_BTDM)); // no bluetooth at all here.
+    }
+  }
+  // A paired button works without the setting, which only allows other devices to connect.
+  if (accessory) {
+    accessoryManager = new AccessoryManager;
+    if (!accessoryManager->begin(cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), *accessory)) {
+      log_e("Accessory failed to start");
+      obsDisplay->startupIcon(4, ObsIcons::warn, "Button failed");
+    }
   }
 }
 
@@ -238,6 +253,9 @@ static void powerOffPro21() {
   obsDisplay->showTextOnGrid(0, 4, "Powering off...");
   if (writer) {
     writer->flush();
+  }
+  if (accessoryManager) {
+    accessoryManager->leave();
   }
   if (pro21PowerTimer) {
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_stop(pro21PowerTimer));
@@ -326,31 +344,82 @@ static bool pro21RequestsServerMode() {
   return false;
 }
 
-static void waitForGpsFix(bool pro21) {
+// Retain the request for one software restart only, without writing flash.
+static constexpr uint32_t SERVER_BOOT = 0x4f425357;
+static constexpr uint32_t PAIR_SHUTTER_BOOT = 0x4f425048;
+static constexpr uint32_t PAIR_REMOTE_BOOT = 0x4f425052;
+RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
+RTC_NOINIT_ATTR static volatile uint32_t pairingResult;
+
+/** Handles a wireless press that began before recording. Returns true to skip waiting. */
+static bool handleStartupPress(const AccessoryManager::Press &press) {
+  const auto action = remote::actionOf(press.type, true);
+  accessoryManager->answer(press, action);
+  if (action == remote::Result::ConfigMode) {
+    log_i("Configuration mode requested by the wireless button");
+    obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
+    accessoryManager->leave();
+    nextBoot = SERVER_BOOT;
+    esp_restart();
+  }
+  return action == remote::Result::GpsSkipped;
+}
+
+/** Tells if the recording can start without a press. Speed only counts while it is up to date. */
+static bool canStartRecording(StartCondition &condition) {
+  // Signed, because the time of the measurement is calculated and can be slightly ahead.
+  const bool fresh = int32_t(millis() - gps.getCurrentGpsRecord().getCreatedAtMillisTicks()) < 3000;
+  return condition.update(gps.hasFix(), fresh ? gps.getSpeed() : -1,
+                          accessoryManager && accessoryManager->isReady(), millis());
+}
+
+/** Waits for a GPS fix, and for a wireless button if there is no wired one. */
+static void waitForStart(bool pro21, bool wiredButton) {
+  enum class Screen { Startup, Gps, Button };
   const uint32_t started = millis();
   uint32_t lastDetails = started;
-  bool details = false;
-  while (!gps.hasFix()) {
+  Screen screen = Screen::Startup;
+  bool batteryLow = false;
+  StartCondition condition(accessoryManager && !wiredButton);
+  while (!canStartRecording(condition)) {
     obsDisplay->service();
     currentTimeMillis = millis();
     gps.handle();
     gps.superviseAcquisition();
     reportBluetooth();
+    if (AccessoryManager::Press press; accessoryManager && accessoryManager->takePress(press)
+        && handleStartupPress(press)) {
+      log_d("Skipped waiting by wireless button");
+      break;
+    }
+    if (!batteryLow && screen == Screen::Startup && accessoryManager && accessoryManager->isBatteryLow()) {
+      batteryLow = true;
+      obsDisplay->startupIcon(4, ObsIcons::batteryLow, "Button battery low");
+    }
     if (pro21) {
       button.handle();
       if (showPro21ShutdownProgress()) {
         continue;
       }
     }
-    if (currentTimeMillis - started >= 7000 && currentTimeMillis - lastDetails >= 1000) {
-      if (!details) obsDisplay->clear();
-      details = true;
+    const Screen next = gps.hasFix() && condition.isButtonMissing() ? Screen::Button
+                        : currentTimeMillis - started >= 7000 ? Screen::Gps : screen;
+    if (next != Screen::Startup && (next != screen || currentTimeMillis - lastDetails >= 1000)) {
+      if (next != screen) obsDisplay->clear();
+      screen = next;
       lastDetails = currentTimeMillis;
-      gps.showWaitStatus();
-      obsDisplay->showTextOnGrid(0, 5, "Press to skip");
+      if (screen == Screen::Gps) {
+        gps.showWaitStatus();
+        obsDisplay->showTextOnGrid(0, 5, condition.isButtonMissing() ? "Waiting for button" : "Press to skip");
+      } else {
+        obsDisplay->showTextOnGrid(0, 0, "Waiting for button");
+        obsDisplay->showTextOnGrid(0, 2, "Press your wireless");
+        obsDisplay->showTextOnGrid(0, 3, "button once");
+        obsDisplay->showTextOnGrid(0, 5, "Or just start riding");
+      }
     }
     if (pro21 ? button.gotPressed() : button.read() == HIGH) {
-      log_d("Skipped get GPS...");
+      log_d("Skipped waiting...");
       break;
     }
   }
@@ -359,13 +428,35 @@ static void waitForGpsFix(bool pro21) {
   }
 }
 
-// Retain the request for one software restart only, without writing flash.
-static constexpr uint32_t SERVER_BOOT = 0x4f425357;
-RTC_NOINIT_ATTR static volatile uint32_t nextBoot;
+// Server mode leaves too little memory for BLE, so pairing gets a boot of its own.
+[[noreturn]] static void pairAccessory(AccessoryKind kind, const ObsConfig &cfg) {
+  obsDisplay->clear();
+  obsDisplay->showTextOnGrid(0, 0, "Pairing button");
+  obsDisplay->showTextOnGrid(0, 2, "Hold it close");
+  obsDisplay->showTextOnGrid(0, 5, "Press to cancel");
+  const auto result = AccessoryManager::pair(
+    kind, cfg.getProperty<String>(ObsConfig::PROPERTY_OBS_NAME), [] {
+      obsDisplay->service();
+      return button.read() == HIGH;
+    });
+  log_i("Pairing result %u", unsigned(result));
+  obsDisplay->clear();
+  obsDisplay->showTextOnGrid(0, 0, result == PairingResult::Paired ? "Button paired" : "Pairing failed");
+  while (button.read() == HIGH) {
+    delay(20); // Holding it during startup has a meaning of its own.
+  }
+  delay(1500);
+  pairingResult = uint32_t(result);
+  nextBoot = SERVER_BOOT;
+  esp_restart();
+}
 
 void setup() {
-  const bool restartInServer = esp_reset_reason() == ESP_RST_SW && nextBoot == SERVER_BOOT;
+  const uint32_t requestedBoot = esp_reset_reason() == ESP_RST_SW ? nextBoot : 0;
+  const bool restartInServer = requestedBoot == SERVER_BOOT;
+  if (restartInServer) setPairingResult(PairingResult(pairingResult));
   nextBoot = 0;
+  pairingResult = 0;
   Serial.begin(115200);
   log_i("openbikesensor.org - OBS/%s", OBSVersion);
 
@@ -415,6 +506,10 @@ void setup() {
   }
   delay(333); // Added for user experience
 
+  if (requestedBoot == PAIR_SHUTTER_BOOT || requestedBoot == PAIR_REMOTE_BOOT) {
+    pairAccessory(requestedBoot == PAIR_REMOTE_BOOT ? AccessoryKind::Remote : AccessoryKind::Shutter, cfg);
+  }
+
   //##############################################################
   // Initialize distance sensors
   //##############################################################
@@ -435,6 +530,11 @@ void setup() {
     log_i("Config was freshly generated, will start in server mode.");
     triggerServerMode = true;
   }
+  const bool wiredButton = cfg.getProperty<bool>(ObsConfig::PROPERTY_WIRED_BUTTON);
+  if (hasNoButton(wiredButton, AccessoryStore::load().has_value())) {
+    log_i("No button is connected or paired, will start in server mode.");
+    triggerServerMode = true;
+  }
 
   if (serverModeRequestedAtPowerOn || button.read() == HIGH || triggerServerMode) {
     obsDisplay->startupIcon(5, ObsIcons::wifiSearch);
@@ -450,6 +550,11 @@ void setup() {
   }
   SPIFFS.end();
   WiFiGenericClass::mode(WIFI_OFF);
+
+  // Early, so that a wireless button is connected when waiting for GPS begins.
+  const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
+  setupBluetooth(cfg, trackUniqueIdentifier);
+
   gps.begin();
   const bool alive = gps.getValidMessageCount() > 0;
   obsDisplay->startupIcon(0, alive ? ObsIcons::gpsSatellite : ObsIcons::gpsError,
@@ -458,9 +563,6 @@ void setup() {
   //##############################################################
   // Prepare CSV file
   //##############################################################
-
-  const String trackUniqueIdentifier = ObsUtils::createTrackUuid();
-
 
   if (ObsSD::mount()) {
     writer = new CSVFileWriter;
@@ -483,11 +585,9 @@ void setup() {
 
   gps.handle();
 
-  setupBluetooth(cfg, trackUniqueIdentifier);
-  gps.handle();
   gps.setStatisticsIntervalInSeconds(1); // get regular updates.
 
-  waitForGpsFix(pro21);
+  waitForStart(pro21, wiredButton);
   if (writer) writer->setFileName();
 
   // now we have a fix only rate updates, could be set to 0?
@@ -497,6 +597,8 @@ void setup() {
   gps.handle(1100); // Added for user experience
   gps.pollStatistics();
   obsDisplay->clear();
+  recordingStarted = millis();
+  if (accessoryManager) accessoryManager->recordingStarted();
 }
 
 void serverLoop() {
@@ -509,7 +611,9 @@ void serverLoop() {
   if (power != PowerAction::None) {
     delay(350); // Allow the HTTP acknowledgement to reach the client.
     if (power == PowerAction::Off) powerOffPro21();
-    nextBoot = power == PowerAction::Server ? SERVER_BOOT : 0;
+    nextBoot = power == PowerAction::Server ? SERVER_BOOT
+             : power == PowerAction::PairShutter ? PAIR_SHUTTER_BOOT
+             : power == PowerAction::PairRemote ? PAIR_REMOTE_BOOT : 0;
     esp_restart();
   }
   sensorManager->pollDistancesAlternating();
@@ -616,6 +720,47 @@ static display::MeasurementData measurementDisplayData(bool insidePrivacyArea) {
   return data;
 }
 
+/**
+ * Confirms the closest pass within the confirmation window, or a pass without
+ * a left reading if there is none.
+ * @return the confirmed distance in cm, MAX_SENSOR_VALUE for no reading
+ */
+static uint16_t confirmPass(DataSet &currentSet) {
+  const uint16_t distance = datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE;
+  ride.confirm(currentTimeMillis, distance);
+
+  transmitConfirmedData = true;
+  numButtonReleased++;
+  if (datasetToConfirm != nullptr) {
+    datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
+    datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
+    buttonBluetooth(*datasetToConfirm, minDistanceToConfirmIndex, datasetToConfirm == &currentSet);
+    datasetToConfirm = nullptr;
+  } else { // confirming an overtake without left measure
+    currentSet.confirmedDistances.push_back(MAX_SENSOR_VALUE);
+    currentSet.confirmedDistancesIndex.push_back(sensorManager->getCurrentMeasureIndex());
+    buttonBluetooth(currentSet, sensorManager->getCurrentMeasureIndex(), true);
+  }
+  minDistanceToConfirm = MAX_SENSOR_VALUE; // ready for next confirmation
+  return distance;
+}
+
+static void handleWirelessPress(DataSet &currentSet) {
+  AccessoryManager::Press press;
+  if (!accessoryManager || !accessoryManager->takePress(press)) {
+    return;
+  }
+  if (remote::beganBeforeRecording(press.beganAt, recordingStarted)) {
+    // It was meant to skip waiting for GPS or to open the configuration mode.
+    handleStartupPress(press);
+  } else if (remote::actionOf(press.type, false) == remote::Result::PassConfirmed) {
+    log_i("Wireless button pressed");
+    accessoryManager->passConfirmed(&press, confirmPass(currentSet));
+  } else {
+    accessoryManager->answer(press, remote::Result::NoFunction);
+  }
+}
+
 void loop() {
   //specify which sensors value can be confirmed by pressing the button, should be configurable
   const uint8_t confirmationSensorID = LEFT_SENSOR_ID;
@@ -693,24 +838,11 @@ void loop() {
     reportBluetooth();
 
     if (button.gotPressed()) { // after button was released, detect long press here
-      ride.confirm(currentTimeMillis, datasetToConfirm ? minDistanceToConfirm : MAX_SENSOR_VALUE);
-
-      transmitConfirmedData = true;
-      numButtonReleased++;
       log_i("Pass button released");
-      if (datasetToConfirm != nullptr) {
-        datasetToConfirm->confirmedDistances.push_back(minDistanceToConfirm);
-        datasetToConfirm->confirmedDistancesIndex.push_back(minDistanceToConfirmIndex);
-        buttonBluetooth(*datasetToConfirm, minDistanceToConfirmIndex, datasetToConfirm == currentSet.get());
-        datasetToConfirm = nullptr;
-      } else { // confirming an overtake without left measure
-        currentSet->confirmedDistances.push_back(MAX_SENSOR_VALUE);
-        currentSet->confirmedDistancesIndex.push_back(
-          sensorManager->getCurrentMeasureIndex());
-        buttonBluetooth(*currentSet, sensorManager->getCurrentMeasureIndex(), true);
-      }
-      minDistanceToConfirm = MAX_SENSOR_VALUE; // ready for next confirmation
+      const uint16_t distance = confirmPass(*currentSet);
+      if (accessoryManager) accessoryManager->passConfirmed(nullptr, distance);
     }
+    handleWirelessPress(*currentSet);
 
     // TODO: Add support for temperature reading from PGA460
 #ifdef OBS_BMP280
