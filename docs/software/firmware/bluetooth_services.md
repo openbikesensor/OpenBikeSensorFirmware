@@ -17,7 +17,11 @@ grand_parent: Software
 
 ## Discovery
 
-The ESP32 uses NimBLE in peripheral mode. Scan for the OBS service UUID.
+This page describes the services that the OBS offers to other devices, with the
+OBS as BLE peripheral. For wireless buttons, the OBS is the central instead. See
+the [OBS Remote interface](bluetooth_remote.md).
+
+Scan for the OBS service UUID.
 The 31-byte legacy advertisement carries flags, the OBS UUID, a partial list
 of 16-bit services (Heart Rate) and a preferred connection interval of 15–30 ms.
 The central chooses the actual connection interval.
